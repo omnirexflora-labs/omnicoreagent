@@ -116,6 +116,10 @@ class ModelStreamAssembler:
                     self._open_thinking["thinking"] += block.get("thinking") or ""
             else:
                 self._close_thinking()
+                # LiteLLM's Anthropic stream parser attaches the SSE content-block
+                # index to streamed redacted_thinking blocks; strip it so the
+                # assembled block matches the non-streamed Messages API shape.
+                block.pop("index", None)
                 self.thinking_blocks.append(block)
         self.reasoning_items.extend(plain_copy(field(delta, "reasoning_items", None) or []))
         extra = plain_copy(field(delta, "provider_specific_fields", None) or {})
