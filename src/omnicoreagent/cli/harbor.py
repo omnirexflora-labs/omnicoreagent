@@ -159,12 +159,12 @@ def _models(args: Sequence[str]) -> list[str]:
 def _provider_key_names(provider: str) -> tuple[str, ...]:
     """The variables Harbor reads a provider's key from, from Harbor's own table."""
     try:
-        from harbor.agents import model_connection
+        from harbor.agents import agent_auth_resolution as model_connection
     except ImportError:
         return ()
     aliases = getattr(model_connection, "_PROVIDER_ALIASES", {})
     access = model_connection.PROVIDERS.get(aliases.get(provider, provider))
-    return tuple(access.api_key_envs) if access else ()
+    return tuple(access.api_key_candidate_names) if access else ()
 
 
 def credential_environment(

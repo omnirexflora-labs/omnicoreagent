@@ -24,7 +24,7 @@ from pydantic import Field
 
 from harbor.agents.capabilities import AgentCapabilities
 from harbor.agents.installed.base import BaseInstalledAgent
-from harbor.agents.model_connection import (
+from harbor.agents.agent_auth_resolution import (
     ModelConnectionSpec,
     ResolvedModelConnection,
 )
@@ -140,9 +140,7 @@ class OmniCoreAgentHarbor(BaseInstalledAgent):
     """The OmniCoreAgent runtime, solving a Harbor task in its own container."""
 
     capabilities = AgentCapabilities(atif=True)
-    MODEL_CONNECTION: ClassVar[ModelConnectionSpec | None] = ModelConnectionSpec(
-        passthrough=True
-    )
+    MODEL_CONNECTION: ClassVar[ModelConnectionSpec | None] = ModelConnectionSpec()
     options_model = OmniCoreAgentOptions
 
     @staticmethod
@@ -321,7 +319,7 @@ class OmniCoreAgentHarbor(BaseInstalledAgent):
             model=self._model,
             provider=self._provider,
             api_key_variables=self._api_key_variables(),
-            base_url=getattr(self.model_connection, "configured_base_url", None),
+            base_url=getattr(self.model_connection, "execution_base_url", None),
             max_steps=self._option("max_steps", 60),
             command_timeout=self._option("command_timeout", 300),
             capture=self._option("capture", "full"),
