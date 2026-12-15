@@ -244,7 +244,7 @@ class OmniCoreAgentHarbor(BaseInstalledAgent):
                 f"{PYTHON} -m pip install --quiet --upgrade pip; "
                 f"{PYTHON} -m pip install --quiet {specification}; "
                 "else "
-                f"UV_INSTALL_DIR={AGENT_DIR}/bin curl -LsSf https://astral.sh/uv/install.sh | sh >/dev/null 2>&1; "
+                f"curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR={AGENT_DIR}/bin UV_NO_MODIFY_PATH=1 sh >/dev/null; "
                 f"UV={AGENT_DIR}/bin/uv; "
                 f"$UV venv --quiet --python 3.12 {VENV_DIR}; "
                 f"$UV pip install --quiet --python {PYTHON} {specification}; "
