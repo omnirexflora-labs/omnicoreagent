@@ -134,7 +134,7 @@ async def main() -> None:
             print("Run status:", run.status.value, "| event:", run.metadata.get("event"))
 
             if run.status == RunStatus.AWAITING_APPROVAL:
-                pending = await agent.list_pending_approvals(run.run_id)
+                pending = (await agent.get_run(run.run_id))["approvals"]
                 for item in pending:
                     print("Approving:", item["tool_name"], item["arguments"])
                     await agent.resolve_approval(
