@@ -52,7 +52,7 @@ dependencies = [
     "pydantic[email]>=2.13.5",
     "mcp[cli]>=2.2.0,<3",
     "jsonschema>=4.26.0",
-    "litellm>=1.111.1",
+    "litellm>=1.113.5",
     "click>=8.5.0",
     "docstring_parser>=0.18.0",
     "packaging>=26.3",
@@ -70,14 +70,14 @@ docker = ["docker>=7.2.0"]
 codemode = ["pydantic-monty>=1.0.0,<2"]
 modal = ["modal>=1.5.5"]
 e2b = ["e2b>=2.51.0"]
-daytona = ["daytona>=0.214.0"]
+daytona = ["daytona>=2.0.0,<3"]
 vercel = ["vercel-sandbox>=0.6.0"]
 # Both drivers: SQLAlchemy 2.0 uses psycopg2 for postgresql://, 2.1 uses psycopg 3.
 # With one, the documented URL failed on a fresh install (the 0.5.0rc1 gate).
 postgres = ["sqlalchemy>=2.0.54", "psycopg2-binary>=2.9.13", "psycopg[binary]>=3.2"]
 # Running as a Harbor (Terminal-Bench) agent: the adapter in
 # omnicoreagent.harbor derives from Harbor's own installed-agent base class.
-harbor = ["harbor>=0.27.0"]
+harbor = ["harbor>=0.28.0"]
 mongodb = ["motor>=3.7.1", "pymongo>=4.18.1"]
 s3 = ["boto3>=1.43.98"]
 serve = ["fastapi>=0.141.1", "uvicorn>=0.53.0", "python-multipart>=0.0.32"]
@@ -121,7 +121,7 @@ all = [
     "docker>=7.2.0",
     "e2b>=2.51.0",
     "modal>=1.5.5",
-    "daytona>=0.214.0",
+    "daytona>=2.0.0,<3",
     "vercel-sandbox>=0.6.0",
 ]
 examples = [
