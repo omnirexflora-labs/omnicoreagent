@@ -109,7 +109,7 @@
   <rect x="568" y="114" width="250" height="82" rx="10" fill="url(#cardGrad)" stroke="#065f46" stroke-width="1"/>
   <text x="584" y="135" class="f-sans kpi-label">VIOLATIONS &amp; SIGKILL DUPES</text>
   <text x="584" y="165" class="f-sans kpi-val-g">0 / 0 <tspan font-size="14" fill="#64748b" font-weight="600">vs</tspan> <tspan fill="#f87171">4 / 3</tspan></text>
-  <text x="584" y="184" class="f-sans kpi-sub">Exact-once across real SIGKILL</text>
+  <text x="584" y="184" class="f-sans kpi-sub">Exactly-once across real SIGKILL</text>
 
   <!-- KPI 4 -->
   <rect x="836" y="114" width="252" height="82" rx="10" fill="url(#cardGrad)" stroke="#1e293b" stroke-width="1"/>
@@ -168,7 +168,7 @@
 
   <!-- Left Panel Callout Box -->
   <rect x="54" y="524" width="472" height="36" rx="8" fill="#0f172a" stroke="#1e3a5f" stroke-width="1"/>
-  <text x="68" y="546" class="f-sans note-txt"><tspan fill="#60a5fa" font-weight="700">Takeaway:</tspan> Full policy, checkpoints &amp; traces add only +1.2¢/task with 0 errors.</text>
+  <text x="68" y="546" class="f-sans note-txt"><tspan fill="#60a5fa" font-weight="700">Takeaway:</tspan> Full policy, checkpoints &amp; traces add only +1.2¢/task with 0% accuracy loss.</text>
 
   <!-- ==================== RIGHT PANEL: Governed Ops Suite ==================== -->
   <rect x="572" y="214" width="516" height="364" rx="12" fill="url(#cardGrad)" stroke="#065f46" stroke-width="1"/>

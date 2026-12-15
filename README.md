@@ -21,6 +21,7 @@
   <a href="https://docs-omnicoreagent.omnirexfloralabs.com/docs">Docs</a> ·
   <a href="https://docs-omnicoreagent.omnirexfloralabs.com/docs/getting-started/quickstart">Quickstart</a> ·
   <a href="./cookbook">Cookbook</a> ·
+  <a href="./benchmarks">Benchmarks</a> ·
   <a href="./engineering/validation/production-proving.md">Proof</a> ·
   <a href="https://docs-omnicoreagent.omnirexfloralabs.com/docs/comparison">How it compares</a> ·
   <a href="./AGENTS.md">For your coding agent</a> ·
@@ -56,6 +57,16 @@ walks one run through all four.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/omnirexflora-labs/omnicoreagent/main/assets/how-a-run-works.svg" alt="How a run works: your app calls OmniCoreAgent, which governs every action with a policy, a budget and a sandbox, talks to the model and to tools, and keeps the evidence of the run — the trajectory, outcomes and training records — exported to OTLP, LangSmith, Opik, JSONL and Harbor." width="900"/>
+</p>
+
+## Benchmarks
+
+Reproducible, zero-LLM-judge benchmarks on the same model (`gpt-6.1-terra`): **zero accuracy tax (90% vs. 90%)** on official [Terminal-Bench 2.0](./benchmarks/terminal-bench/) tasks, and **10/10 vs. 2/10** with **0 policy violations**, **0 duplicate `SIGKILL` writes**, and **2.9× lower spend** on the [Governed Ops Suite](./benchmarks/governed_ops/).
+
+<p align="center">
+  <a href="./benchmarks/README.md">
+    <img src="./benchmarks/results_chart.svg" alt="OmniCoreAgent Benchmarks: 90% vs 90% parity on Terminal-Bench 2.0 (+1.2 cents/task) and 100% vs 20% pass rate with 0 violations, 0 duplicate SIGKILL writes, and 2.9x lower spend on the Governed Ops Suite." width="900"/>
+  </a>
 </p>
 
 ## Install
