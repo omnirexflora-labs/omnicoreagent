@@ -50,10 +50,14 @@ async def test_active_recent_floor_expands_to_complete_tool_group():
     messages = [
         {"role": "system", "content": "system"},
         {"role": "user", "content": "old"},
+        {"role": "assistant", "content": "old reply"},
+        {"role": "user", "content": "current"},
     ] + batch()
     manager = AgentLoopContextManager({"enabled": True, "preserve_recent": 2})
     managed = await manager.manage_context(messages)
-    assert managed == [messages[0]] + batch()
+    # Earlier turns are dropped, the active user instruction is kept, and the
+    # recent floor expands to keep the whole tool call + results group intact.
+    assert managed == [messages[0], messages[3]] + batch()
 
 
 @pytest.mark.asyncio
