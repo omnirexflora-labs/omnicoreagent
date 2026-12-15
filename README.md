@@ -69,60 +69,83 @@ On Python 3.10 or 3.11, the install stops and says so.
 
 ## Quick start
 
+One agent with a policy gate (`ask` before a mutating tool), a hard dollar
+budget, checkpointed pause-and-resume, and a trace-backed outcome:
+
 ```python
 import asyncio
 from omnicoreagent import OmniCoreAgent, ToolRegistry
+from omnicoreagent.governance import PolicyEffect, PolicyRule, build_default_policy
 
 tools = ToolRegistry()
 
-@tools.register_tool("lookup_order")
-def lookup_order(order_id: str) -> dict:
-    """Look an order up in the application's own store."""
-    return {"order_id": order_id, "status": "shipped", "carrier": "DHL"}
+@tools.register_tool("issue_refund")
+def issue_refund(order_id: str, amount: float) -> dict:
+    """Refund an order in the billing store."""
+    return {"order_id": order_id, "refunded": amount}
+
+policy = build_default_policy("interactive-dev")
+policy.rules.ask.append(
+    PolicyRule(
+        rule_id="ask_before_refund",
+        effect=PolicyEffect.ASK,
+        capability="tool.local.call",
+        target={"tool_name": "issue_refund"},
+        reason="Refunds require human approval.",
+    )
+)
 
 agent = OmniCoreAgent(
     name="support",
-    system_instruction="You answer questions about orders, using the tools. Answer in plain text.",
+    system_instruction="You handle order refunds using the tools. Answer in plain text.",
     model_config={"provider": "openai", "model": "gpt-5.6-terra"},
     local_tools=tools,
+    agent_config={
+        "governance_config": {
+            "enabled": True,
+            "policy": policy,
+            "budgets": {"request": [{"meter": "model_cost_usd", "limit": 0.25}]},
+        }
+    },
 )
 
 async def main():
-    result = await agent.run("Where is order 1042?", session_id="customer-7")
-    print(result["response"])
+    # Runs under the $0.25 cap and pauses before executing issue_refund.
+    result = await agent.run("Refund order 1042 for $42.", session_id="customer-7")
+    approval = result["approvals"][0]
+    print(result["status"], approval["tool_name"], approval["arguments"])
 
-    # Every run is evidence: each step, what the model asked for,
-    # and what it received back.
-    trajectory = await agent.get_trajectory(result["trace_id"])
-    for step in trajectory["steps"]:
-        for call in step["tool_calls"]:
-            print(step["step"], call["tool_name"], call["arguments"], "->", call["observation"]["content"])
+    # A person approves (even overriding the amount), and the run resumes from checkpoint.
+    await agent.resolve_approval(
+        result["run_id"], approval["approval_id"],
+        decision="approve", approver="alice", arguments={"order_id": "1042", "amount": 30.0},
+    )
+    resumed = await agent.resume(result["run_id"])
+    print(resumed["status"], resumed["response"])
 
-    # What the run turned out to be worth, whenever that is known ...
-    await agent.record_outcome(result["run_id"], source="support-lead", reward=1.0, label="resolved")
-    # ... and the run as one record for an evaluator or a trainer.
-    [record] = await agent.training_records(run_id=result["run_id"])
-    print(record["outcomes"])
+    # Every step is recorded; attach delayed outcomes and export training records.
+    await agent.record_outcome(resumed["run_id"], source="support-lead", reward=1.0, label="resolved")
+    [record] = await agent.training_records(run_id=resumed["run_id"])
+    print(record["outcomes"][0]["label"], record["outcomes"][0]["reward"])
 
     await agent.cleanup()
 
 asyncio.run(main())
 ```
 
-What it printed:
+What it prints:
 
 ```text
-Order 1042 has shipped via DHL.
-1 lookup_order {'order_id': '1042'} -> {"tool_name": "lookup_order", "args": {"order_id": "1042"}, "status": "success", "data": {"order_id": "1042", "status": "shipped", "carrier": "DHL"}, "message": null}
-[{'outcome_id': 'outcome_57a6d81724c44f51b08c540fe83f4694', 'reward': 1.0, 'label': 'resolved', 'source': 'support-lead', 'detail': {}, 'recorded_at': '2026-09-25T18:00:36.136396+00:00'}]
+awaiting_approval issue_refund {'order_id': '1042', 'amount': 42}
+success Refunded order 1042 for $30.
+resolved 1.0
 ```
 
-That is the whole loop: the model calls tools (independent calls run in one
-batch), results come back as structured observations, the session remembers,
-files land in a workspace, the injection guardrail watches, and the run is
-recorded, all under the default policy, which allowed its tools and would
-have refused raw secrets, host shell commands and unrestricted network.
-Everything below you add when you need it.
+Nothing unapproved ran: the call paused at `awaiting_approval` under a pre-held
+`$0.25` budget, resumed cleanly from its checkpoint with Alice's overridden
+amount (`$30`), and wrote every step, decision, and outcome into the run's
+trace. The default policy also refuses raw secrets, host shell commands, and
+unrestricted network. Everything below you add when you need it.
 
 Works with OpenAI, Anthropic, Gemini, Groq, DeepSeek, Mistral, Azure,
 OpenRouter and Ollama through one `model_config`
