@@ -30,17 +30,16 @@ def build_tool_registry_artifact_tool(
     tool responses that were saved to files to reduce context size.
     """
 
+    DEFAULT_READ_MAX_CHARS = 32_000
+
     @registry.register_tool(
         name="read_artifact",
         description="""
-        Read the full content of an offloaded tool response.
-        
-        When a tool returns a large response (e.g., web search with 50 results,
-        large API response), it gets saved to a file and only a preview is shown.
-        Use this tool to retrieve the complete content when you need all the details.
-        
-        You will see artifact IDs in messages like:
-        "[TOOL RESPONSE OFFLOADED] ... Use read_artifact('artifact_id') to load full content"
+        Read content from an offloaded tool response (bounded by default to
+        avoid blowing up context on multi-megabyte artifacts).
+
+        Use `offset` and `max_chars` to paginate large artifacts, or prefer
+        `search_artifact` / `tail_artifact` when you only need matching lines.
         """,
         inputSchema={
             "type": "object",
@@ -48,13 +47,27 @@ def build_tool_registry_artifact_tool(
                 "artifact_id": {
                     "type": "string",
                     "description": "The artifact ID shown in the offloaded response message",
-                }
+                },
+                "offset": {
+                    "type": "integer",
+                    "description": "Character offset to start reading from (default: 0)",
+                    "default": 0,
+                },
+                "max_chars": {
+                    "type": "integer",
+                    "description": "Maximum characters to return (default: 32000)",
+                    "default": DEFAULT_READ_MAX_CHARS,
+                },
             },
             "required": ["artifact_id"],
             "additionalProperties": False,
         },
     )
-    def read_artifact(artifact_id: str) -> str | dict[str, str | None]:
+    def read_artifact(
+        artifact_id: str,
+        offset: int = 0,
+        max_chars: int = DEFAULT_READ_MAX_CHARS,
+    ) -> str | dict[str, str | None]:
         content = offloader.read_artifact(artifact_id)
         if content is None:
             return {
@@ -62,7 +75,21 @@ def build_tool_registry_artifact_tool(
                 "data": None,
                 "message": f"Artifact '{artifact_id}' not found. Check the artifact ID and try again.",
             }
-        return content
+        start = max(0, int(offset))
+        limit = max(1, int(max_chars))
+        total = len(content)
+        if start == 0 and total <= limit:
+            return content
+        end = min(total, start + limit)
+        chunk = content[start:end]
+        if end < total or start > 0:
+            return (
+                f"{chunk}\n\n"
+                f"... [truncated: showing chars {start}..{end} of {total}. "
+                f"Use read_artifact('{artifact_id}', offset={end}, max_chars={limit}), "
+                f"search_artifact, or tail_artifact for more.]"
+            )
+        return chunk
     setattr(read_artifact, ARTIFACT_TOOL_MARKER, True)
     _mark_artifact_tool(registry, "read_artifact")
 

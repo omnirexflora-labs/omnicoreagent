@@ -749,5 +749,32 @@ class TestCleanup:
         assert gitignore_path.exists()
 
 
+def test_read_artifact_bounds_huge_artifacts_by_default(tmp_path):
+    """Regression from terminal-bench log-summary-date-ranges: reading a 1.4MB
+    artifact unbounded dumped 367k tokens ($0.92) into context in one turn."""
+    from omnicoreagent.core.tools.local_tools_registry import ToolRegistry
+    from omnicoreagent.core.workspace.artifact_tools import build_tool_registry_artifact_tool
+    from omnicoreagent.core.workspace.artifacts import ToolResponseOffloader
+
+    offloader = ToolResponseOffloader(
+        config={"enabled": True, "threshold_tokens": 10, "threshold_bytes": 50},
+        base_dir=str(tmp_path),
+    )
+    huge = "x" * 100_000
+    offloaded = offloader.offload("execute", huge)
+    assert offloaded is not None
+
+    registry = ToolRegistry()
+    build_tool_registry_artifact_tool(offloader, registry)
+    tool = registry.get_tool("read_artifact")
+    chunk1 = tool.function(artifact_id=offloaded.artifact_id)
+    assert isinstance(chunk1, str)
+    assert len(chunk1) < 40_000
+    assert "truncated" in chunk1.lower()
+    chunk2 = tool.function(artifact_id=offloaded.artifact_id, offset=32_000, max_chars=10_000)
+    assert isinstance(chunk2, str)
+    assert "32000" in chunk2
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
