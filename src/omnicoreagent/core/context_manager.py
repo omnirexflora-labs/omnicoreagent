@@ -167,6 +167,39 @@ class AgentLoopContextManager:
 
         return system_messages, middle_messages, recent_messages
 
+    @staticmethod
+    def _is_real_user_message(msg: Any) -> bool:
+        role = msg.role if hasattr(msg, "role") else msg.get("role", "")
+        if role != "user":
+            return False
+        metadata = (
+            msg.get("msg_metadata")
+            if isinstance(msg, dict)
+            else getattr(msg, "msg_metadata", None)
+        )
+        if isinstance(metadata, dict) and metadata.get("type") == "context_summary":
+            return False
+        return True
+
+    def _preserved_user_prefix(
+        self, middle_msgs: List[Any], recent_msgs: List[Any]
+    ) -> tuple[List[Any], List[Any]]:
+        """Keep the active user instruction when recent_msgs holds only tool turns.
+
+        Without this, truncating a long tool loop dropped the user's task
+        instruction completely and caused the model to reply 'What would you
+        like me to do?' (observed on terminal-bench log-summary-date-ranges
+        and sanitize-git-repo).
+        """
+        if any(self._is_real_user_message(msg) for msg in recent_msgs):
+            return [], middle_msgs
+        for idx in range(len(middle_msgs) - 1, -1, -1):
+            if self._is_real_user_message(middle_msgs[idx]):
+                user_msg = middle_msgs[idx]
+                remaining = middle_msgs[:idx] + middle_msgs[idx + 1 :]
+                return [user_msg], remaining
+        return [], middle_msgs
+
     async def manage_context(
         self,
         messages: List[Any],
@@ -192,8 +225,14 @@ class AgentLoopContextManager:
         if not middle_msgs:
             return messages
 
+        pinned_user_msgs, middle_msgs = self._preserved_user_prefix(
+            middle_msgs, recent_msgs
+        )
+        if not middle_msgs:
+            return messages
+
         if self.config.strategy == ContextManagementStrategy.TRUNCATE:
-            managed = system_msgs + recent_msgs
+            managed = system_msgs + pinned_user_msgs + recent_msgs
 
         elif self.config.strategy == ContextManagementStrategy.SUMMARIZE_AND_TRUNCATE:
             if summarize_fn:
@@ -207,17 +246,17 @@ class AgentLoopContextManager:
                             "summarized_count": len(middle_msgs),
                         },
                     }
-                    managed = system_msgs + [summary_msg] + recent_msgs
+                    managed = system_msgs + pinned_user_msgs + [summary_msg] + recent_msgs
                 except Exception as e:
                     logger.error(
                         f"Context summarization failed: {e}, falling back to truncate"
                     )
-                    managed = system_msgs + recent_msgs
+                    managed = system_msgs + pinned_user_msgs + recent_msgs
             else:
                 logger.warning(
                     "summarize_fn not provided, falling back to truncate strategy"
                 )
-                managed = system_msgs + recent_msgs
+                managed = system_msgs + pinned_user_msgs + recent_msgs
         else:
             managed = messages
 

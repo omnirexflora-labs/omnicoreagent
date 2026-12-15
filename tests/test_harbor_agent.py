@@ -482,3 +482,23 @@ async def test_why_the_run_ended_is_in_the_trials_metadata(tmp_path: Path):
 
     assert context.metadata["omnicoreagent_termination_reason"] == "max_steps"
     assert context.metadata["omnicoreagent_detail"] == "Agent reached its step limit."
+
+
+@pytest.mark.asyncio
+async def test_setup_fallback_passes_uv_install_dir_to_sh_not_curl(tmp_path: Path):
+    """In POSIX sh, ``VAR=val curl ... | sh`` exports VAR only to curl, not sh.
+    On Python <3.12 containers (e.g. terminal-bench multi-source-data-merger),
+    uv landed in $HOME/.local/bin instead of /installed-agent/omnicoreagent/bin.
+    """
+    from omnicoreagent.harbor.agent import AGENT_DIR
+
+    agent = _agent(tmp_path, install_spec="omnicoreagent==1.0")
+    environment = FakeEnvironment()
+
+    await agent.setup(environment)
+
+    install_cmds = [c for c in environment.commands if "astral.sh/uv/install.sh" in c]
+    assert install_cmds, "expected uv fallback for Python <3.12 containers"
+    cmd = install_cmds[0]
+    assert f"| env UV_INSTALL_DIR={AGENT_DIR}/bin " in cmd
+    assert f"UV_INSTALL_DIR={AGENT_DIR}/bin curl" not in cmd

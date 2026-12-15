@@ -418,6 +418,35 @@ class TestManageContextTruncate:
         system_count = sum(1 for m in result if m["role"] == "system")
         assert system_count == 2
 
+    async def test_truncate_preserves_active_user_instruction_during_long_tool_loop(self):
+        """Regression from terminal-bench log-summary-date-ranges & sanitize-git-repo:
+        when recent messages contain only assistant/tool turns, truncation must
+        still keep the active user instruction so the model never asks
+        'What would you like me to do?'."""
+        manager = AgentLoopContextManager(
+            {
+                "enabled": True,
+                "strategy": "truncate",
+                "preserve_recent": 2,
+            }
+        )
+        messages = [
+            {"role": "system", "content": "System prompt"},
+            {"role": "user", "content": "Summarize /app/logs into /app/summary.csv"},
+            {"role": "assistant", "content": None, "tool_calls": [{"id": "c1", "function": {"name": "execute", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "c1", "content": "big output 1"},
+            {"role": "assistant", "content": None, "tool_calls": [{"id": "c2", "function": {"name": "read_artifact", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "c2", "content": "big output 2"},
+        ]
+
+        result = await manager.manage_context(messages)
+
+        roles = [m["role"] for m in result]
+        assert roles[0] == "system"
+        assert "user" in roles, f"Active user instruction was dropped: {roles}"
+        user_msg = next(m for m in result if m["role"] == "user")
+        assert "summary.csv" in user_msg["content"]
+
 
 # ============================================================================
 # Manage Context Tests - Summarize and Truncate Strategy
