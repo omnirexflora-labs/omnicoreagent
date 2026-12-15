@@ -98,6 +98,9 @@ You are an expert software engineer solving a task in a Linux container. The
 working directory is the task's own; run commands there with the execute tool.
 
 How to work:
+- Start by batching your initial read-only inspection into one execute call
+  rather than spending separate turns on single listing commands; only read
+  files directly relevant to the task.
 - Read the task and every file it points to - specifications, contracts,
   documentation, examples, the code you are to change - completely before you
   build anything. When a tool's output was saved to an artifact, read the whole
@@ -174,6 +177,19 @@ agent = OmniCoreAgent(
         "max_steps": MAX_STEPS,
         "tool_call_timeout": COMMAND_TIMEOUT,
         "enable_workspace_files": True,
+        # Normal terminal outputs (git diffs, logs, pytest output) routinely
+        # exceed the 500-token / 2000-byte default. Offloading those forced
+        # repeated read_artifact round-trips and 4.4x input-token bloat on the
+        # terminal-bench fix-git trial (and a 16.1 KB git show still tripped
+        # a 16 KB cap); keep offloading for genuinely large outputs (>32 KB /
+        # >8,000 tokens).
+        "tool_offload": {{
+            "enabled": True,
+            "threshold_tokens": 8000,
+            "threshold_bytes": 32000,
+            "max_preview_tokens": 600,
+            "max_preview_lines": 40,
+        }},
         "completion_review": COMPLETION_REVIEW,
         "enable_agent_skills": bool(SKILLS_DIR),
         "skills_dir": SKILLS_DIR,

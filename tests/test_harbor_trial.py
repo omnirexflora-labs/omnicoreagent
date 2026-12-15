@@ -801,3 +801,22 @@ def test_the_file_tools_work_in_the_tasks_own_directory(tmp_path, monkeypatch):
     exec(compile(source, "trial_agent.py", "exec"), namespace)
     workspace = namespace["agent"].agent_config["workspace_config"]
     assert (workspace["workspace_dir"], workspace["files_dir"]) == (str(tmp_path / "agent-ws"), str(task))
+
+
+def test_harbor_trial_uses_terminal_friendly_offload_thresholds(tmp_path, monkeypatch):
+    """The default 500-token / 2000-byte offload threshold truncated normal
+    1.2KB–8KB git diffs and logs during the terminal-bench fix-git trial,
+    forcing three extra read_artifact turns and 4.4x input-token bloat."""
+    task = tmp_path / "srv" / "project"
+    task.mkdir(parents=True)
+    source = _source(task_dir=str(task), workspace_dir=str(tmp_path / "agent-ws"))
+
+    monkeypatch.setenv("LLM_API_KEY", "k")
+    namespace: dict = {}
+    exec(compile(source, "trial_agent.py", "exec"), namespace)
+    offload = namespace["agent"].agent_config["tool_offload"]
+    assert offload["enabled"] is True
+    assert offload["threshold_tokens"] >= 4000
+    assert offload["threshold_bytes"] >= 16000
+    assert offload["max_preview_tokens"] >= 500
+    assert offload["max_preview_lines"] >= 30
