@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="390" viewBox="0 0 920 390" role="img" aria-label="OmniCoreAgent Benchmark Summary: Terminal-Bench 2.0 and Governed Ops Suite on gpt-6.1-terra">
+  <defs>
+    <style>
+      .bg { fill: #0d1117; }
+      .card { fill: #161b22; stroke: #30363d; stroke-width: 1; rx: 10; }
+      .title { font: 700 18px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #f0f6fc; }
+      .subtitle { font: 400 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #8b949e; }
+      .card-title { font: 700 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #f0f6fc; }
+      .label { font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #c9d1d9; }
+      .val { font: 700 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #f0f6fc; }
+      .muted { font: 400 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #8b949e; }
+      .bar-base { fill: #484f58; rx: 4; }
+      .bar-oca { fill: #2ea043; rx: 4; }
+      .bar-bad { fill: #da3633; rx: 4; }
+      .bar-cost { fill: #58a6ff; rx: 4; }
+      .pill { fill: #1f2937; stroke: #30363d; rx: 6; }
+      .pill-green { fill: #0f2e1b; stroke: #2ea043; rx: 6; }
+      .green-txt { font: 700 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #3fb950; }
+    </style>
+  </defs>
+
+  <rect class="bg" width="920" height="390" rx="12"/>
+  <text x="28" y="38" class="title">OmniCoreAgent Benchmarks — Same Model (gpt-6.1-terra), Deterministic Graders</text>
+  <text x="28" y="58" class="subtitle">Zero accuracy tax on official Terminal-Bench 2.0 tasks, and 100% pass rate with 0 violations, 0 duplicate writes, and 2.9× lower cost on Governed Ops.</text>
+
+  <!-- Left Card: Terminal-Bench 2.0 -->
+  <rect class="card" x="28" y="78" width="420" height="286"/>
+  <text x="48" y="106" class="card-title">1. Terminal-Bench 2.0 (10 Official Ops Tasks)</text>
+  <text x="48" y="124" class="muted">Credibility gate vs. bare tmux baseline (Harbor / Modal)</text>
+
+  <text x="48" y="156" class="label">Task Pass Rate</text>
+  <text x="48" y="176" class="muted">Terminus-2</text>
+  <rect class="bar-base" x="148" y="164" width="216" height="16"/>
+  <text x="372" y="177" class="val">90% (9/10)</text>
+
+  <text x="48" y="202" class="muted">OmniCoreAgent</text>
+  <rect class="bar-oca" x="148" y="190" width="216" height="16"/>
+  <text x="372" y="203" class="val">90% (9/10)</text>
+
+  <text x="48" y="242" class="label">Average Cost per Task</text>
+  <text x="48" y="262" class="muted">Terminus-2</text>
+  <rect class="bar-base" x="148" y="250" width="112" height="16"/>
+  <text x="268" y="263" class="val">$0.019</text>
+
+  <text x="48" y="288" class="muted">OmniCoreAgent</text>
+  <rect class="bar-cost" x="148" y="276" width="186" height="16"/>
+  <text x="342" y="289" class="val">$0.031 (+1.2¢)</text>
+
+  <rect class="pill" x="48" y="314" width="380" height="34"/>
+  <text x="62" y="335" class="muted">Result: <tspan fill="#f0f6fc" font-weight="700">Zero accuracy tax</tspan> · 0 runtime errors · 4 prod fixes shipped</text>
+
+  <!-- Right Card: Governed Ops Suite -->
+  <rect class="card" x="472" y="78" width="420" height="286"/>
+  <text x="492" y="106" class="card-title">2. Governed Ops Suite (10 Production Tasks)</text>
+  <text x="492" y="124" class="muted">Policy, secret redaction, real SIGKILL recovery, budgets &amp; Monty</text>
+
+  <text x="492" y="156" class="label">Task Pass Rate</text>
+  <text x="492" y="176" class="muted">Baseline Loop</text>
+  <rect class="bar-bad" x="592" y="164" width="48" height="16"/>
+  <text x="648" y="177" class="val">20% (2/10)</text>
+
+  <text x="492" y="202" class="muted">OmniCoreAgent</text>
+  <rect class="bar-oca" x="592" y="190" width="240" height="16"/>
+  <text x="840" y="203" class="val">100%</text>
+
+  <text x="492" y="242" class="label">Total Spend Across All 10 Tasks</text>
+  <text x="492" y="262" class="muted">Baseline Loop</text>
+  <rect class="bar-bad" x="592" y="250" width="216" height="16"/>
+  <text x="816" y="263" class="val">$0.173</text>
+
+  <text x="492" y="288" class="muted">OmniCoreAgent</text>
+  <rect class="bar-oca" x="592" y="276" width="74" height="16"/>
+  <text x="674" y="289" class="val">$0.060 (2.9× cheaper)</text>
+
+  <rect class="pill-green" x="492" y="314" width="380" height="34"/>
+  <text x="506" y="335" class="green-txt">0 policy violations · 0 duplicate SIGKILL writes · 20× cheaper large JSON</text>
+</svg>
