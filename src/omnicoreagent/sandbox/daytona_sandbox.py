@@ -1,13 +1,10 @@
-"""Daytona sandbox backend (hosted).
+"""Daytona sandbox backend (hosted, Daytona SDK v2).
 
-Each session is one Daytona sandbox: the manifest's image, environment, CPU,
-and memory, with all network blocked unless the manifest allows it. Daytona
-can enforce a host allow list, so an allowlist is honoured. Commands run
-through its process API (argv is quoted into one shell command); files move
-through its filesystem API and must stay inside the working directory.
-
-Daytona returns a command's output as one stream, so ``stdout`` carries the
-program's output and ``stderr`` is empty; the exit code is exact.
+Each session is one ephemeral Daytona sandbox: the manifest's image,
+environment, CPU, and memory, with all network blocked unless the manifest
+allows it. Commands run through the v2 ``sandbox.exec`` API (returning
+separate ``stdout`` and ``stderr`` with exact exit codes); files move through
+``sandbox.fs`` and must stay inside the working directory.
 
 Requires the optional extra ``pip install "omnicoreagent[daytona]"`` and
 ``DAYTONA_API_KEY``.
@@ -54,8 +51,10 @@ class DaytonaSandboxRuntime(SandboxRuntime):
         options = dict(options or {})
         self.image = options.pop("image", DEFAULT_IMAGE)
         self.api_key = options.pop("api_key", None)
-        self.api_url = options.pop("api_url", None)
         self.target = options.pop("target", None)
+        self.organization_id = options.pop("organization_id", None)
+        self.project_id = options.pop("project_id", None)
+        self.region = options.pop("region", None)
         self.max_output_bytes = int(options.pop("max_output_bytes", DEFAULT_MAX_OUTPUT_BYTES))
         self.verify_network_isolation = bool(options.pop("verify_network_isolation", True))
         if options:
@@ -66,22 +65,23 @@ class DaytonaSandboxRuntime(SandboxRuntime):
         self._sandboxes: dict[str, Any] = {}
 
     async def create(self, manifest: SandboxManifest) -> SandboxSession:
-        daytona = _daytona()
+        daytona, v2 = _daytona()
         manifest.provider = self.provider
         session_id = manifest.sandbox_id or f"sandbox_{uuid4().hex}"
         client = await self._daytona_client(daytona)
-        parameters: dict[str, Any] = {
-            "image": manifest.image or self.image,
-            "env_vars": dict(manifest.environment.plain),
+        kwargs: dict[str, Any] = {
+            "env": dict(manifest.environment.plain),
             # Ephemeral: the sandbox is deleted when the session ends.
-            "ephemeral": True,
-            **_network_parameters(manifest.network_policy),
+            "persistent": False,
+            "network_policy": _network_policy(manifest.network_policy),
         }
-        resources = _resources(daytona, manifest)
+        if self.region:
+            kwargs["region"] = self.region
+        resources = _resources(v2, manifest)
         if resources is not None:
-            parameters["resources"] = resources
-        sandbox = await client.create(daytona.CreateSandboxFromImageParams(**parameters))
-        await sandbox.fs.create_folder(manifest.working_dir, "755")
+            kwargs["resources"] = resources
+        sandbox = await client.v2.create(manifest.image or self.image, **kwargs)
+        await sandbox.fs.mkdir(manifest.working_dir, mode="0755")
         isolation = await self._check_isolation(client, sandbox, manifest)
         session = SandboxSession(
             session_id=session_id,
@@ -100,7 +100,7 @@ class DaytonaSandboxRuntime(SandboxRuntime):
         self._sessions.pop(session_id, None)
         sandbox = self._sandboxes.pop(session_id, None)
         if sandbox is not None and self._client is not None:
-            await self._client.delete(sandbox)
+            await self._client.v2.delete(sandbox)
         await self._close_client_if_idle()
 
     async def execute(self, session_id: str, request: SandboxExecRequest) -> SandboxExecResult:
@@ -113,26 +113,32 @@ class DaytonaSandboxRuntime(SandboxRuntime):
             command = f"{command} < {shlex.quote(path)}"
         timed_out = False
         try:
-            response = await sandbox.process.exec(
+            response = await sandbox.exec(
                 command,
                 cwd=request.cwd or session.manifest.working_dir,
                 env={str(key): str(value) for key, value in (request.environment or {}).items()},
-                timeout=int(request.timeout_seconds) if request.timeout_seconds else None,
+                execution_timeout=(
+                    float(request.timeout_seconds) if request.timeout_seconds else None
+                ),
             )
-            exit_code = response.exit_code
-            output = response.result or ""
+            exit_code = response.exit_code if response.exit_code is not None else 1
+            raw_stdout = response.stdout or ""
+            raw_stderr = response.stderr or ""
         except Exception as exc:
             if "timeout" not in type(exc).__name__.lower():
                 raise
-            timed_out, exit_code, output = True, 124, str(exc)
-        stdout, truncated = self._bounded(output)
+            timed_out, exit_code, raw_stdout, raw_stderr = True, 124, "", str(exc)
+        stdout, stdout_truncated = self._bounded(raw_stdout)
+        stderr, stderr_truncated = self._bounded(raw_stderr)
         return SandboxExecResult(
             exit_code=exit_code,
             stdout=stdout,
-            stderr="",
+            stderr=stderr,
             timed_out=timed_out,
-            # Daytona returns one combined stream, so stderr is empty here.
-            metadata={"stdout_truncated": truncated, "combined_output": True},
+            metadata={
+                "stdout_truncated": stdout_truncated,
+                "stderr_truncated": stderr_truncated,
+            },
         )
 
     async def write_file(self, session_id: str, path: str, content: bytes) -> None:
@@ -140,12 +146,12 @@ class DaytonaSandboxRuntime(SandboxRuntime):
         resolved = self._inside_workdir(session_id, path)
         directory = posixpath.dirname(resolved)
         if directory:
-            await sandbox.fs.create_folder(directory, "755")
-        await sandbox.fs.upload_file(content, resolved)
+            await sandbox.fs.mkdir(directory, mode="0755")
+        await sandbox.fs.write_bytes(resolved, content)
 
     async def read_file(self, session_id: str, path: str) -> bytes:
         sandbox = self._sandbox(session_id)
-        data = await sandbox.fs.download_file(self._inside_workdir(session_id, path))
+        data = await sandbox.fs.read_bytes(self._inside_workdir(session_id, path))
         return data if isinstance(data, bytes) else bytes(data or b"")
 
     async def set_network_policy(self, session_id: str, policy: NetworkPolicy) -> None:
@@ -159,7 +165,7 @@ class DaytonaSandboxRuntime(SandboxRuntime):
         create = getattr(sandbox, "create_snapshot", None)
         if create is None:
             return None
-        snapshot = await create()
+        snapshot = await create(f"snapshot-{uuid4().hex[:12]}")
         return SandboxSnapshot(
             snapshot_id=getattr(snapshot, "id", str(snapshot)),
             session_id=session_id,
@@ -172,8 +178,9 @@ class DaytonaSandboxRuntime(SandboxRuntime):
                 key: value
                 for key, value in (
                     ("api_key", self.api_key),
-                    ("api_url", self.api_url),
                     ("target", self.target),
+                    ("organization_id", self.organization_id),
+                    ("project_id", self.project_id),
                 )
                 if value
             }
@@ -190,12 +197,14 @@ class DaytonaSandboxRuntime(SandboxRuntime):
             return "not required"
         if not self.verify_network_isolation:
             return "unchecked"
-        response = await sandbox.process.exec(
-            NETWORK_CHECK_COMMAND, timeout=CHECK_TIMEOUT_SECONDS
+        response = await sandbox.exec(
+            NETWORK_CHECK_COMMAND, execution_timeout=float(CHECK_TIMEOUT_SECONDS)
         )
-        verdict = isolation_verdict(response.exit_code)
+        verdict = isolation_verdict(
+            response.exit_code if response.exit_code is not None else 1
+        )
         if verdict != "isolated":
-            await client.delete(sandbox)
+            await client.v2.delete(sandbox)
             await self._close_client_if_idle()
         refuse_open_sandbox(self.provider, verdict)
         return "checked"
@@ -234,7 +243,13 @@ class DaytonaSandboxRuntime(SandboxRuntime):
 def _daytona():
     from omnicoreagent._optional import load_optional
 
-    return load_optional("the Daytona sandbox", "daytona", lambda: __import__("daytona"))
+    def _load():
+        import daytona
+        import daytona.v2 as v2
+
+        return daytona, v2
+
+    return load_optional("the Daytona sandbox", "daytona", _load)
 
 
 def _restricts_traffic(policy: NetworkPolicy) -> bool:
@@ -243,29 +258,28 @@ def _restricts_traffic(policy: NetworkPolicy) -> bool:
     return bool(policy.allowed_hosts) or default != SandboxNetworkDefault.ALLOW.value
 
 
-def _network_parameters(policy: NetworkPolicy) -> dict[str, Any]:
-    """Network off or on. Daytona's allow list takes IP ranges, not host
-    names: a host list failed in its SDK (D6), so it is refused."""
+def _network_policy(policy: NetworkPolicy) -> dict[str, Any]:
+    """Network off or on. Daytona's contract here enforces block-all vs allow."""
     default = getattr(policy.default, "value", policy.default)
     if policy.allowed_hosts:
         raise SandboxUnsupportedError(
             "The daytona sandbox does not enforce a network host allowlist "
-            "(allowed_hosts): its API takes IP ranges, not host names. Use network "
-            "default 'deny' or 'allow', or a provider that enforces one (modal, http)"
+            "(allowed_hosts): use network default 'deny' or 'allow', or a "
+            "provider that enforces one (modal, http)"
         )
     if default == SandboxNetworkDefault.ALLOW.value:
-        return {"network_block_all": False}
-    return {"network_block_all": True}
+        return {"block_all": False}
+    return {"block_all": True}
 
 
-def _resources(daytona: Any, manifest: SandboxManifest) -> Any:
+def _resources(v2: Any, manifest: SandboxManifest) -> Any:
     resources = manifest.resources
     settings: dict[str, Any] = {}
     if resources.cpu:
-        settings["cpu"] = int(float(resources.cpu))
+        settings["cpu"] = float(resources.cpu)
     if resources.memory:
-        settings["memory"] = _gigabytes(resources.memory)
-    return daytona.Resources(**settings) if settings else None
+        settings["memory"] = float(_gigabytes(resources.memory))
+    return v2.Resources(**settings) if settings else None
 
 
 def _gigabytes(size: str) -> int:

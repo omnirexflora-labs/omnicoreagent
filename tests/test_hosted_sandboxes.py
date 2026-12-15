@@ -1,7 +1,7 @@
 """E7b: the E2B and Daytona sandbox backends.
 
 The unit tests drive stand-ins for their SDKs, built to the shape of the
-installed packages (`e2b` 2.51, `daytona` 0.214), and check exactly what each
+installed packages (`e2b` 2.68, `daytona` 2.12), and check exactly what each
 adapter asks the service for. The live tests run against the account whose key
 is in the environment, and are skipped with their reason otherwise. Both
 adapters are also covered by the shared behaviour every backend must have:
@@ -149,57 +149,62 @@ class FakeDaytonaFs:
         self.files: dict[str, bytes] = {}
         self.folders: list[str] = []
 
-    async def create_folder(self, path, mode="755"):
+    async def mkdir(self, path, *, mode="0755"):
         self.folders.append(path)
 
-    async def upload_file(self, data, path, timeout=1800):
-        self.files[path] = data
+    async def write_bytes(self, path, content, *, atomic=False):
+        self.files[path] = bytes(content)
 
-    async def download_file(self, path):
+    async def read_bytes(self, path, *, max_response_bytes=None):
         return self.files.get(path, b"")
 
 
 class FakeDaytonaSandbox:
-    def __init__(self, params, probe_exit_code=1):
-        self.params = params
+    def __init__(self, image, kwargs, probe_exit_code=1):
+        self.image = image
+        self.kwargs = kwargs
         self.id = "dt-1"
         self.fs = FakeDaytonaFs()
         self.calls: list = []
         self.probe_exit_code = probe_exit_code
-        self.process = types.SimpleNamespace(exec=self._exec)
 
-    async def _exec(self, command, cwd=None, env=None, timeout=None):
-        self.calls.append((command, cwd, env, timeout))
-        if REACHING_OUT_MARKER in command:
-            return types.SimpleNamespace(exit_code=self.probe_exit_code, result="", artifacts=None)
-        return types.SimpleNamespace(exit_code=0, result="combined output", artifacts=None)
+    async def exec(self, command=None, *, cwd=None, env=None, execution_timeout=None, **_):
+        self.calls.append((command, cwd, env, execution_timeout))
+        if command and REACHING_OUT_MARKER in command:
+            return types.SimpleNamespace(exit_code=self.probe_exit_code, stdout="", stderr="")
+        return types.SimpleNamespace(exit_code=0, stdout="out", stderr="err")
 
 
 @pytest.fixture
 def fake_daytona(monkeypatch):
     made: dict = {"probe_exit_code": 1}
 
+    class FakeV2Client:
+        async def create(self, image=None, **kwargs):
+            made["image"] = image
+            made["kwargs"] = kwargs
+            made["sandbox"] = FakeDaytonaSandbox(image, kwargs, made["probe_exit_code"])
+            return made["sandbox"]
+
+        async def delete(self, sandbox, *, timeout=60):
+            made["deleted"] = sandbox.id
+
     class FakeClient:
         def __init__(self, config=None):
             made["config"] = config
-
-        async def create(self, params):
-            made["params"] = params
-            made["sandbox"] = FakeDaytonaSandbox(params, made["probe_exit_code"])
-            return made["sandbox"]
-
-        async def delete(self, sandbox, timeout=60, wait=False):
-            made["deleted"] = sandbox.id
+            self.v2 = FakeV2Client()
 
         async def close(self):
             made["closed"] = True
 
+    v2_module = types.ModuleType("daytona.v2")
+    v2_module.Resources = lambda **kwargs: kwargs
     module = types.ModuleType("daytona")
     module.AsyncDaytona = FakeClient
     module.DaytonaConfig = lambda **kwargs: kwargs
-    module.CreateSandboxFromImageParams = lambda **kwargs: kwargs
-    module.Resources = lambda **kwargs: kwargs
+    module.v2 = v2_module
     monkeypatch.setitem(sys.modules, "daytona", module)
+    monkeypatch.setitem(sys.modules, "daytona.v2", v2_module)
     return made
 
 
@@ -222,18 +227,18 @@ async def test_daytona_blocks_the_network_and_runs_commands(fake_daytona):
     # connections open for the life of the process.
     assert fake_daytona.get("closed") is True
 
-    params = fake_daytona["params"]
-    assert params["image"] == "python:3.12-slim" and params["network_block_all"] is True
-    assert params["ephemeral"] is True and params["resources"] == {"cpu": 2, "memory": 2}
+    kwargs = fake_daytona["kwargs"]
+    assert fake_daytona["image"] == "python:3.12-slim"
+    assert kwargs["network_policy"] == {"block_all": True}
+    assert kwargs["persistent"] is False
+    assert kwargs["resources"] == {"cpu": 2.0, "memory": 2.0}
     assert fake_daytona["config"] == {"api_key": "k"}
     # The first command is the adapter's own check that the sandbox has no network.
     command, cwd, _, timeout = [
         call for call in fake_daytona["sandbox"].calls if REACHING_OUT_MARKER not in call[0]
     ][0]
-    assert command == "echo 'a b'" and cwd == "/workspace" and timeout == 9
-    # Daytona returns one combined stream
-    assert result.stdout == "combined output" and result.stderr == ""
-    assert result.metadata["combined_output"] is True
+    assert command == "echo 'a b'" and cwd == "/workspace" and timeout == 9.0
+    assert (result.stdout, result.stderr) == ("out", "err")
     assert back == b"data" and fake_daytona["deleted"] == "dt-1"
 
 
