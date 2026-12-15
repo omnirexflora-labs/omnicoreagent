@@ -235,10 +235,20 @@ class OmniCoreAgentHarbor(BaseInstalledAgent):
             environment,
             command=(
                 "set -eu; "
-                # The task's Python stays as the task left it.
+                # The task's Python stays as the task left it. When the task
+                # container ships Python <3.12 (e.g. 3.11 in terminal-bench
+                # multi-source-data-merger), install standalone uv and create
+                # an isolated Python 3.12 venv so omnicoreagent still installs.
+                "if python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)' 2>/dev/null; then "
                 f"python3 -m venv {VENV_DIR}; "
                 f"{PYTHON} -m pip install --quiet --upgrade pip; "
                 f"{PYTHON} -m pip install --quiet {specification}; "
+                "else "
+                f"UV_INSTALL_DIR={AGENT_DIR}/bin curl -LsSf https://astral.sh/uv/install.sh | sh >/dev/null 2>&1; "
+                f"UV={AGENT_DIR}/bin/uv; "
+                f"$UV venv --quiet --python 3.12 {VENV_DIR}; "
+                f"$UV pip install --quiet --python {PYTHON} {specification}; "
+                "fi; "
                 f"{PYTHON} -c 'import omnicoreagent; print(omnicoreagent.__version__ "
                 "if hasattr(omnicoreagent, \"__version__\") else \"installed\")'"
             ),
