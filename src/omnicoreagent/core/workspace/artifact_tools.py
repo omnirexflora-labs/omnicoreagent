@@ -31,6 +31,10 @@ def build_tool_registry_artifact_tool(
     """
 
     DEFAULT_READ_MAX_CHARS = 32_000
+    # Hard ceiling on a single read_artifact call. Without this, models pass
+    # max_chars=2_000_000 (observed on terminal-bench sanitize-git-repo) and
+    # inject 500k+ tokens into context in one turn.
+    HARD_MAX_READ_CHARS = 64_000
 
     @registry.register_tool(
         name="read_artifact",
@@ -38,8 +42,9 @@ def build_tool_registry_artifact_tool(
         Read content from an offloaded tool response (bounded by default to
         avoid blowing up context on multi-megabyte artifacts).
 
-        Use `offset` and `max_chars` to paginate large artifacts, or prefer
-        `search_artifact` / `tail_artifact` when you only need matching lines.
+        Use `offset` and `max_chars` (capped at 64000) to paginate large
+        artifacts, or prefer `search_artifact` / `tail_artifact` when you only
+        need matching lines.
         """,
         inputSchema={
             "type": "object",
@@ -55,8 +60,9 @@ def build_tool_registry_artifact_tool(
                 },
                 "max_chars": {
                     "type": "integer",
-                    "description": "Maximum characters to return (default: 32000)",
+                    "description": "Maximum characters to return (default: 32000, hard max: 64000)",
                     "default": DEFAULT_READ_MAX_CHARS,
+                    "maximum": HARD_MAX_READ_CHARS,
                 },
             },
             "required": ["artifact_id"],
@@ -76,7 +82,7 @@ def build_tool_registry_artifact_tool(
                 "message": f"Artifact '{artifact_id}' not found. Check the artifact ID and try again.",
             }
         start = max(0, int(offset))
-        limit = max(1, int(max_chars))
+        limit = max(1, min(int(max_chars), HARD_MAX_READ_CHARS))
         total = len(content)
         if start == 0 and total <= limit:
             return content

@@ -775,6 +775,14 @@ def test_read_artifact_bounds_huge_artifacts_by_default(tmp_path):
     assert isinstance(chunk2, str)
     assert "32000" in chunk2
 
+    # Regression from terminal-bench sanitize-git-repo: the model passed
+    # max_chars=2_000_000 to bypass the default cap and dumped 500k tokens ($0.95)
+    # into context. Hard-clamping prevents runaway single-turn context blowup.
+    clamped = tool.function(artifact_id=offloaded.artifact_id, offset=0, max_chars=2_000_000)
+    assert isinstance(clamped, str)
+    assert len(clamped) < 70_000
+    assert "truncated" in clamped.lower()
+
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
