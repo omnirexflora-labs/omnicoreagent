@@ -681,6 +681,28 @@ class SqlTaskStore(AbstractTaskStore):
     ) -> BackgroundRun:
         return await self._call(self._create_run_with_overlap_guard, run, overlap_policy)
 
+    async def create_event_run_idempotent(
+        self, run: BackgroundRun, overlap_policy: OverlapPolicy
+    ) -> tuple[BackgroundRun, bool]:
+        return await self._call(self._create_event_run_idempotent, run, overlap_policy)
+
+    def _create_event_run_idempotent(
+        self, run: BackgroundRun, overlap_policy: OverlapPolicy
+    ) -> tuple[BackgroundRun, bool]:
+        runs = self._tables.runs
+        if not run.occurrence_id:
+            raise TaskStoreError("Event runs require occurrence_id")
+        with self._transaction() as connection:
+            existing = connection.execute(
+                runs.select().where(
+                    runs.c.task_id == run.task_id,
+                    runs.c.occurrence_id == run.occurrence_id,
+                )
+            ).first()
+            if existing is not None:
+                return self._model(BackgroundRun, existing), False
+            return self._create_run(connection, run, overlap_policy), True
+
     def _create_run_with_overlap_guard(
         self, run: BackgroundRun, overlap_policy: OverlapPolicy
     ) -> BackgroundRun:

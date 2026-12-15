@@ -2345,6 +2345,9 @@ docker = [
 e2b = [
     { name = "e2b" },
 ]
+events = [
+    { name = "redis" },
+]
 examples = [
     { name = "markdown" },
     { name = "matplotlib" },
@@ -2479,6 +2482,7 @@ requires-dist = [
     { name = "python-multipart", marker = "extra == 'all'", specifier = ">=0.0.32" },
     { name = "python-multipart", marker = "extra == 'serve'", specifier = ">=0.0.32" },
     { name = "redis", marker = "extra == 'all'", specifier = ">=8.1.0" },
+    { name = "redis", marker = "extra == 'events'", specifier = ">=8.1.0" },
     { name = "redis", marker = "extra == 'redis'", specifier = ">=8.1.0" },
     { name = "requests", marker = "extra == 'all'", specifier = ">=2.34.2" },
     { name = "requests", marker = "extra == 'examples'", specifier = ">=2.34.2" },
@@ -2494,7 +2498,7 @@ requires-dist = [
     { name = "vercel-sandbox", marker = "extra == 'all'", specifier = ">=0.6.0" },
     { name = "vercel-sandbox", marker = "extra == 'vercel'", specifier = ">=0.6.0" },
 ]
-provides-extras = ["all", "codemode", "daytona", "docker", "e2b", "examples", "harbor", "langsmith", "modal", "mongodb", "opik", "otel", "postgres", "redis", "s3", "serve", "tokenizer", "vercel"]
+provides-extras = ["all", "codemode", "daytona", "docker", "e2b", "events", "examples", "harbor", "langsmith", "modal", "mongodb", "opik", "otel", "postgres", "redis", "s3", "serve", "tokenizer", "vercel"]
 
 [package.metadata.requires-dev]
 dev = [

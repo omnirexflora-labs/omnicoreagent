@@ -794,6 +794,78 @@ Every method is in the [BackgroundAgentManager reference](/docs/reference/backgr
   </Accordion>
 </AccordionGroup>
 
+## Event-driven runs (`omnicoreagent[events]`)
+
+Besides schedules and `run_now`, a background task can wake up from external
+events—either broker-agnostically through `manager.enqueue_event_run(...)`
+(from Kafka, SQS, Temporal, or an HTTP webhook) or directly from Redis Streams
+using `RedisStreamTrigger` and `EventRunBridge`:
+
+```bash
+pip install "omnicoreagent[events]"
+```
+
+```python
+import asyncio
+from omnicoreagent import BackgroundAgentManager, OmniCoreAgent
+from omnicoreagent.events import (
+    EventEnvelope,
+    EventRunBridge,
+    RedisStreamTrigger,
+    TriggerConfig,
+)
+
+
+async def main():
+    agent = OmniCoreAgent(
+        name="incident-steward",
+        system_instruction="Investigate production alerts concisely. Answer in plain text.",
+        model_config={"provider": "openai", "model": "gpt-5.6-terra"},
+    )
+    manager = BackgroundAgentManager()
+    await manager.start()
+    await manager.register_agent("incident-steward", agent)
+    await manager.register_task(
+        task_id="incident-triage",
+        agent_id="incident-steward",
+        query="Triage incoming alert.",
+        schedule={"type": "manual"},
+        overlap_policy="allow_parallel",
+    )
+
+    async with RedisStreamTrigger(redis_url="redis://localhost:6379") as trigger:
+        bridge = EventRunBridge(trigger=trigger, manager=manager)
+        await bridge.bind(
+            topic="incident.created",
+            task_id="incident-triage",
+            config=TriggerConfig(max_retries=3, reclaim_idle_ms=60_000),
+        )
+        await trigger.publish(
+            EventEnvelope(
+                topic="incident.created",
+                payload={"service": "payments", "severity": "sev1"},
+                correlation_id="inc-42",
+                tenant_id="acme",
+            )
+        )
+
+    await manager.shutdown()
+```
+
+- **Idempotent dispatch:** every event is deduplicated on
+  `(task_id, f"event:{event.id}")` across all four task stores, so Redis
+  redeliveries never create a second governed run.
+- **Clean `XACK` boundary:** `EventRunBridge` acknowledges the stream entry as
+  soon as the durable run is enqueued—so runs parked in `awaiting_approval` or
+  `awaiting_budget` never trigger spurious stream reclaims.
+- **Poison & retry DLQ:** malformed payloads, missing tasks, and policy denials
+  route immediately to the per-group dead-letter stream
+  (`omnicoreagent:events:dlq:{group}`); transient dispatch failures reclaim and
+  retry up to `max_retries` before routing to DLQ.
+- **Trace provenance:** `event_id`, `topic`, `correlation_id`, `causation_id`,
+  `tenant_id`, and `source` are forwarded into the run's telemetry provenance
+  and tags.
+
 ## Next
 
 <CardGroup cols={2}>

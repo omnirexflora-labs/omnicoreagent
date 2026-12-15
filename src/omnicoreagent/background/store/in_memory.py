@@ -267,6 +267,18 @@ class InMemoryTaskStore(AbstractTaskStore):
                 self._create_run_with_overlap_guard_locked(run, overlap_policy)
             )
 
+    async def create_event_run_idempotent(
+        self, run: BackgroundRun, overlap_policy: OverlapPolicy
+    ) -> tuple[BackgroundRun, bool]:
+        async with self._lock:
+            if not run.occurrence_id:
+                raise TaskStoreError("Event runs require occurrence_id")
+            existing = self._find_run_by_occurrence(run.task_id, run.occurrence_id)
+            if existing is not None:
+                return _copy_model(existing), False
+            created = self._create_run_with_overlap_guard_locked(run, overlap_policy)
+            return _copy_model(created), True
+
     async def get_run(self, run_id: str) -> BackgroundRun | None:
         async with self._lock:
             run = self._runs.get(run_id)

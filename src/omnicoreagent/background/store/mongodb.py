@@ -539,6 +539,20 @@ class MongoDbTaskStore(AbstractTaskStore):
         await self._put("runs", run.run_id, self._run_document(run))
         return run
 
+    async def create_event_run_idempotent(
+        self, run: BackgroundRun, overlap_policy: OverlapPolicy
+    ) -> tuple[BackgroundRun, bool]:
+        if not run.occurrence_id:
+            raise TaskStoreError("Event runs require occurrence_id")
+        runs = await self._ready("runs")
+        taken = await runs.find_one(
+            {"task_id": run.task_id, "occurrence_id": run.occurrence_id}
+        )
+        if taken:
+            return self._model(taken, BackgroundRun), False
+        created = await self.create_run_with_overlap_guard(run, overlap_policy)
+        return created, True
+
     async def get_run(self, run_id: str) -> BackgroundRun | None:
         return await self._run(run_id)
 

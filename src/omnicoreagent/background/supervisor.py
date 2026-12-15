@@ -759,11 +759,38 @@ class BackgroundSupervisor:
         timeout_seconds: int | None,
         attempt: BackgroundAttempt | None = None,
     ) -> Any:
-        kwargs = {"query": query, "session_id": run.session_id}
+        kwargs: dict[str, Any] = {"query": query, "session_id": run.session_id}
+        event_meta = run.metadata.get("event") if isinstance(run.metadata, dict) else None
+        event_tags: list[str] | None = None
+        event_provenance: dict[str, Any] | None = None
+        if isinstance(event_meta, dict) and event_meta:
+            event_tags = ["trigger:event"]
+            topic = event_meta.get("topic")
+            if isinstance(topic, str) and topic:
+                event_tags.append(f"topic:{topic}")
+            external_ids = {
+                key: str(event_meta[key])
+                for key in (
+                    "event_id",
+                    "topic",
+                    "correlation_id",
+                    "causation_id",
+                    "tenant_id",
+                    "source",
+                    "stream_entry_id",
+                )
+                if event_meta.get(key) is not None
+            }
+            if external_ids:
+                event_provenance = {"external_ids": external_ids}
         try:
             signature = inspect.signature(agent.run)
             if _accepts_keyword(signature, "run_id"):
                 kwargs["run_id"] = run.run_id
+            if event_tags is not None and _accepts_keyword(signature, "tags"):
+                kwargs["tags"] = event_tags
+            if event_provenance is not None and _accepts_keyword(signature, "provenance"):
+                kwargs["provenance"] = event_provenance
         except (TypeError, ValueError):
             kwargs["run_id"] = run.run_id
 

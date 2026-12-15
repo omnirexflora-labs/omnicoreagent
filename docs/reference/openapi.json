@@ -2157,7 +2157,8 @@
           "manual",
           "interval",
           "cron",
-          "once"
+          "once",
+          "event"
         ],
         "title": "TriggerType",
         "type": "string"

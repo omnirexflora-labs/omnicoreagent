@@ -96,6 +96,17 @@ class AbstractTaskStore(ABC):
     ) -> BackgroundRun: ...
 
     @abstractmethod
+    async def create_event_run_idempotent(
+        self, run: BackgroundRun, overlap_policy: OverlapPolicy
+    ) -> tuple[BackgroundRun, bool]:
+        """Create an event-triggered run once per ``(task_id, occurrence_id)``.
+
+        Returns ``(run, created)`` where ``created`` is ``False`` when an
+        earlier delivery of the same event already created a run.
+        """
+        ...
+
+    @abstractmethod
     async def get_run(self, run_id: str) -> BackgroundRun | None: ...
 
     @abstractmethod

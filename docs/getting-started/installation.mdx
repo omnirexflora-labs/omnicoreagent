@@ -87,6 +87,7 @@ The base install is the runtime with its harness. Add heavier production integra
 | Extra | Installs |
 |-------|----------|
 | `redis` | Redis memory and Redis-backed background task state |
+| `events` | Event-driven Redis Streams triggers, consumer groups, reclaim, and dead-letter queues (`omnicoreagent.events`) |
 | `postgres` | SQLAlchemy and the PostgreSQL driver. Every `sql` store needs it, SQLite included: each one goes through SQLAlchemy, and this is the extra that ships it (Python has SQLite built in, not SQLAlchemy) |
 | `mongodb` | MongoDB async and sync drivers |
 | `s3` | AWS S3 and Cloudflare R2 workspace storage |

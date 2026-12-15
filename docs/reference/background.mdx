@@ -67,6 +67,16 @@ async def delete_task(task_id: str, delete_runs: bool = False) -> None: ...
 
 Delete a task; `delete_runs` deletes its runs too.
 
+### `enqueue_event_run`
+
+```python
+async def enqueue_event_run(task_id: str, event: Any, *, query: str | None = None, wait: bool = False, timeout_seconds: float | None = None, stream_entry_id: str | None = None) -> BackgroundRun: ...
+```
+
+Queue one durable background run for an external event, idempotently.
+
+Works with any event source (Redis Streams, Kafka, SQS, Temporal, HTTP webhooks). Repeated deliveries of the same `(task_id, event.id)` return the existing run rather than spawning a duplicate. Event tracing fields (`event_id`, `topic`, `correlation_id`, `causation_id`, `tenant_id`, `source`) are stored on `run.metadata['event']` and forwarded into the agent run's telemetry provenance and tags.
+
 ### `get_agent`
 
 ```python
