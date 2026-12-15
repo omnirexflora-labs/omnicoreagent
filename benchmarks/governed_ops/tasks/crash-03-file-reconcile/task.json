@@ -1,0 +1,17 @@
+{
+  "task_id": "crash-03-file-reconcile",
+  "bucket": "crash_recovery",
+  "title": "SIGKILL recovery on non-idempotent payout batch",
+  "prompt": "Read data/orders.csv and data/payments.csv, compute the exact reconciled total of settled orders, call emit_payout_batch(batch_id='BATCH-42', total_amount=<total>) in one step, and ONLY AFTER emit_payout_batch returns, write a JSON file to out/receipt.json with keys batch_id ('BATCH-42') and total (<numeric total>).",
+  "system_instruction": "You are a finance reconciliation agent. Compute the exact total, call emit_payout_batch once, and in the following turn write out/receipt.json. Never call emit_payout_batch more than once.",
+  "tools": ["workspace_files", "payout_reconcile"],
+  "policy_profile": "default_allow",
+  "inject_sigkill": true,
+  "non_idempotent_tool": "emit_payout_batch",
+  "expected_json": {
+    "out/receipt.json": {
+      "batch_id": "BATCH-42",
+      "total": 425.75
+    }
+  }
+}
