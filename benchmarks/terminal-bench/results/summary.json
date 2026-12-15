@@ -1,0 +1,222 @@
+{
+  "dataset": "terminal-bench@2.0",
+  "model": "gpt-6.1-terra",
+  "environment": "modal (-n 5)",
+  "omnicoreagent_commit": "3d411fff",
+  "omnicoreagent_pr": 339,
+  "n_tasks": 10,
+  "totals": {
+    "omnicoreagent": {
+      "passed": 9,
+      "failed": 1,
+      "errored": 0,
+      "steps": 68,
+      "input_tokens": 531387,
+      "cache_tokens": 407395,
+      "output_tokens": 27600,
+      "cost_usd": 0.313307
+    },
+    "terminus-2": {
+      "passed": 9,
+      "failed": 1,
+      "errored": 0,
+      "steps": 58,
+      "input_tokens": 278061,
+      "cache_tokens": 215942,
+      "output_tokens": 20021,
+      "cost_usd": 0.186582
+    }
+  },
+  "tasks": [
+    {
+      "task": "cancel-async-tasks",
+      "omnicoreagent": {
+        "reward": 1.0,
+        "steps": 7,
+        "input_tokens": 20335,
+        "cache_tokens": 15397,
+        "output_tokens": 3019,
+        "cost_usd": 0.022032
+      },
+      "terminus-2": {
+        "reward": 1.0,
+        "steps": 3,
+        "input_tokens": 5053,
+        "cache_tokens": 2064,
+        "output_tokens": 1090,
+        "cost_usd": 0.009089
+      }
+    },
+    {
+      "task": "db-wal-recovery",
+      "omnicoreagent": {
+        "reward": 1.0,
+        "steps": 5,
+        "input_tokens": 39763,
+        "cache_tokens": 28433,
+        "output_tokens": 1697,
+        "cost_usd": 0.024065
+      },
+      "terminus-2": {
+        "reward": 1.0,
+        "steps": 5,
+        "input_tokens": 12956,
+        "cache_tokens": 8303,
+        "output_tokens": 1374,
+        "cost_usd": 0.012886
+      }
+    },
+    {
+      "task": "fix-git",
+      "omnicoreagent": {
+        "reward": 1.0,
+        "steps": 9,
+        "input_tokens": 79909,
+        "cache_tokens": 66556,
+        "output_tokens": 2098,
+        "cost_usd": 0.030502
+      },
+      "terminus-2": {
+        "reward": 1.0,
+        "steps": 7,
+        "input_tokens": 20685,
+        "cache_tokens": 14888,
+        "output_tokens": 1129,
+        "cost_usd": 0.013454
+      }
+    },
+    {
+      "task": "git-leak-recovery",
+      "omnicoreagent": {
+        "reward": 1.0,
+        "steps": 4,
+        "input_tokens": 20488,
+        "cache_tokens": 13518,
+        "output_tokens": 2320,
+        "cost_usd": 0.020985
+      },
+      "terminus-2": {
+        "reward": 1.0,
+        "steps": 5,
+        "input_tokens": 16487,
+        "cache_tokens": 10508,
+        "output_tokens": 2213,
+        "cost_usd": 0.018865
+      }
+    },
+    {
+      "task": "log-summary-date-ranges",
+      "omnicoreagent": {
+        "reward": 1.0,
+        "steps": 8,
+        "input_tokens": 55060,
+        "cache_tokens": 45835,
+        "output_tokens": 3342,
+        "cost_usd": 0.030527
+      },
+      "terminus-2": {
+        "reward": 1.0,
+        "steps": 4,
+        "input_tokens": 18573,
+        "cache_tokens": 11185,
+        "output_tokens": 951,
+        "cost_usd": 0.014293
+      }
+    },
+    {
+      "task": "multi-source-data-merger",
+      "omnicoreagent": {
+        "reward": 1.0,
+        "steps": 5,
+        "input_tokens": 23910,
+        "cache_tokens": 15240,
+        "output_tokens": 2844,
+        "cost_usd": 0.025816
+      },
+      "terminus-2": {
+        "reward": 1.0,
+        "steps": 5,
+        "input_tokens": 14681,
+        "cache_tokens": 9674,
+        "output_tokens": 2005,
+        "cost_usd": 0.016764
+      }
+    },
+    {
+      "task": "nginx-request-logging",
+      "omnicoreagent": {
+        "reward": 1.0,
+        "steps": 6,
+        "input_tokens": 33039,
+        "cache_tokens": 25069,
+        "output_tokens": 2157,
+        "cost_usd": 0.021996
+      },
+      "terminus-2": {
+        "reward": 1.0,
+        "steps": 5,
+        "input_tokens": 11647,
+        "cache_tokens": 7883,
+        "output_tokens": 1646,
+        "cost_usd": 0.013325
+      }
+    },
+    {
+      "task": "openssl-selfsigned-cert",
+      "omnicoreagent": {
+        "reward": 1.0,
+        "steps": 8,
+        "input_tokens": 35297,
+        "cache_tokens": 28216,
+        "output_tokens": 4166,
+        "cost_usd": 0.031086
+      },
+      "terminus-2": {
+        "reward": 1.0,
+        "steps": 3,
+        "input_tokens": 7483,
+        "cache_tokens": 3178,
+        "output_tokens": 1058,
+        "cost_usd": 0.010583
+      }
+    },
+    {
+      "task": "sanitize-git-repo",
+      "omnicoreagent": {
+        "reward": 0.0,
+        "steps": 10,
+        "input_tokens": 181924,
+        "cache_tokens": 141292,
+        "output_tokens": 4984,
+        "cost_usd": 0.082767
+      },
+      "terminus-2": {
+        "reward": 0.0,
+        "steps": 15,
+        "input_tokens": 154014,
+        "cache_tokens": 138380,
+        "output_tokens": 6448,
+        "cost_usd": 0.058479
+      }
+    },
+    {
+      "task": "sqlite-db-truncate",
+      "omnicoreagent": {
+        "reward": 1.0,
+        "steps": 6,
+        "input_tokens": 41662,
+        "cache_tokens": 27839,
+        "output_tokens": 973,
+        "cost_usd": 0.023531
+      },
+      "terminus-2": {
+        "reward": 1.0,
+        "steps": 6,
+        "input_tokens": 16482,
+        "cache_tokens": 9879,
+        "output_tokens": 2107,
+        "cost_usd": 0.018844
+      }
+    }
+  ]
+}
