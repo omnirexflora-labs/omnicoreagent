@@ -168,6 +168,7 @@ class TriggerType(str, Enum):
     INTERVAL = "interval"
     CRON = "cron"
     ONCE = "once"
+    EVENT = "event"
 
 
 class RetryPolicy(StrictModel):

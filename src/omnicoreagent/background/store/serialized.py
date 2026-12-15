@@ -119,6 +119,15 @@ class SerializedTaskStore(InMemoryTaskStore):
             )
         )
 
+    async def create_event_run_idempotent(
+        self, run: BackgroundRun, overlap_policy: OverlapPolicy
+    ) -> tuple[BackgroundRun, bool]:
+        return await self._mutate(
+            lambda: InMemoryTaskStore.create_event_run_idempotent(
+                self, run, overlap_policy
+            )
+        )
+
     async def get_run(self, run_id: str) -> BackgroundRun | None:
         return await self._read(lambda: InMemoryTaskStore.get_run(self, run_id))
 

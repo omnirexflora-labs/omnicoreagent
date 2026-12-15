@@ -450,6 +450,99 @@ class BackgroundAgentManager:
             )
         return created
 
+    async def enqueue_event_run(
+        self,
+        task_id: str,
+        event: Any,
+        *,
+        query: str | None = None,
+        wait: bool = False,
+        timeout_seconds: float | None = None,
+        stream_entry_id: str | None = None,
+    ) -> BackgroundRun:
+        """Queue one durable background run for an external event, idempotently.
+
+        Works with any event source (Redis Streams, Kafka, SQS, Temporal, HTTP
+        webhooks). Repeated deliveries of the same ``(task_id, event.id)``
+        return the existing run rather than spawning a duplicate. Event tracing
+        fields (``event_id``, ``topic``, ``correlation_id``, ``causation_id``,
+        ``tenant_id``, ``source``) are stored on ``run.metadata['event']`` and
+        forwarded into the agent run's telemetry provenance and tags.
+        """
+        from omnicoreagent.events.models import EventEnvelope
+
+        envelope = (
+            event
+            if isinstance(event, EventEnvelope)
+            else EventEnvelope.model_validate(event)
+        )
+        task = await self.task_store.get_task(task_id)
+        if not task or not task.enabled:
+            raise TaskNotFoundError(f"Task not found: {task_id}")
+        if self.governance_engine is not None:
+            require_current_policy_snapshot(
+                task.metadata,
+                self.governance_engine,
+                surface=f"background task {task.task_id}",
+                required=True,
+                capability="background.run.start",
+            )
+        run_query = query if query is not None else envelope.default_query()
+        occurrence_id = f"event:{envelope.id}"
+        run = build_run(
+            task,
+            TriggerType.EVENT,
+            run_query,
+            occurrence_id=occurrence_id,
+        )
+        event_meta = envelope.metadata_dict(stream_entry_id=stream_entry_id)
+        run = run.model_copy(
+            update={"metadata": {**run.metadata, "event": event_meta}}
+        )
+        if self.governance_engine is not None:
+            await self.governance_engine.authorize(
+                background_run_authority_request(action="start", run=run, task=task)
+            )
+            task = task.model_copy(
+                update={
+                    "metadata": attach_policy_snapshot(
+                        task.metadata,
+                        self.governance_engine,
+                    ),
+                    "updated_at": utc_now(),
+                }
+            )
+            await self.task_store.save_task(task)
+            run = run.model_copy(
+                update={
+                    "metadata": {
+                        **attach_policy_snapshot(run.metadata, self.governance_engine),
+                        "governance_run_start_authorized": True,
+                    }
+                }
+            )
+        stored, created = await self.task_store.create_event_run_idempotent(
+            run, task.overlap_policy
+        )
+        if created:
+            await self._emit_run(
+                "background_run_skipped"
+                if stored.status == RunStatus.SKIPPED
+                else "background_run_queued",
+                stored,
+            )
+        if wait and stored.status == RunStatus.QUEUED:
+            if self._running:
+                return await self.wait_for_run(
+                    stored.run_id,
+                    timeout_seconds=timeout_seconds,
+                )
+            return await self.run_until_terminal(
+                stored.run_id,
+                timeout_seconds=timeout_seconds,
+            )
+        return stored
+
     async def run_until_terminal(
         self,
         run_id: str,

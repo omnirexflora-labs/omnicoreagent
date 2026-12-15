@@ -560,6 +560,33 @@ class RedisTaskStore(AbstractTaskStore):
 
         return await self._transaction([run_key, open_key], work)
 
+    async def create_event_run_idempotent(
+        self, run: BackgroundRun, overlap_policy: OverlapPolicy
+    ) -> tuple[BackgroundRun, bool]:
+        if not run.occurrence_id:
+            raise TaskStoreError("Event runs require occurrence_id")
+        task_exists = await self.get_task(run.task_id) is not None
+        occurrence_key = self.key("occurrence", run.task_id, run.occurrence_id)
+        run_key = self.key("run", run.run_id)
+        open_key = self.key("open", run.task_id)
+
+        async def work(pipe):
+            taken = await pipe.get(occurrence_key)
+            if taken:
+                existing = await pipe.hget(self.key("run", taken), "data")
+                if existing:
+                    pipe.multi()
+                    return BackgroundRun.model_validate_json(existing), False
+            if await pipe.exists(run_key):
+                raise TaskStoreError(f"Run already exists: {run.run_id}")
+            open_runs = await self._open_for(pipe, overlap_policy, open_key)
+            plan = self._plan_run(run, overlap_policy, open_runs, task_exists)
+            pipe.multi()
+            self._apply_plan(pipe, plan)
+            return plan["run"], True
+
+        return await self._transaction([occurrence_key, run_key, open_key], work)
+
     def _plan_run(
         self,
         run: BackgroundRun,
