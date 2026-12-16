@@ -266,8 +266,12 @@ class GovernanceEngine:
             metadata = _decision_metadata(decision)
             if requests is not None and index < len(requests):
                 # Which capability was refused: OmniServe's 403 said null
-                # (the 0.5.0rc4 gate).
+                # (the 0.5.0rc4 gate). Include the refused target path too so
+                # folder operations report which protected file caused the deny.
                 metadata["capability"] = requests[index].capability
+                target_path = getattr(getattr(requests[index], "target", None), "path", None)
+                if target_path:
+                    metadata["path"] = target_path
             if decision.reason_code == ReasonCode.BUDGET_EXCEEDED:
                 raise BudgetExceededError(decision.reason, metadata=metadata)
             if decision.reason_code == ReasonCode.UNKNOWN_CAPABILITY:

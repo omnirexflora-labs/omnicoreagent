@@ -86,7 +86,10 @@ class WorkspaceFilesBackend(AbstractWorkspaceFilesBackend):
     def _walk_files(self, path: str | None = None, *, readable_only: bool = True) -> list[str]:
         files: list[str] = []
 
-        for item in self._list_directory(path):
+        # Sort entries so folder policy checks, search, and glob see the same
+        # order across hosts (filesystem readdir order differs between machines,
+        # which made folder denials report different protected files in CI).
+        for item in sorted(self._list_directory(path), key=lambda entry: entry.path):
             item_path = item.path
             if item.is_dir:
                 files.extend(self._walk_files(item_path, readable_only=readable_only))

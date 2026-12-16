@@ -69,7 +69,13 @@ async def test_a_folder_with_a_protected_file_is_not_deleted_or_moved(tmp_path):
 
     assert (files / "prod" / "db.txt").exists(), told["d1"]
     assert (files / "secrets" / "api_key.txt").exists() and not (files / "loot").exists(), told["m1"]
-    assert "prod/db.txt" in told["d1"] or "secrets" in told["c1"]
+    # PolicyDeniedError names the protected path that triggered the folder
+    # denial, and folder walks are sorted so clear_files reports the same
+    # first protected path on every host (CI runs #49532723627 and #49802863451
+    # failed when ext4 returned prod/ before secrets/).
+    assert "prod/db.txt" in told["d1"], told["d1"]
+    assert "secrets/api_key.txt" in told["m1"], told["m1"]
+    assert "prod/db.txt" in told["c1"], told["c1"]
     assert not (files / "scratch").exists(), "a folder with nothing protected is still deleted"
 
 
