@@ -9,6 +9,51 @@ icon: 'clock-rotate-left'
 Every release, with its notes, is also on
 [GitHub Releases](https://github.com/omnirexflora-labs/omnicoreagent/releases).
 
+## 0.7.0
+
+*December 2026 · Python 3.12+*
+
+Native event-driven triggers, reproducible public benchmarks, a flagship breach-containment reference
+app, dependency upgrades (including Daytona SDK v2), and four production runtime fixes surfaced on
+official `terminal-bench@2.0` tasks.
+
+### Added
+
+- **Native event-driven triggers (`pip install "omnicoreagent[events]"`).** New `omnicoreagent.events`
+  package with `EventEnvelope`, `TriggerConfig`, `DeadLetterRecord`, `PermanentEventError`,
+  `RedisStreamTrigger` (Redis Streams consumer groups, bounded concurrency, `XPENDING`/`XCLAIM`
+  stale-message reclaim, retry tracking, and Dead Letter Queue routing), and `EventRunBridge`
+  (`XACK`-on-enqueue handoff into durable background runs).
+- **Idempotent event intake across all background stores.** Added `TriggerType.EVENT` and
+  `BackgroundAgentManager.enqueue_event_run(...)` with duplicate `event.id` deduplication across
+  in-memory, SQL, Redis, and MongoDB stores, forwarding event provenance (`event_id`, `topic`,
+  `correlation_id`, `tenant_id`) into run metadata and traces.
+- **Reproducible benchmark suites (`benchmarks/`).** Added `benchmarks/terminal-bench/` (10-task
+  official `terminal-bench@2.0` subset via Harbor on Modal: **90% vs. 90%** parity with `terminus-2`
+  at `+1.2¢/task` governance overhead) and `benchmarks/governed_ops/` (10 local deterministic
+  production ops tasks: **10/10 vs. 2/10**, 0 policy violations, 0 duplicate `SIGKILL` mutations,
+  2.9× lower spend).
+- **Flagship reference demo (`omnirexflora-labs/omnicoreagent-steward-demo`).** Cloneable Autonomous
+  Breach Containment Steward proving live Redis Streams DLQ, Monty `run_code`, compromised MCP
+  firewall, pre-action `ASK` override, real OS `SIGKILL (-9)` recovery, live exploit re-probe,
+  `record_outcome`, and `training_records` export.
+
+### Fixed
+
+- **Active user instruction preserved during long-loop context truncation.** `AgentLoopContextManager`
+  now retains the active user task turn when truncating long tool loops instead of dropping it once
+  the tail window fills with assistant/tool turns.
+- **Bounded `read_artifact` with offset pagination and a hard ceiling.** `read_artifact` now
+  defaults to `32,000` characters with `offset` pagination and enforces a hard `64,000`-character
+  ceiling, preventing runaway single-turn context blowups on multi-megabyte tool artifacts.
+- **Harbor adapter reliability and cost efficiency.** Raised Harbor trial `tool_offload` thresholds
+  (`8,000` tokens / `32 KB`) to eliminate redundant `read_artifact` turns, and added automatic
+  Python 3.12 venv provisioning via standalone `uv` when a benchmark task container ships
+  Python <3.12.
+- **Daytona SDK v2 compatibility.** Migrated `DaytonaSandboxRuntime` to `daytona>=2.0.0,<3`
+  (`client.v2.create`/`delete`, `sandbox.exec`, `sandbox.fs.write_bytes`/`read_bytes`) and upgraded
+  the locked dependency stack (`litellm`, `openai`, `harbor`, `redis`, `fastapi`, `pydantic-monty`).
+
 ## 0.6.0
 
 *October 2026 · Python 3.12+*
