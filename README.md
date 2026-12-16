@@ -21,6 +21,7 @@
   <a href="https://docs-omnicoreagent.omnirexfloralabs.com/docs">Docs</a> ·
   <a href="https://docs-omnicoreagent.omnirexfloralabs.com/docs/getting-started/quickstart">Quickstart</a> ·
   <a href="./cookbook">Cookbook</a> ·
+  <a href="https://github.com/omnirexflora-labs/omnicoreagent-steward-demo">Live Demo</a> ·
   <a href="./benchmarks">Benchmarks</a> ·
   <a href="./engineering/validation/production-proving.md">Proof</a> ·
   <a href="https://docs-omnicoreagent.omnirexfloralabs.com/docs/comparison">How it compares</a> ·
@@ -57,6 +58,21 @@ walks one run through all four.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/omnirexflora-labs/omnicoreagent/main/assets/how-a-run-works.svg" alt="How a run works: your app calls OmniCoreAgent, which governs every action with a policy, a budget and a sandbox, talks to the model and to tools, and keeps the evidence of the run — the trajectory, outcomes and training records — exported to OTLP, LangSmith, Opik, JSONL and Harbor." width="900"/>
+</p>
+
+## See It in Action
+
+Watch the **[Autonomous Breach Containment Steward](https://github.com/omnirexflora-labs/omnicoreagent-steward-demo)** handle a live local exploit end to end — Redis Streams DLQ + dedupe, Monty `run_code` over 10,000 log lines, a compromised MCP server blocked by `PolicyDeniedError`, a pre-action `ASK` gate with live SecOps override, real OS `SIGKILL (-9)` recovery with zero duplicate key rotations, and an independent exploit re-probe turning `200 OK` into `403 / 401 BLOCKED`:
+
+<p align="center">
+  <a href="https://github.com/omnirexflora-labs/omnicoreagent-steward-demo">
+    <img src="./assets/steward-demo.gif" alt="OmniCoreAgent v0.7.0 Live Demo: Autonomous Breach Containment Steward showing Redis Streams DLQ, Monty Code Mode, poisoned MCP PolicyDeniedError, pre-action ASK override, real OS SIGKILL (-9) recovery, live 403/401 re-probe, and benchmarks." width="900"/>
+  </a>
+</p>
+
+<p align="center">
+  <strong>Clone &amp; run the full demo in under 2 minutes:</strong>
+  <a href="https://github.com/omnirexflora-labs/omnicoreagent-steward-demo"><code>omnirexflora-labs/omnicoreagent-steward-demo</code></a>
 </p>
 
 ## Benchmarks
