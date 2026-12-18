@@ -27,6 +27,7 @@ from omnicoreagent.background.models import (
     RunStatus,
     WAITING_RUN_STATUSES,
     ScheduleSpec,
+    ScheduleType,
     TriggerType,
     coerce_model,
     utc_now,
@@ -146,7 +147,250 @@ class BackgroundAgentManager:
         spec = spec_from_agent(agent_id, agent)
         self._agents[agent_id] = agent
         await self.task_store.save_agent(spec)
+        await self._maybe_register_reflection(agent_id, agent, replace=replace)
         return spec
+
+    async def _maybe_register_reflection(
+        self, agent_id: str, agent: Any, *, replace: bool = False
+    ) -> None:
+        """Auto-register a nightly ReflectionWorker when workspace_memory is enabled."""
+        if getattr(agent, "_is_reflection_worker", False):
+            return
+        agent_cfg = getattr(agent, "agent_config", None)
+        if not isinstance(agent_cfg, dict):
+            return
+        raw_wm = agent_cfg.get("workspace_memory")
+        if not raw_wm:
+            return
+        from omnicoreagent.core.workspace.memory import WorkspaceMemoryConfig
+
+        wm = WorkspaceMemoryConfig.from_value(raw_wm)
+        if not wm.enabled or not wm.reflection_enabled:
+            return
+
+        if not (wm.reflection_model_config or getattr(agent, "model_config", None)):
+            return
+        await self.configure_reflection(agent_id, replace=replace)
+
+    async def configure_reflection(
+        self,
+        agent_id: str,
+        *,
+        model_config: dict[str, Any] | None = None,
+        config: Any = None,
+        schedule: ScheduleSpec | dict[str, Any] | str | None = None,
+        query: str | None = None,
+        enabled: bool = True,
+        eval_cases: Any = None,
+        eval_agent_factory: Any = None,
+        baseline_eval_report: Any = None,
+        replace: bool = True,
+    ) -> BackgroundTaskSpec:
+        """Create or update the scheduled ``ReflectionWorker`` for ``agent_id``.
+
+        Replaces the auto-registered nightly reflection worker in place when one
+        already exists (for example, to swap to a different model, adjust
+        ``ReflectionConfig``, change the cron schedule, or attach an Eval Gate).
+        """
+        source_agent = self._agents.get(agent_id)
+        if source_agent is None:
+            raise AgentNotFoundError(
+                f"Source agent must be registered in memory before configuring reflection: {agent_id}"
+            )
+        if getattr(source_agent, "_is_reflection_worker", False):
+            raise ValueError("Cannot configure reflection for a reflection worker")
+
+        from omnicoreagent.core.workspace.memory import WorkspaceMemoryConfig
+        from omnicoreagent.reflection import (
+            DEFAULT_REFLECTION_QUERY,
+            ReflectionConfig,
+            build_reflection_agent,
+        )
+
+        agent_cfg = getattr(source_agent, "agent_config", None) or {}
+        wm = WorkspaceMemoryConfig.from_value(
+            agent_cfg.get("workspace_memory") if isinstance(agent_cfg, dict) else None
+        )
+        refl_model = (
+            model_config
+            or wm.reflection_model_config
+            or getattr(source_agent, "model_config", None)
+        )
+        if not refl_model:
+            raise ValueError(
+                f"Cannot configure reflection for {agent_id}: no model_config supplied or found on source agent"
+            )
+        refl_cfg = (
+            config
+            if config is not None
+            else ReflectionConfig(
+                index_file=wm.index_file,
+                topics_dir=wm.topics_dir,
+                max_runs_per_cycle=wm.reflection_max_runs_per_cycle,
+                require_approval=wm.reflection_require_approval,
+                max_cost_usd=wm.reflection_max_cost_usd,
+                max_memory_lines=wm.max_lines,
+                max_memory_bytes=wm.max_bytes,
+            )
+        )
+        if isinstance(schedule, str):
+            sched_spec = ScheduleSpec(type=ScheduleType.CRON, expression=schedule)
+        elif schedule is not None:
+            sched_spec = coerce_model(ScheduleSpec, schedule)
+        else:
+            sched_spec = ScheduleSpec(
+                type=ScheduleType.CRON, expression=wm.reflection_schedule
+            )
+
+        refl_id = f"{agent_id}__reflection"
+        refl_agent = build_reflection_agent(
+            source_agent=source_agent,
+            model_config=refl_model,
+            config=refl_cfg,
+            name=refl_id,
+            eval_cases=eval_cases,
+            eval_agent_factory=eval_agent_factory,
+            baseline_eval_report=baseline_eval_report,
+        )
+        await self.register_agent(refl_id, refl_agent, replace=replace)
+        return await self.register_task(
+            task_id=refl_id,
+            agent_id=refl_id,
+            query=query or DEFAULT_REFLECTION_QUERY,
+            schedule=sched_spec,
+            enabled=enabled,
+            overlap_policy=OverlapPolicy.SKIP_IF_RUNNING,
+            metadata={"reflection_for": agent_id},
+            replace=replace,
+        )
+
+    async def run_reflection(
+        self,
+        agent_id: str,
+        *,
+        query: str | None = None,
+        model_config: dict[str, Any] | None = None,
+        config: Any = None,
+        schedule: ScheduleSpec | dict[str, Any] | str | None = None,
+        eval_cases: Any = None,
+        eval_agent_factory: Any = None,
+        baseline_eval_report: Any = None,
+        update_scheduled: bool = False,
+        wait: bool = False,
+        timeout_seconds: float | None = None,
+    ) -> BackgroundRun:
+        """Fire a reflection cycle immediately for ``agent_id``.
+
+        - With no overrides, queues the existing scheduled ``<agent_id>__reflection``
+          task immediately via :meth:`run_now`.
+        - With ``update_scheduled=True``, updates the scheduled reflection worker
+          in place with the supplied ``model_config`` / ``config`` / ``schedule``
+          / eval settings first, then queues it immediately.
+        - With ``model_config``, ``config``, or eval overrides and
+          ``update_scheduled=False`` (default), launches a durable **one-off**
+          manual reflection run using those overrides without modifying the
+          already-scheduled nightly reflection worker.
+        """
+        source_agent = self._agents.get(agent_id)
+        if source_agent is None:
+            raise AgentNotFoundError(
+                f"Source agent must be registered in memory before running reflection: {agent_id}"
+            )
+
+        has_overrides = any(
+            v is not None
+            for v in (
+                model_config,
+                config,
+                schedule,
+                eval_cases,
+                eval_agent_factory,
+                baseline_eval_report,
+            )
+        )
+        refl_id = f"{agent_id}__reflection"
+
+        if update_scheduled:
+            await self.configure_reflection(
+                agent_id,
+                model_config=model_config,
+                config=config,
+                schedule=schedule,
+                query=query,
+                eval_cases=eval_cases,
+                eval_agent_factory=eval_agent_factory,
+                baseline_eval_report=baseline_eval_report,
+                replace=True,
+            )
+            return await self.run_now(
+                refl_id, query=query, wait=wait, timeout_seconds=timeout_seconds
+            )
+
+        if not has_overrides:
+            if await self.task_store.get_task(refl_id) is None:
+                await self.configure_reflection(agent_id, replace=True)
+            return await self.run_now(
+                refl_id, query=query, wait=wait, timeout_seconds=timeout_seconds
+            )
+
+        # Launch a durable one-off manual reflection run without touching the
+        # already-scheduled nightly reflection worker.
+        from omnicoreagent.core.workspace.memory import WorkspaceMemoryConfig
+        from omnicoreagent.reflection import (
+            DEFAULT_REFLECTION_QUERY,
+            ReflectionConfig,
+            build_reflection_agent,
+        )
+
+        agent_cfg = getattr(source_agent, "agent_config", None) or {}
+        wm = WorkspaceMemoryConfig.from_value(
+            agent_cfg.get("workspace_memory") if isinstance(agent_cfg, dict) else None
+        )
+        refl_model = (
+            model_config
+            or wm.reflection_model_config
+            or getattr(source_agent, "model_config", None)
+        )
+        if not refl_model:
+            raise ValueError(
+                f"Cannot run reflection for {agent_id}: no model_config supplied or found on source agent"
+            )
+        refl_cfg = (
+            config
+            if config is not None
+            else ReflectionConfig(
+                index_file=wm.index_file,
+                topics_dir=wm.topics_dir,
+                max_runs_per_cycle=wm.reflection_max_runs_per_cycle,
+                require_approval=wm.reflection_require_approval,
+                max_cost_usd=wm.reflection_max_cost_usd,
+                max_memory_lines=wm.max_lines,
+                max_memory_bytes=wm.max_bytes,
+            )
+        )
+        oneshot_id = f"{agent_id}__reflection_manual_{uuid4().hex[:8]}"
+        oneshot_agent = build_reflection_agent(
+            source_agent=source_agent,
+            model_config=refl_model,
+            config=refl_cfg,
+            name=oneshot_id,
+            eval_cases=eval_cases,
+            eval_agent_factory=eval_agent_factory,
+            baseline_eval_report=baseline_eval_report,
+        )
+        await self.register_agent(oneshot_id, oneshot_agent, replace=True)
+        await self.register_task(
+            task_id=oneshot_id,
+            agent_id=oneshot_id,
+            query=query or DEFAULT_REFLECTION_QUERY,
+            schedule=ScheduleSpec(type=ScheduleType.MANUAL),
+            overlap_policy=OverlapPolicy.SKIP_IF_RUNNING,
+            metadata={"reflection_for": agent_id, "oneshot": True},
+            replace=True,
+        )
+        return await self.run_now(
+            oneshot_id, query=query, wait=wait, timeout_seconds=timeout_seconds
+        )
 
     async def register_agent_spec(
         self, spec: BackgroundAgentSpec | dict[str, Any], replace: bool = False

@@ -1,0 +1,56 @@
+# Real-world delayed-outcome hook for OmniCoreAgent.
+#
+# When an unattended agent opens a PR, include a trailer in the PR body:
+#     OmniCoreAgent-Run-Id: run_01abc...
+#
+# When that PR merges (reward=1.0, label=merged) or closes unmerged
+# (reward=0.0, label=closed_unmerged), this workflow posts the delayed reward
+# back to your OmniServe instance so `omnicoreagent export-training` and
+# `ReflectionWorker` learn from real production outcomes.
+
+name: Record OmniCoreAgent PR Outcome
+
+on:
+  pull_request:
+    types: [closed]
+
+jobs:
+  record-outcome:
+    runs-on: ubuntu-latest
+    if: contains(github.event.pull_request.body, 'OmniCoreAgent-Run-Id:')
+    steps:
+      - name: Extract run_id and record outcome
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_MERGED: ${{ github.event.pull_request.merged }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          OMNICOREAGENT_SERVE_URL: ${{ secrets.OMNICOREAGENT_SERVE_URL }}
+          OMNICOREAGENT_SERVE_API_KEY: ${{ secrets.OMNICOREAGENT_SERVE_API_KEY }}
+        run: |
+          python3 -m pip install --quiet omnicoreagent
+          RUN_ID=$(python3 -c '
+          import os, re
+          m = re.search(r"OmniCoreAgent-Run-Id:\s*([A-Za-z0-9_-]+)", os.environ["PR_BODY"])
+          print(m.group(1) if m else "")
+          ')
+          if [ -z "$RUN_ID" ]; then
+            echo "No OmniCoreAgent-Run-Id found in PR body; skipping."
+            exit 0
+          fi
+
+          if [ "$PR_MERGED" = "true" ]; then
+            REWARD="1.0"
+            LABEL="merged"
+          else
+            REWARD="0.0"
+            LABEL="closed_unmerged"
+          fi
+
+          omnicoreagent record-outcome \
+            --server "$OMNICOREAGENT_SERVE_URL" \
+            --run-id "$RUN_ID" \
+            --source github \
+            --reward "$REWARD" \
+            --label "$LABEL" \
+            --detail "{\"pr\": $PR_NUMBER, \"url\": \"$PR_URL\"}"

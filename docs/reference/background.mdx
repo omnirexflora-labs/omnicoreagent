@@ -59,6 +59,16 @@ async def cancel_run(run_id: str) -> None: ...
 
 Cancel a queued, running or waiting run.
 
+### `configure_reflection`
+
+```python
+async def configure_reflection(agent_id: str, *, model_config: dict[str, Any] | None = None, config: Any = None, schedule: ScheduleSpec | dict[str, Any] | str | None = None, query: str | None = None, enabled: bool = True, eval_cases: Any = None, eval_agent_factory: Any = None, baseline_eval_report: Any = None, replace: bool = True) -> BackgroundTaskSpec: ...
+```
+
+Create or update the scheduled `ReflectionWorker` for `agent_id`.
+
+Replaces the auto-registered nightly reflection worker in place when one already exists (for example, to swap to a different model, adjust `ReflectionConfig`, change the cron schedule, or attach an Eval Gate).
+
 ### `delete_task`
 
 ```python
@@ -236,6 +246,24 @@ async def run_now(task_id: str, query: str | None = None, wait: bool = False, ti
 ```
 
 Queue one run of a task now, optionally with another `query`. With `wait`, return when it ends, at `timeout_seconds`, or when an attempt failed and its retry is scheduled for later: then the run comes back `queued` with its `queued_at`, and a started manager runs the retry when it is due (waiting would hold the caller for the whole backoff). Under the task's overlap policy, a run can come back `skipped` (another run holds the task) instead of `queued`.
+
+### `run_reflection`
+
+```python
+async def run_reflection(agent_id: str, *, query: str | None = None, model_config: dict[str, Any] | None = None, config: Any = None, schedule: ScheduleSpec | dict[str, Any] | str | None = None, eval_cases: Any = None, eval_agent_factory: Any = None, baseline_eval_report: Any = None, update_scheduled: bool = False, wait: bool = False, timeout_seconds: float | None = None) -> BackgroundRun: ...
+```
+
+Fire a reflection cycle immediately for `agent_id`.
+
+- With no overrides, queues the existing scheduled `<agent_id>__reflection`
+task immediately via :meth:`run_now`.
+- With `update_scheduled=True`, updates the scheduled reflection worker
+in place with the supplied `model_config` / `config` / `schedule`
+/ eval settings first, then queues it immediately.
+- With `model_config`, `config`, or eval overrides and
+`update_scheduled=False` (default), launches a durable **one-off**
+manual reflection run using those overrides without modifying the
+already-scheduled nightly reflection worker.
 
 ### `run_until_terminal`
 

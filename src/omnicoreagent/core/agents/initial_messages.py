@@ -29,6 +29,7 @@ class AgentInitialMessagePreparer:
         message_history,
         catalog,
         project_instructions: str | None = None,
+        workspace_memory: str | None = None,
         keep_pending_tool_calls: bool = False,
     ) -> None:
         # A storage failure must not silently start a fresh conversation. The
@@ -66,6 +67,7 @@ class AgentInitialMessagePreparer:
                 binding.agent for binding in bindings if binding.agent is not None
             ],
             project_instructions=project_instructions,
+            workspace_memory=workspace_memory,
         )
         session_state.messages.insert(
             0, Message(role="system", content=updated_system_prompt)
