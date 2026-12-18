@@ -136,6 +136,67 @@ asyncio.run(main())
 Outside a background server (for example, in a script or CI cron), trigger a
 one-shot reflection cycle directly with `await ops_agent.reflect()`.
 
+### Customize the model/config or fire a one-off reflection run
+
+Even when the default midnight reflection worker is already scheduled, you can
+update it in place or fire an isolated one-off reflection run with a different
+model or `ReflectionConfig`:
+
+```python
+import asyncio
+from omnicoreagent import (
+    BackgroundAgentManager,
+    InMemoryTaskStore,
+    OmniCoreAgent,
+    ReflectionConfig,
+    WorkspaceMemoryConfig,
+)
+
+async def main():
+    ops_agent = OmniCoreAgent(
+        name="ops-steward",
+        system_instruction="You handle production incidents.",
+        model_config={"provider": "openai", "model": "gpt-5.4-mini"},
+        agent_config={
+            "enable_workspace_files": True,
+            "workspace_config": {"workspace_dir": "./workspace"},
+            "workspace_memory": WorkspaceMemoryConfig(enabled=True),
+        },
+    )
+    manager = BackgroundAgentManager(
+        task_store=InMemoryTaskStore(),
+        telemetry_store=ops_agent.telemetry_store,
+    )
+    await manager.register_agent("ops-steward", ops_agent)
+
+    # 1. Update the already-scheduled reflection worker in place (model, config, cron).
+    await manager.configure_reflection(
+        "ops-steward",
+        model_config={"provider": "openai", "model": "gpt-5.4-mini"},
+        config=ReflectionConfig(max_cost_usd=0.25, require_approval=True),
+        schedule="0 */6 * * *",
+    )
+
+    # 2. Fire a one-off manual reflection with a different model without touching the schedule.
+    await manager.run_reflection(
+        "ops-steward",
+        model_config={"provider": "openai", "model": "gpt-6.1-terra"},
+        config=ReflectionConfig(max_cost_usd=0.50),
+    )
+
+    # 3. Or update the scheduled worker AND run it immediately in one call.
+    await manager.run_reflection(
+        "ops-steward",
+        schedule="30 2 * * *",
+        update_scheduled=True,
+    )
+
+    await manager.shutdown()
+    await ops_agent.cleanup()
+
+asyncio.run(main())
+```
+
 ### How each reflection cycle works
 
 1. **`inspect_recent_runs` (`ALLOW`):** Reads only new finished runs since the

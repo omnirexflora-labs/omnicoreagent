@@ -523,11 +523,51 @@ async def test_background_manager_auto_registers_midnight_reflection(tmp_path):
         assert "ops-auto__reflection" in manager._agents
         # Must NOT recurse into ops-auto__reflection__reflection!
         assert await manager.task_store.get_task("ops-auto__reflection__reflection") is None
+
+        # Developer updates the already-scheduled reflection worker with a custom model, config, and cron.
+        from omnicoreagent.reflection import ReflectionConfig
+
+        alt_model = {"provider": "openai", "model": "gpt-5.4-mini", "api_key": "test-alt"}
+        updated_task = await manager.configure_reflection(
+            "ops-auto",
+            model_config=alt_model,
+            config=ReflectionConfig(max_cost_usd=0.50, require_approval=False),
+            schedule="0 */6 * * *",
+        )
+        assert updated_task.schedule.expression == "0 */6 * * *"
+        assert manager._agents["ops-auto__reflection"].model_config["model"] == "gpt-5.4-mini"
+
+        # Fire a one-off manual reflection run with a DIFFERENT model/config without touching the scheduled worker.
+        audit_model = {"provider": "openai", "model": "gpt-6.1-terra", "api_key": "test-audit"}
+        oneshot_run = await manager.run_reflection(
+            "ops-auto",
+            model_config=audit_model,
+            config=ReflectionConfig(max_cost_usd=1.0),
+            query="Deep manual audit",
+        )
+        assert oneshot_run.task_id.startswith("ops-auto__reflection_manual_")
+        assert manager._agents[oneshot_run.agent_id].model_config["model"] == "gpt-6.1-terra"
+        # Scheduled worker remains untouched!
+        still_sched = await manager.task_store.get_task("ops-auto__reflection")
+        assert still_sched.schedule.expression == "0 */6 * * *"
+        assert manager._agents["ops-auto__reflection"].model_config["model"] == "gpt-5.4-mini"
+
+        # Or update the scheduled worker AND fire it immediately in one call.
+        sched_run = await manager.run_reflection(
+            "ops-auto",
+            model_config=audit_model,
+            schedule="30 3 * * *",
+            update_scheduled=True,
+        )
+        assert sched_run.task_id == "ops-auto__reflection"
+        re_sched = await manager.task_store.get_task("ops-auto__reflection")
+        assert re_sched.schedule.expression == "30 3 * * *"
+        assert manager._agents["ops-auto__reflection"].model_config["model"] == "gpt-6.1-terra"
     finally:
         await manager.shutdown()
-        refl = manager._agents.get("ops-auto__reflection")
-        if refl is not None:
-            await refl.cleanup()
+        for aid, ag in list(manager._agents.items()):
+            if aid != "ops-auto":
+                await ag.cleanup()
         await ops_agent.cleanup()
 
 
