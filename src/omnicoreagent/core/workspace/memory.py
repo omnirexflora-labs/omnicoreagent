@@ -5,9 +5,9 @@ the agent's workspace, hardened against OWASP ASI06:2026 (Sleeper Memory
 Poisoning) and KV prompt-cache invalidation:
 
 1. **Write governance outside the model:** When enabled, policy rules default
-   to ``write_policy="ask"`` (or ``"deny"`` for strictly read-only workers) so
-   indirect prompt injections can never silently rewrite ``MEMORY.md`` or
-   ``memory/*``.
+   to ``write_policy="deny"`` (fail-closed against live writes, or ``"ask"``
+   for interactive human-confirmed writes) so indirect prompt injections can
+   never silently rewrite ``MEMORY.md`` or ``memory/*``.
 2. **Read-time safety pipeline:** Rejects symlinks, enforces hard line
    (``max_lines=200``) and byte (``max_bytes=24 KiB``) caps, runs the
    prompt-injection guardrail (fail-closed skip), and scrubs credentials/secrets
@@ -34,7 +34,7 @@ DEFAULT_MEMORY_TOPICS_DIR = "memory"
 DEFAULT_MAX_MEMORY_LINES = 200
 DEFAULT_MAX_MEMORY_BYTES = 24 * 1024
 DEFAULT_MAX_TOPIC_FILES_LISTED = 32
-WRITE_POLICIES = ("ask", "deny", "allow")
+WRITE_POLICIES = ("deny", "ask", "allow")
 
 _SAFE_USER_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
@@ -56,7 +56,7 @@ class WorkspaceMemoryConfig:
     topics_dir: str = DEFAULT_MEMORY_TOPICS_DIR
     max_lines: int = DEFAULT_MAX_MEMORY_LINES
     max_bytes: int = DEFAULT_MAX_MEMORY_BYTES
-    write_policy: str = "ask"
+    write_policy: str = "deny"
     enable_user_memory: bool = False
     user_id: str | None = None
     max_topic_files_listed: int = DEFAULT_MAX_TOPIC_FILES_LISTED
@@ -79,7 +79,7 @@ class WorkspaceMemoryConfig:
             topics_dir=str(raw.get("topics_dir", DEFAULT_MEMORY_TOPICS_DIR)).strip().strip("/"),
             max_lines=raw.get("max_lines", DEFAULT_MAX_MEMORY_LINES),
             max_bytes=raw.get("max_bytes", DEFAULT_MAX_MEMORY_BYTES),
-            write_policy=str(raw.get("write_policy", "ask")).strip().lower(),
+            write_policy=str(raw.get("write_policy", "deny")).strip().lower(),
             enable_user_memory=bool(raw.get("enable_user_memory", False)),
             user_id=(
                 str(raw["user_id"]).strip()

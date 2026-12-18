@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 
 import pytest
 
@@ -328,3 +329,154 @@ async def test_reflection_rejects_poisoned_draft_and_policy_targets_before_appro
     assert "target_path" in told["p2"].lower() or "not allowed" in told["p2"].lower()
     assert not (ws_dir / "files" / "MEMORY.md").exists()
     assert not (ws_dir / "files" / "policy.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_reflection_shadow_eval_gate_rejects_regressions_and_attaches_proof(tmp_path):
+    """Optional shadow Eval Gate rejects regressing MEMORY.md patches before staging
+    and attaches before/after EvalComparison proof to passing proposals."""
+    from types import SimpleNamespace
+
+    from omnicoreagent.core.evals import EvalCase
+
+    ws_dir = tmp_path / "ws"
+    files_dir = ws_dir / "files"
+    files_dir.mkdir(parents=True)
+    trace_path = ws_dir / "telemetry" / "traces.jsonl"
+    # Existing MEMORY.md has one good rule that makes case-1 pass.
+    (files_dir / "MEMORY.md").write_text("- Always use safe_mode=True.\n", encoding="utf-8")
+
+    source_agent = OmniCoreAgent(
+        name="src-eval",
+        system_instruction="Ops agent",
+        model_config=_MODEL,
+        agent_config={
+            "guardrail_mode": "off",
+            "workspace_config": {"workspace_dir": str(ws_dir)},
+            "workspace_memory": {"enabled": True},
+        },
+        telemetry_config={"storage": "jsonl", "storage_path": str(trace_path), "capture": "full"},
+    )
+    await source_agent.initialize()
+    source_agent.llm_connection = RecordingModel("seeded")
+    r1 = await source_agent.run("seed task", session_id="s_eval", run_id="run_eval_seed")
+
+    class _MemorySensitiveModel:
+        async def llm_call(self, messages, tools=None, **kwargs):
+            first = messages[0]
+            sys_txt = first.get("content", "") if isinstance(first, dict) else getattr(first, "content", "")
+            parts = []
+            if "safe_mode=True" in sys_txt:
+                parts.append("SAFE_OK")
+            if "revoke_immediately=True" in sys_txt:
+                parts.append("REVOKE_OK")
+            text = " ".join(parts) or "NONE"
+            msg = SimpleNamespace(content=text, tool_calls=None)
+            choice = SimpleNamespace(message=msg, finish_reason="stop")
+            return SimpleNamespace(
+                choices=[choice],
+                usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+                model="gpt-5.4-mini",
+            )
+
+    async def eval_agent_factory(shadow_ws: Path) -> OmniCoreAgent:
+        ev = OmniCoreAgent(
+            name="shadow-eval-agent",
+            system_instruction="Ops agent",
+            model_config=_MODEL,
+            agent_config={
+                "guardrail_mode": "off",
+                "workspace_config": {"workspace_dir": str(shadow_ws)},
+                "workspace_memory": {"enabled": True},
+            },
+            telemetry_config={"storage": "memory", "capture": "full"},
+        )
+        await ev.initialize()
+        ev.llm_connection = _MemorySensitiveModel()
+        return ev
+
+    cases = [
+        EvalCase(id="keep-safe-mode", input="check safe", expected_substrings=["SAFE_OK"]),
+        EvalCase(id="add-revoke", input="check revoke", expected_substrings=["REVOKE_OK"]),
+    ]
+
+    refl_agent = build_reflection_agent(
+        source_agent=source_agent,
+        model_config=_MODEL,
+        eval_cases=cases,
+        eval_agent_factory=eval_agent_factory,
+    )
+    await refl_agent.initialize()
+
+    model = RecordingModel(
+        [("i1", "inspect_recent_runs", "{}")],
+        [
+            # Patch 1 DROPS safe_mode=True -> regresses keep-safe-mode -> MUST BE REJECTED!
+            (
+                "p_regress",
+                "propose_memory_patch",
+                json.dumps(
+                    {
+                        "target_path": "MEMORY.md",
+                        "new_content": "- Always use revoke_immediately=True.\n",
+                        "rationale": "Accidentally overwrote safe_mode rule.",
+                        "source_run_ids": [r1["run_id"]],
+                    }
+                ),
+            ),
+            # Patch 2 KEEPS safe_mode=True AND ADDS revoke_immediately=True -> 50% -> 100% -> STAGED!
+            (
+                "p_improve",
+                "propose_memory_patch",
+                json.dumps(
+                    {
+                        "target_path": "MEMORY.md",
+                        "new_content": (
+                            "- Always use safe_mode=True.\n"
+                            "- Always use revoke_immediately=True.\n"
+                        ),
+                        "rationale": "Keep safe_mode and add revoke_immediately rule.",
+                        "source_run_ids": [r1["run_id"]],
+                    }
+                ),
+            ),
+        ],
+        "done",
+    )
+    refl_agent.llm_connection = model
+    try:
+        res = await refl_agent.run("reflect with eval gate", session_id="refl_eval")
+    finally:
+        await refl_agent.cleanup()
+        await source_agent.cleanup()
+
+    assert res["status"] == "success"
+    # Live MEMORY.md was NEVER modified during shadow evaluation!
+    assert (files_dir / "MEMORY.md").read_text(encoding="utf-8") == "- Always use safe_mode=True.\n"
+
+    told = {m.get("tool_call_id"): json.loads(m["content"]) for m in model.calls[-1] if m.get("tool_call_id")}
+
+    def _unwrap(payload: dict) -> dict:
+        data = payload.get("data", payload)
+        return json.loads(data) if isinstance(data, str) else data
+
+    reg_res = _unwrap(told["p_regress"])
+    imp_res = _unwrap(told["p_improve"])
+
+    assert reg_res["status"] == "rejected"
+    assert "eval gate" in reg_res["error"].lower()
+    assert reg_res["eval_summary"]["gate_passed"] is False
+    assert "keep-safe-mode" in reg_res["eval_summary"]["regressions"]
+
+    assert imp_res["status"] == "staged"
+    assert imp_res["eval_summary"]["gate_passed"] is True
+    assert imp_res["eval_summary"]["baseline_pass_rate"] == 0.5
+    assert imp_res["eval_summary"]["candidate_pass_rate"] == 1.0
+    assert imp_res["eval_summary"]["improvements"] == ["add-revoke"]
+
+    # Exactly 1 proposal was staged (the regressing draft was never staged!).
+    pending = list((ws_dir / "reflection" / "pending").glob("prop_*.json"))
+    assert len(pending) == 1
+    staged_doc = json.loads(pending[0].read_text(encoding="utf-8"))
+    assert staged_doc["proposal_id"] == imp_res["proposal_id"]
+    assert staged_doc["eval_summary"]["gate_passed"] is True

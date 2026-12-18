@@ -253,7 +253,7 @@ async def main() -> None:
             )
         ]
 
-        async def _run_eval_agent() -> OmniCoreAgent:
+        async def _build_eval_agent(target_ws: Path) -> OmniCoreAgent:
             eval_policy = build_default_policy("permissive-dev")
             ev = OmniCoreAgent(
                 name="ops-steward-eval",
@@ -263,7 +263,7 @@ async def main() -> None:
                 memory_router=MemoryRouter("in_memory"),
                 agent_config={
                     "enable_workspace_files": True,
-                    "workspace_config": {"workspace_dir": str(ws_dir)},
+                    "workspace_config": {"workspace_dir": str(target_ws)},
                     "workspace_memory": WorkspaceMemoryConfig(enabled=True),
                     "governance_config": {"enabled": True, "policy": eval_policy},
                 },
@@ -272,16 +272,19 @@ async def main() -> None:
             ev.llm_connection = _OpsDemoModel()
             return ev
 
-        before_agent = await _run_eval_agent()
+        before_agent = await _build_eval_agent(ws_dir)
         before_report = await evaluate_agent(before_agent, eval_cases)
         await before_agent.cleanup()
         print(f"3. Eval Gate BEFORE reflection: pass_rate={before_report.pass_rate:.0%}")
 
-        # 4. Run approval-gated ReflectionWorker via BackgroundAgentManager.
+        # 4. Run approval-gated ReflectionWorker with shadow Eval Gate via BackgroundAgentManager.
         refl_agent = build_reflection_agent(
             source_agent=ops_agent,
             model_config={"provider": "openai", "model": "gpt-5.4-mini", "api_key": "demo"},
             config=ReflectionConfig(max_cost_usd=0.25),
+            eval_cases=eval_cases,
+            eval_agent_factory=_build_eval_agent,
+            baseline_eval_report=before_report,
         )
         await refl_agent.initialize()
         refl_agent.llm_connection = _ReflectionDemoModel("run_inc_01")
@@ -328,7 +331,7 @@ async def main() -> None:
             await ops_agent.cleanup()
 
         # 5. Re-run deterministic Eval Gate AFTER reflection & verify no regression.
-        after_agent = await _run_eval_agent()
+        after_agent = await _build_eval_agent(ws_dir)
         after_report = await evaluate_agent(after_agent, eval_cases)
         await after_agent.cleanup()
 

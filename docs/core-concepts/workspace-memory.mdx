@@ -16,9 +16,9 @@ policy protection, and optional offline consolidation via `ReflectionWorker`.
 
 | Path under `<workspace>/files/` | Loaded automatically? | Purpose |
 |---|---|---|
-| `MEMORY.md` | Yes (up to `max_index_lines` / `max_index_bytes`) | Compact index of durable lessons and pointers to topic files |
+| `MEMORY.md` | Yes (up to `max_lines` / `max_bytes`) | Compact index of durable lessons and pointers to topic files |
 | `memory/<topic>.md` | Listed by filename only; read on demand | Detailed topic notes searched with standard file tools |
-| `memory/users/<user_id>.md` | Yes, only when `user_id` is passed to `run()` | Scoped per-user preferences and context (isolated from other users) |
+| `memory/users/<user_id>.md` | Yes, when `enable_user_memory=True` and `user_id` is set | Scoped per-user preferences and context (isolated from other users) |
 | `memory/proposals/<slug>.md` | Never auto-loaded | Markdown drafts for proposed skill or policy improvements |
 
 <Info>
@@ -30,10 +30,12 @@ the cached prompt prefix of your base instruction or tool definitions.
 ## Enable governed workspace memory
 
 Workspace memory is **opt-in** (`WorkspaceMemoryConfig(enabled=True)`). By
-default (`allow_agent_direct_write=False`), the runtime injects explicit `DENY`
-rules blocking the agent from overwriting `MEMORY.md` or `memory/*` directly
-during live runs—stopping poisoned tool outputs from silently persisting across
-future sessions (OWASP ASI06).
+default (`write_policy="deny"`), the runtime injects explicit `DENY` rules
+blocking the agent from overwriting `MEMORY.md` or `memory/*` directly during
+live runs—stopping poisoned tool outputs from silently persisting across future
+sessions (OWASP ASI06). Set `write_policy="ask"` if you want interactive agents
+to pause for human approval when editing memory, or `write_policy="allow"` to
+delegate entirely to your base policy.
 
 ```python
 import asyncio
@@ -49,16 +51,17 @@ async def main():
             "workspace_config": {"workspace_dir": "./workspace"},
             "workspace_memory": WorkspaceMemoryConfig(
                 enabled=True,
-                max_index_lines=200,
-                max_index_bytes=24_576,
-                allow_agent_direct_write=False,
+                max_lines=200,
+                max_bytes=24_576,
+                write_policy="deny",
+                enable_user_memory=True,
+                user_id="alice",
             ),
         },
     )
     result = await agent.run(
         "Check our incident response notes.",
         session_id="inc-42",
-        user_id="alice",
     )
     print(result["response"])
     await agent.cleanup()
@@ -80,7 +83,7 @@ Every run reads workspace memory fresh with five fail-closed checks:
    context bloat.
 4. **Prompt-injection guardrail:** Loaded memory text is scanned with
    `PromptInjectionGuard`; unsafe content is refused before reaching the model.
-5. **Per-user isolation:** `user_id` is validated against `^[A-Za-z0-9._-]{1,64}$`
+5. **Per-user isolation:** `user_id` is validated against `^[A-Za-z0-9_-]{1,64}$`
    so path traversal (`../bob`) is impossible.
 
 ---
@@ -99,9 +102,11 @@ Instead of letting a live agent rewrite its own memory mid-task, run
 2. **`propose_memory_patch` (`ALLOW`):** Validates the target path (strictly
    `MEMORY.md`, `memory/<slug>.md`, `memory/users/<id>.md`, or
    `memory/proposals/<slug>.md`—never `policy.json` or live code), verifies cited
-   `source_run_ids`, runs `PromptInjectionGuard` + credential redaction, computes
-   a unified diff, and stages the patch under `<workspace>/reflection/pending/`.
-   Poisoned or invalid drafts are rejected **before** bothering a human.
+   `source_run_ids`, runs `PromptInjectionGuard` + credential redaction,
+   optionally shadow-tests the patch against your `eval_cases` (rejecting any
+   regression, policy violation, or secret leak before staging), computes a
+   unified diff, and stages the patch under `<workspace>/reflection/pending/`.
+   Poisoned or regressing drafts are rejected **before** bothering a human.
 3. **`commit_memory_patch` (`ASK`-gated):** Parks durably in
    `AWAITING_APPROVAL`. Once a person approves and calls `manager.resume_run()`,
    the runtime re-verifies the content digest and guardrail, writes atomically
@@ -140,8 +145,11 @@ async def main():
         config=ReflectionConfig(
             max_runs_per_cycle=50,
             max_cost_usd=0.25,
-            require_approval=True,
+            eval_max_cost_ratio=1.25,
         ),
+        # Optional: shadow-test every proposed patch before asking a human.
+        # eval_cases=cases,
+        # eval_agent_factory=build_shadow_agent,
     )
 
     manager = BackgroundAgentManager(

@@ -56,9 +56,8 @@ def validate_target_path(target_path: str, config: ReflectionConfig) -> str:
     )
 
 
-def validate_and_stage_patch(
+def validate_patch_draft(
     *,
-    workspace_dir: Path,
     files_dir: Path,
     target_path: str,
     new_content: str,
@@ -67,9 +66,13 @@ def validate_and_stage_patch(
     valid_run_ids: set[str],
     config: ReflectionConfig,
     guardrail: Any = None,
-    eval_summary: dict[str, Any] | None = None,
-) -> MemoryPatchProposal:
-    """Validate, guardrail-scan, scrub, diff, and stage a candidate memory patch."""
+) -> tuple[str, list[str], str]:
+    """Validate target path, citations, size caps, guardrail, and redact secrets.
+
+    Returns ``(safe_rel, cited_run_ids, sanitized_content)``. Called before any
+    optional shadow eval so invalid or prompt-injected drafts fail fast without
+    spending eval compute.
+    """
     safe_rel = validate_target_path(target_path, config)
 
     if not source_run_ids or not isinstance(source_run_ids, list):
@@ -114,6 +117,34 @@ def validate_and_stage_patch(
     sanitized = redact_sensitive_text(scrub_credentials(raw_text), TelemetryConfig())
     if not sanitized.endswith("\n"):
         sanitized += "\n"
+    return safe_rel, cited, sanitized
+
+
+def validate_and_stage_patch(
+    *,
+    workspace_dir: Path,
+    files_dir: Path,
+    target_path: str,
+    new_content: str,
+    rationale: str,
+    source_run_ids: list[str],
+    valid_run_ids: set[str],
+    config: ReflectionConfig,
+    guardrail: Any = None,
+    eval_summary: dict[str, Any] | None = None,
+) -> MemoryPatchProposal:
+    """Validate, guardrail-scan, scrub, diff, and stage a candidate memory patch."""
+    safe_rel, cited, sanitized = validate_patch_draft(
+        files_dir=files_dir,
+        target_path=target_path,
+        new_content=new_content,
+        rationale=rationale,
+        source_run_ids=source_run_ids,
+        valid_run_ids=valid_run_ids,
+        config=config,
+        guardrail=guardrail,
+    )
+    dest = files_dir / safe_rel
 
     old_text = dest.read_text(encoding="utf-8", errors="replace") if dest.exists() else ""
     diff_lines = list(

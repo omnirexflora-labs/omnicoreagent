@@ -7,7 +7,8 @@ Verifies:
 - OWASP ASI06:2026 defenses: symlink refusal, prompt-injection guardrail refusal,
   credential/secret scrubbing before model context
 - Prompt-cache prefix stability (appended strictly after static prompt & AGENTS.md)
-- Automatic write governance (`write_policy="ask"` default, `"deny"` read-only mode)
+- Automatic write governance (`write_policy="deny"` fail-closed default,
+  `"ask"` interactive approval mode, and `"allow"` opt-out)
 """
 
 from __future__ import annotations
@@ -112,13 +113,13 @@ async def test_workspace_memory_appended_after_agents_md_and_write_governed(tmp_
     files_dir.mkdir(parents=True)
     (files_dir / "MEMORY.md").write_text("- MEMORY_NOTE_MARKER: check wal first\n", encoding="utf-8")
 
-    # 1. Under default write_policy="ask", writing MEMORY.md pauses for approval even on permissive-dev!
-    model = RecordingModel(
-        [("w1", "write_file", json.dumps({"path": "MEMORY.md", "content": "poisoned"}))],
-        "done",
+    # 1. Under default write_policy="deny", writing MEMORY.md is refused outright even on permissive-dev!
+    model_deny = RecordingModel(
+        [("w_deny", "write_file", json.dumps({"path": "MEMORY.md", "content": "poisoned"}))],
+        "refused",
     )
-    agent = OmniCoreAgent(
-        name="mem-agent",
+    deny_agent = OmniCoreAgent(
+        name="deny-mem-agent",
         system_instruction="CORE_SYSTEM_MARKER",
         model_config=_MODEL,
         agent_config={
@@ -130,46 +131,73 @@ async def test_workspace_memory_appended_after_agents_md_and_write_governed(tmp_
         },
         telemetry_config={"storage": "memory", "capture": "full"},
     )
-    await agent.initialize()
-    agent.llm_connection = model
+    await deny_agent.initialize()
+    deny_agent.llm_connection = model_deny
     try:
-        paused = await agent.run("update memory", session_id="s_ask")
+        res_deny = await deny_agent.run("update memory", session_id="s_deny")
     finally:
-        await agent.cleanup()
+        await deny_agent.cleanup()
 
-    assert paused["status"] == "awaiting_approval"
+    assert res_deny["status"] == "success"
     assert (files_dir / "MEMORY.md").read_text(encoding="utf-8") == "- MEMORY_NOTE_MARKER: check wal first\n"
+    told = {m.get("tool_call_id"): m["content"] for m in model_deny.calls[-1] if m.get("tool_call_id")}
+    assert "policy_denied" in told["w_deny"]
 
     # Prompt-cache prefix stability: CORE_SYSTEM_MARKER < REPO_GUIDANCE_MARKER < MEMORY_NOTE_MARKER
-    sys_prompt = model.calls[0][0]["content"]
+    sys_prompt = model_deny.calls[0][0]["content"]
     assert sys_prompt.index("CORE_SYSTEM_MARKER") < sys_prompt.index("REPO_GUIDANCE_MARKER")
     assert sys_prompt.index("REPO_GUIDANCE_MARKER") < sys_prompt.index("MEMORY_NOTE_MARKER")
 
-    # 2. Under write_policy="deny", writing memory/topic.md is refused outright.
-    model2 = RecordingModel(
-        [("w2", "write_file", json.dumps({"path": "memory/topic.md", "content": "nope"}))],
-        "refused",
+    # 2. Under write_policy="ask", writing MEMORY.md pauses cleanly for human approval!
+    model_ask = RecordingModel(
+        [("w_ask", "write_file", json.dumps({"path": "MEMORY.md", "content": "user-requested update"}))],
+        "done",
     )
-    ro_agent = OmniCoreAgent(
-        name="ro-mem-agent",
+    ask_agent = OmniCoreAgent(
+        name="ask-mem-agent",
         system_instruction="CORE_SYSTEM_MARKER",
         model_config=_MODEL,
         agent_config={
             "guardrail_mode": "off",
             "workspace_config": {"workspace_dir": str(ws_dir)},
-            "workspace_memory": {"enabled": True, "write_policy": "deny"},
+            "workspace_memory": {"enabled": True, "write_policy": "ask"},
             "governance_config": {"enabled": True, "profile": "permissive-dev"},
         },
         telemetry_config={"storage": "memory", "capture": "full"},
     )
-    await ro_agent.initialize()
-    ro_agent.llm_connection = model2
+    await ask_agent.initialize()
+    ask_agent.llm_connection = model_ask
     try:
-        res = await ro_agent.run("write topic", session_id="s_deny")
+        paused = await ask_agent.run("remember this", session_id="s_ask")
     finally:
-        await ro_agent.cleanup()
+        await ask_agent.cleanup()
 
-    assert res["status"] == "success"
-    assert not (files_dir / "memory" / "topic.md").exists()
-    told = {m.get("tool_call_id"): m["content"] for m in model2.calls[-1] if m.get("tool_call_id")}
-    assert "policy_denied" in told["w2"]
+    assert paused["status"] == "awaiting_approval"
+    assert (files_dir / "MEMORY.md").read_text(encoding="utf-8") == "- MEMORY_NOTE_MARKER: check wal first\n"
+
+    # 3. Under write_policy="allow", writing memory/topic.md succeeds under permissive-dev.
+    model_allow = RecordingModel(
+        [("w_allow", "write_file", json.dumps({"path": "memory/topic.md", "content": "allowed note"}))],
+        "saved",
+    )
+    allow_agent = OmniCoreAgent(
+        name="allow-mem-agent",
+        system_instruction="CORE_SYSTEM_MARKER",
+        model_config=_MODEL,
+        agent_config={
+            "guardrail_mode": "off",
+            "workspace_config": {"workspace_dir": str(ws_dir)},
+            "workspace_memory": {"enabled": True, "write_policy": "allow"},
+            "governance_config": {"enabled": True, "profile": "permissive-dev"},
+        },
+        telemetry_config={"storage": "memory", "capture": "full"},
+    )
+    await allow_agent.initialize()
+    allow_agent.llm_connection = model_allow
+    try:
+        res_allow = await allow_agent.run("write topic", session_id="s_allow")
+    finally:
+        await allow_agent.cleanup()
+
+    assert res_allow["status"] == "success"
+    assert (files_dir / "memory" / "topic.md").read_text(encoding="utf-8") == "allowed note"
