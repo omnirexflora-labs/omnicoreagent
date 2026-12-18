@@ -215,6 +215,30 @@ asyncio.run(main())
    and advances the watermark. Quiet nights with zero needed updates also advance
    the watermark once the cycle completes cleanly so old runs are never re-read.
 
+### Where traces live & how `telemetry_config` affects reflection
+
+`ReflectionWorker` reads directly from `source_agent.telemetry_store` (and
+`source_agent.memory_router` for approval overrides and outcomes)—it works with
+default local JSONL traces (`<workspace>/telemetry/traces.jsonl`), shared
+`BackgroundAgentManager` / `OmniServe` stores, or SQL-indexed S3/R2 trace
+archives.
+
+What each reflection cycle extracts from your runs:
+- **Human approval argument overrides (`edited_arguments`)** — when a developer approved a tool call but fixed its arguments
+- **Delayed outcomes (`record_outcome`)** — negative rewards, rejected PRs, failed checks, and positive wins
+- **Policy denials and tool errors** — recurring dead ends or blocked paths
+- **Redacted request, tool sequence, and final answer** — scrubbed of credentials before reaching the reflection model
+
+How `telemetry_config` settings affect what reflection sees:
+
+| `telemetry_config` setting | Effect on `ReflectionWorker` |
+|---|---|
+| `capture: "full"` (default) | Records prompts, tool calls, and results—reflection gets full run context |
+| `capture: "default"` or `record_model_prompts: False` | Model prompts are omitted from traces, so those runs are skipped by `inspect_recent_runs` |
+| `storage: "auto"` / `"jsonl"` (default) | Persists traces to `<workspace>/telemetry/traces.jsonl` across restarts (recommended for scheduled nightly reflection) |
+| `storage: "memory"` | Traces live only in RAM; lost when the process restarts (fine for tests, not for nightly cron) |
+| `retention_days: 7` (default) | Reflection can only inspect runs still inside the retention window; raise it if you schedule reflection weekly or monthly |
+
 See the complete runnable example (zero API keys required) in
 [`cookbook/memory/governed_reflection_loop.py`](https://github.com/omnirexflora-labs/omnicoreagent/blob/main/cookbook/memory/governed_reflection_loop.py).
 
