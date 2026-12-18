@@ -1,25 +1,29 @@
 ---
 title: "Workspace memory and reflection"
-description: "Governed MEMORY.md files, topic notes, per-user memory, and approval-gated offline consolidation"
+description: "Governed MEMORY.md operational memory, topic notes, and automatic midnight reflection behind developer approval"
 icon: "brain"
 ---
 
 # Workspace memory and reflection
 
 Session [memory](/docs/core-concepts/memory) keeps the messages of one
-conversation. **Workspace memory** keeps durable lessons across sessions as plain
-markdown files inside the agent's workspace (`MEMORY.md`, `memory/*.md`, and
-`memory/users/<id>.md`), loaded with hard size bounds, prompt-injection scanning,
-policy protection, and optional offline consolidation via `ReflectionWorker`.
+conversation. **Workspace memory** keeps durable **agent operational lessons**
+across runs as plain markdown files inside the agent's workspace (`MEMORY.md`
+and `memory/*.md`), loaded with hard size bounds, prompt-injection scanning,
+policy protection, and automatic nightly consolidation via `ReflectionWorker`.
+
+*(Need multi-tenant per-user CRM profiles like "Alice prefers dark mode"? Plug
+an external user-memory service such as Mem0, Zep, or Postgres into the agent
+as a local tool or MCP server. Workspace memory is focused strictly on how your
+agent operates.)*
 
 ## How workspace memory is laid out
 
 | Path under `<workspace>/files/` | Loaded automatically? | Purpose |
 |---|---|---|
-| `MEMORY.md` | Yes (up to `max_lines` / `max_bytes`) | Compact index of durable lessons and pointers to topic files |
-| `memory/<topic>.md` | Listed by filename only; read on demand | Detailed topic notes searched with standard file tools |
-| `memory/users/<user_id>.md` | Yes, when `enable_user_memory=True` and `user_id` is set | Scoped per-user preferences and context (isolated from other users) |
-| `memory/proposals/<slug>.md` | Never auto-loaded | Markdown drafts for proposed skill or policy improvements |
+| `MEMORY.md` | Yes (up to `max_lines` / `max_bytes`) | Compact index of verified operational lessons and pointers to topic files |
+| `memory/<topic>.md` | Listed by filename only; read on demand | Deeper operational notes searched with `read_file` / `grep` |
+| `memory/proposals/<slug>.md` | Never auto-loaded | Offline review drafts for proposed skill or policy improvements |
 
 <Info>
 **Prompt-cache prefix stability:** `MEMORY.md` is always appended **after**
@@ -31,11 +35,11 @@ the cached prompt prefix of your base instruction or tool definitions.
 
 Workspace memory is **opt-in** (`WorkspaceMemoryConfig(enabled=True)`). By
 default (`write_policy="deny"`), the runtime injects explicit `DENY` rules
-blocking the agent from overwriting `MEMORY.md` or `memory/*` directly during
-live runs—stopping poisoned tool outputs from silently persisting across future
-sessions (OWASP ASI06). Set `write_policy="ask"` if you want interactive agents
-to pause for human approval when editing memory, or `write_policy="allow"` to
-delegate entirely to your base policy.
+blocking live runs from overwriting `MEMORY.md` or `memory/*` directly—stopping
+poisoned tool outputs or logs from silently persisting across future sessions
+(OWASP ASI06). Set `write_policy="ask"` if you want interactive runs to pause
+for approval when editing memory, or `write_policy="allow"` to defer to your
+base policy.
 
 ```python
 import asyncio
@@ -54,15 +58,13 @@ async def main():
                 max_lines=200,
                 max_bytes=24_576,
                 write_policy="deny",
-                enable_user_memory=True,
-                user_id="alice",
+                reflection_enabled=True,
+                reflection_schedule="0 0 * * *",  # nightly at midnight UTC
+                reflection_require_approval=True,
             ),
         },
     )
-    result = await agent.run(
-        "Check our incident response notes.",
-        session_id="inc-42",
-    )
+    result = await agent.run("Check our incident response notes.", session_id="inc-42")
     print(result["response"])
     await agent.cleanup()
 
@@ -71,47 +73,30 @@ asyncio.run(main())
 
 ### Security guarantees on load
 
-Every run reads workspace memory fresh with five fail-closed checks:
+Every run reads workspace memory fresh once at run start with four fail-closed checks:
 
-1. **Guidance only, never permission:** Memory is wrapped in an explicit
-   `[WORKSPACE MEMORY]` frame stating it cannot override policy, grant tool
-   access, or bypass approvals.
+1. **Data only, never permission:** Memory is wrapped in
+   `[WORKSPACE MEMORY — DATA ONLY]`, stating it cannot override policy, grant
+   tool access, or bypass approvals.
 2. **Symlink escape rejection:** Any path component traversing a symlink outside
-   the workspace files root is refused and logged in `trajectory["harness"]["workspace_memory"]`.
+   `<workspace>/files/` is refused and recorded in
+   `trajectory["harness"]["workspace_memory"]`.
 3. **Hard truncation bounds:** `MEMORY.md` is capped at `200` lines and `24 KiB`
-   by default; oversized files are truncated cleanly so memory can never cause
-   context bloat.
-4. **Prompt-injection guardrail:** Loaded memory text is scanned with
-   `PromptInjectionGuard`; unsafe content is refused before reaching the model.
-5. **Per-user isolation:** `user_id` is validated against `^[A-Za-z0-9_-]{1,64}$`
-   so path traversal (`../bob`) is impossible.
+   by default so memory can never cause context bloat.
+4. **Prompt-injection guardrail & credential scrubbing:** Loaded text is scanned
+   with `PromptInjectionGuard` (unsafe files are skipped fail-closed) and
+   scrubbed of credentials and secrets before entering the prompt.
 
 ---
 
-## Offline consolidation with `ReflectionWorker`
+## Automatic nightly consolidation (`ReflectionWorker`)
 
-Instead of letting a live agent rewrite its own memory mid-task, run
-`build_reflection_agent` on a schedule (or manually) inside
-[BackgroundAgentManager](/docs/core-concepts/background-agents).
-
-`ReflectionWorker` uses a two-step safety pipeline:
-
-1. **`inspect_recent_runs` (`ALLOW`):** Reads redacted digests of recent runs
-   since the last watermark, highlighting negative `record_outcome` scores,
-   policy denials, and human approval argument overrides.
-2. **`propose_memory_patch` (`ALLOW`):** Validates the target path (strictly
-   `MEMORY.md`, `memory/<slug>.md`, `memory/users/<id>.md`, or
-   `memory/proposals/<slug>.md`—never `policy.json` or live code), verifies cited
-   `source_run_ids`, runs `PromptInjectionGuard` + credential redaction,
-   optionally shadow-tests the patch against your `eval_cases` (rejecting any
-   regression, policy violation, or secret leak before staging), computes a
-   unified diff, and stages the patch under `<workspace>/reflection/pending/`.
-   Poisoned or regressing drafts are rejected **before** bothering a human.
-3. **`commit_memory_patch` (`ASK`-gated):** Parks durably in
-   `AWAITING_APPROVAL`. Once a person approves and calls `manager.resume_run()`,
-   the runtime re-verifies the content digest and guardrail, writes atomically
-   with a provenance comment (`<!-- reflection: proposal_id=... sources=... -->`),
-   and advances the watermark.
+When `workspace_memory.enabled=True` and `reflection_enabled=True` (the
+default), registering your agent in
+[BackgroundAgentManager](/docs/core-concepts/background-agents) (or serving it
+with [OmniServe](/docs/how-to-guides/omniserve)) **automatically registers and
+schedules** its companion reflection agent (`<agent_id>__reflection`) on your
+`reflection_schedule` (default `0 0 * * *`, every night at midnight UTC):
 
 ```python
 import asyncio
@@ -119,12 +104,8 @@ from omnicoreagent import (
     BackgroundAgentManager,
     InMemoryTaskStore,
     OmniCoreAgent,
-    ReflectionConfig,
-    ScheduleSpec,
     WorkspaceMemoryConfig,
-    build_reflection_agent,
 )
-from omnicoreagent.background.models import ScheduleType
 
 async def main():
     ops_agent = OmniCoreAgent(
@@ -139,37 +120,39 @@ async def main():
         telemetry_config={"capture": "full"},
     )
 
-    reflection_agent = build_reflection_agent(
-        source_agent=ops_agent,
-        model_config={"provider": "openai", "model": "gpt-5.4-mini"},
-        config=ReflectionConfig(
-            max_runs_per_cycle=50,
-            max_cost_usd=0.25,
-            eval_max_cost_ratio=1.25,
-        ),
-        # Optional: shadow-test every proposed patch before asking a human.
-        # eval_cases=cases,
-        # eval_agent_factory=build_shadow_agent,
-    )
-
     manager = BackgroundAgentManager(
         task_store=InMemoryTaskStore(),
         telemetry_store=ops_agent.telemetry_store,
     )
-    await manager.register_agent("nightly-reflection", reflection_agent)
-    await manager.register_task(
-        task_id="nightly-reflection",
-        agent_id="nightly-reflection",
-        query="Consolidate verified lessons from recent runs.",
-        schedule=ScheduleSpec(type=ScheduleType.CRON, expression="0 2 * * *"),
-    )
+    # Automatically creates and schedules `ops-steward__reflection` at midnight UTC.
+    await manager.register_agent("ops-steward", ops_agent)
     await manager.start()
     await manager.shutdown()
-    await reflection_agent.cleanup()
     await ops_agent.cleanup()
 
 asyncio.run(main())
 ```
+
+Outside a background server (for example, in a script or CI cron), trigger a
+one-shot reflection cycle directly with `await ops_agent.reflect()`.
+
+### How each reflection cycle works
+
+1. **`inspect_recent_runs` (`ALLOW`):** Reads only new finished runs since the
+   last watermark (`<workspace>/reflection/state.json`), prioritizing failures,
+   policy denials, negative outcomes, and human approval argument overrides.
+2. **`propose_memory_patch` (`ALLOW`):** Validates the target path (strictly
+   `MEMORY.md`, `memory/<slug>.md`, or `memory/proposals/<slug>.md`—never
+   `policy.json` or live code), verifies cited `source_run_ids`, runs
+   `PromptInjectionGuard` + credential scrubbing, optionally shadow-tests the
+   patch against `eval_cases` (rejecting regressions before staging), computes a
+   unified diff, and stages the patch under `<workspace>/reflection/pending/`.
+3. **`commit_memory_patch` (`ASK`-gated by default):** Parks durably in
+   `AWAITING_APPROVAL` until a developer reviews the diff and resumes the run.
+   On approval, the runtime re-verifies the content digest and guardrail, writes
+   atomically with a provenance comment (`<!-- reflection: proposal_id=... sources=... -->`),
+   and advances the watermark. Quiet nights with zero needed updates also advance
+   the watermark once the cycle completes cleanly so old runs are never re-read.
 
 See the complete runnable example (zero API keys required) in
 [`cookbook/memory/governed_reflection_loop.py`](https://github.com/omnirexflora-labs/omnicoreagent/blob/main/cookbook/memory/governed_reflection_loop.py).

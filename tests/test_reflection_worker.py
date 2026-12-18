@@ -27,6 +27,7 @@ from omnicoreagent.background import (
 from omnicoreagent.background.models import ScheduleType
 from omnicoreagent.background.store import InMemoryTaskStore
 from omnicoreagent.core.guardrails import PromptInjectionGuard
+from omnicoreagent.core.memory_store import MemoryRouter
 from omnicoreagent.core.runtime.omnicore_agent import OmniCoreAgent
 from omnicoreagent.core.tools.local_tools_registry import ToolRegistry
 from omnicoreagent.governance import PolicyEffect, PolicyRule, build_default_policy
@@ -480,3 +481,196 @@ async def test_reflection_shadow_eval_gate_rejects_regressions_and_attaches_proo
     staged_doc = json.loads(pending[0].read_text(encoding="utf-8"))
     assert staged_doc["proposal_id"] == imp_res["proposal_id"]
     assert staged_doc["eval_summary"]["gate_passed"] is True
+
+
+@pytest.mark.asyncio
+async def test_background_manager_auto_registers_midnight_reflection(tmp_path):
+    """Registering an agent with workspace_memory enabled automatically schedules
+    its companion midnight ReflectionWorker without manual wiring."""
+    ws_dir = tmp_path / "ws"
+    (ws_dir / "files").mkdir(parents=True)
+    trace_path = ws_dir / "telemetry" / "traces.jsonl"
+
+    ops_agent = OmniCoreAgent(
+        name="ops-auto",
+        system_instruction="Ops steward.",
+        model_config=_MODEL,
+        memory_router=MemoryRouter("in_memory"),
+        agent_config={
+            "guardrail_mode": "off",
+            "enable_workspace_files": True,
+            "workspace_config": {"workspace_dir": str(ws_dir)},
+            "workspace_memory": {"enabled": True},
+        },
+        telemetry_config={"storage": "jsonl", "storage_path": str(trace_path), "capture": "full"},
+    )
+    await ops_agent.initialize()
+
+    manager = BackgroundAgentManager(
+        task_store=InMemoryTaskStore(),
+        telemetry_store=ops_agent.telemetry_store,
+    )
+    try:
+        # One single register_agent call must auto-register ops-auto__reflection on 0 0 * * *.
+        await manager.register_agent("ops-auto", ops_agent)
+
+        refl_task = await manager.task_store.get_task("ops-auto__reflection")
+        assert refl_task is not None
+        assert refl_task.agent_id == "ops-auto__reflection"
+        assert refl_task.schedule.type == ScheduleType.CRON
+        assert refl_task.schedule.expression == "0 0 * * *"
+        assert refl_task.metadata.get("reflection_for") == "ops-auto"
+        assert "ops-auto__reflection" in manager._agents
+        # Must NOT recurse into ops-auto__reflection__reflection!
+        assert await manager.task_store.get_task("ops-auto__reflection__reflection") is None
+    finally:
+        await manager.shutdown()
+        refl = manager._agents.get("ops-auto__reflection")
+        if refl is not None:
+            await refl.cleanup()
+        await ops_agent.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_reflection_quiet_night_advances_watermark_and_auto_commit_mode(tmp_path):
+    """A quiet reflection cycle (0 patches needed) still advances the watermark so
+    the next midnight run does not re-read old runs; require_approval=False
+    auto-commits clean patches while keeping all safety checks intact."""
+    from omnicoreagent.reflection import (
+        ReflectionConfig,
+        collect_reflection_candidates,
+        load_watermark,
+    )
+
+    ws_dir = tmp_path / "ws"
+    files_dir = ws_dir / "files"
+    files_dir.mkdir(parents=True)
+    trace_path = ws_dir / "telemetry" / "traces.jsonl"
+
+    src = OmniCoreAgent(
+        name="ops-quiet",
+        system_instruction="Ops steward.",
+        model_config=_MODEL,
+        memory_router=MemoryRouter("in_memory"),
+        agent_config={
+            "guardrail_mode": "off",
+            "workspace_config": {"workspace_dir": str(ws_dir)},
+            "workspace_memory": {"enabled": True},
+        },
+        telemetry_config={"storage": "jsonl", "storage_path": str(trace_path), "capture": "full"},
+    )
+    await src.initialize()
+    src.llm_connection = RecordingModel("ok 1")
+    r1 = await src.run("task 1", session_id="s1", run_id="run_q1")
+    src.llm_connection = RecordingModel("ok 2")
+    r2 = await src.run("task 2", session_id="s2", run_id="run_q2")
+
+    # Night 1 (quiet): inspects runs, proposes NO patch, exits cleanly -> watermark advances!
+    refl_quiet = build_reflection_agent(source_agent=src, model_config=_MODEL)
+    await refl_quiet.initialize()
+    refl_quiet.llm_connection = RecordingModel(
+        [("i1", "inspect_recent_runs", "{}")],
+        "No actionable lessons today.",
+    )
+    try:
+        quiet_res = await refl_quiet.run("nightly check", session_id="refl_q1")
+    finally:
+        await refl_quiet.cleanup()
+
+    assert quiet_res["status"] == "success"
+    wm = load_watermark(ws_dir)
+    assert set(wm["processed_run_ids"]) == {r1["run_id"], r2["run_id"]}
+    # Night 2 sees 0 unprocessed candidates for ops-quiet until a brand-new run happens!
+    remaining = await collect_reflection_candidates(
+        src.telemetry_store,
+        memory_router=src.memory_router,
+        workspace_dir=ws_dir,
+        include_agents={src.name},
+        exclude_agents={refl_quiet.name},
+    )
+    assert remaining == []
+
+    # Night 3: new run + require_approval=False -> commits automatically without pausing!
+    src.llm_connection = RecordingModel("ok 3")
+    r3 = await src.run("task 3", session_id="s3", run_id="run_q3")
+
+    refl_auto = build_reflection_agent(
+        source_agent=src,
+        model_config=_MODEL,
+        config=ReflectionConfig(require_approval=False),
+    )
+    await refl_auto.initialize()
+
+    class _AutoCommitModel:
+        def __init__(self):
+            self.step = 0
+
+        @staticmethod
+        def _resp(*, content=None, tool_calls=None):
+            from types import SimpleNamespace
+
+            tcs = [
+                SimpleNamespace(
+                    id=cid,
+                    type="function",
+                    function=SimpleNamespace(name=name, arguments=args),
+                )
+                for cid, name, args in (tool_calls or [])
+            ]
+            msg = SimpleNamespace(content=content, tool_calls=tcs or None)
+            choice = SimpleNamespace(message=msg, finish_reason="tool_calls" if tcs else "stop")
+            return SimpleNamespace(
+                choices=[choice],
+                usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+                model="gpt-5.4-mini",
+            )
+
+        async def llm_call(self, messages, tools=None, **kwargs):
+            self.step += 1
+            if self.step == 1:
+                return self._resp(tool_calls=[("i1", "inspect_recent_runs", "{}")])
+            if self.step == 2:
+                return self._resp(
+                    tool_calls=[
+                        (
+                            "p1",
+                            "propose_memory_patch",
+                            json.dumps(
+                                {
+                                    "target_path": "MEMORY.md",
+                                    "new_content": "# Lessons\n\n- Run pytest -q.\n",
+                                    "rationale": "Learned from run_q3.",
+                                    "source_run_ids": [r3["run_id"]],
+                                }
+                            ),
+                        )
+                    ]
+                )
+            if self.step == 3:
+                last = next(
+                    (m.get("content") if isinstance(m, dict) else getattr(m, "content", ""))
+                    for m in reversed(messages)
+                    if (m.get("role") if isinstance(m, dict) else getattr(m, "role", "")) == "tool"
+                )
+                parsed = json.loads(last)
+                data = parsed.get("data", parsed)
+                if isinstance(data, str):
+                    data = json.loads(data)
+                return self._resp(
+                    tool_calls=[
+                        ("c1", "commit_memory_patch", json.dumps({"proposal_id": data["proposal_id"]}))
+                    ]
+                )
+            return self._resp(content="Committed.")
+
+    refl_auto.llm_connection = _AutoCommitModel()
+    try:
+        auto_res = await refl_auto.run("auto reflect", session_id="refl_auto")
+    finally:
+        await refl_auto.cleanup()
+        await src.cleanup()
+
+    assert auto_res["status"] == "success"
+    mem_text = (files_dir / "MEMORY.md").read_text(encoding="utf-8")
+    assert "Run pytest -q." in mem_text
+    assert r3["run_id"] in mem_text

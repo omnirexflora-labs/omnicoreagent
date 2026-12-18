@@ -15,6 +15,7 @@ class ReflectionConfig:
     proposals_dir: str = "memory/proposals"
     max_runs_per_cycle: int = 20
     prioritize_negative_outcomes: bool = True
+    require_approval: bool = True
     max_cost_usd: float = 0.10
     max_memory_lines: int = 200
     max_memory_bytes: int = 24 * 1024
@@ -41,6 +42,7 @@ class ReflectionCandidate:
     run_id: str
     request: str
     status: str
+    session_id: str | None = None
     reward: float | None = None
     outcomes: list[dict[str, Any]] = field(default_factory=list)
     tool_sequence: list[str] = field(default_factory=list)

@@ -27,6 +27,7 @@ from omnicoreagent.background.models import (
     RunStatus,
     WAITING_RUN_STATUSES,
     ScheduleSpec,
+    ScheduleType,
     TriggerType,
     coerce_model,
     utc_now,
@@ -146,7 +147,64 @@ class BackgroundAgentManager:
         spec = spec_from_agent(agent_id, agent)
         self._agents[agent_id] = agent
         await self.task_store.save_agent(spec)
+        await self._maybe_register_reflection(agent_id, agent, replace=replace)
         return spec
+
+    async def _maybe_register_reflection(
+        self, agent_id: str, agent: Any, *, replace: bool = False
+    ) -> None:
+        """Auto-register a nightly ReflectionWorker when workspace_memory is enabled."""
+        if getattr(agent, "_is_reflection_worker", False):
+            return
+        agent_cfg = getattr(agent, "agent_config", None)
+        if not isinstance(agent_cfg, dict):
+            return
+        raw_wm = agent_cfg.get("workspace_memory")
+        if not raw_wm:
+            return
+        from omnicoreagent.core.workspace.memory import WorkspaceMemoryConfig
+
+        wm = WorkspaceMemoryConfig.from_value(raw_wm)
+        if not wm.enabled or not wm.reflection_enabled:
+            return
+
+        from omnicoreagent.reflection import (
+            DEFAULT_REFLECTION_QUERY,
+            ReflectionConfig,
+            build_reflection_agent,
+        )
+
+        refl_id = f"{agent_id}__reflection"
+        refl_model = wm.reflection_model_config or getattr(agent, "model_config", None)
+        if not refl_model:
+            return
+        refl_cfg = ReflectionConfig(
+            index_file=wm.index_file,
+            topics_dir=wm.topics_dir,
+            max_runs_per_cycle=wm.reflection_max_runs_per_cycle,
+            require_approval=wm.reflection_require_approval,
+            max_cost_usd=wm.reflection_max_cost_usd,
+            max_memory_lines=wm.max_lines,
+            max_memory_bytes=wm.max_bytes,
+        )
+        refl_agent = build_reflection_agent(
+            source_agent=agent,
+            model_config=refl_model,
+            config=refl_cfg,
+            name=refl_id,
+        )
+        await self.register_agent(refl_id, refl_agent, replace=replace)
+        await self.register_task(
+            task_id=refl_id,
+            agent_id=refl_id,
+            query=DEFAULT_REFLECTION_QUERY,
+            schedule=ScheduleSpec(
+                type=ScheduleType.CRON, expression=wm.reflection_schedule
+            ),
+            overlap_policy=OverlapPolicy.SKIP_IF_RUNNING,
+            metadata={"reflection_for": agent_id},
+            replace=replace,
+        )
 
     async def register_agent_spec(
         self, spec: BackgroundAgentSpec | dict[str, Any], replace: bool = False

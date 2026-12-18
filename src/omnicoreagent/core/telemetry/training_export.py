@@ -115,6 +115,16 @@ def _parse_iso(value: str | None) -> datetime | None:
         return None
 
 
+def _extract_agent_name(value: Any) -> str | None:
+    """Extract the agent name whether ``record['agent']`` is a dict or a string."""
+    if isinstance(value, dict):
+        name = value.get("name")
+        return str(name) if name is not None else None
+    if value is None:
+        return None
+    return str(value)
+
+
 def filter_training_records(
     records: Sequence[dict[str, Any]],
     filt: ExportFilter | None = None,
@@ -129,7 +139,7 @@ def filter_training_records(
             continue
         if filt.session_id and rec.get("session_id") != filt.session_id:
             continue
-        if filt.agent and rec.get("agent") != filt.agent:
+        if filt.agent and _extract_agent_name(rec.get("agent")) != filt.agent:
             continue
         if filt.status and rec.get("status") != filt.status:
             continue
@@ -311,8 +321,8 @@ def _group_key(record: dict[str, Any], pair_by: str) -> str | None:
         sid = record.get("session_id")
         return str(sid) if sid else None
     if pair_by == "agent":
-        agent = record.get("agent")
-        return str(agent) if agent else None
+        agent = _extract_agent_name(record.get("agent"))
+        return agent if agent else None
     raise ValueError(f"pair_by must be one of {', '.join(PAIR_BY_MODES)}")
 
 

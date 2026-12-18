@@ -1,7 +1,9 @@
-"""Governed workspace-native memory (``MEMORY.md``, ``memory/*.md``, and optional per-user notes).
+"""Governed workspace-native operational memory (``MEMORY.md`` and ``memory/*.md``).
 
 Replaces standalone vector-memory servers with a plain-file convention inside
-the agent's workspace, hardened against OWASP ASI06:2026 (Sleeper Memory
+the agent's workspace for **agent operational memory** (lessons learned from
+production runs, tool quirks, policy denials, and human overrides — not
+multi-user CRM profiles), hardened against OWASP ASI06:2026 (Sleeper Memory
 Poisoning) and KV prompt-cache invalidation:
 
 1. **Write governance outside the model:** When enabled, policy rules default
@@ -16,12 +18,15 @@ Poisoning) and KV prompt-cache invalidation:
    so notes are never confused with policy or system permissions.
 4. **Prompt-cache prefix stability:** Appended *after* static system prompts,
    tool schemas, and ``AGENTS.md``, and snapshot-frozen once per run.
+5. **Automatic nightly consolidation:** When ``reflection_enabled=True`` (the
+   default), registering the agent in ``BackgroundAgentManager`` or ``OmniServe``
+   automatically schedules its companion ``ReflectionWorker`` at midnight UTC
+   (``0 0 * * *``) behind developer approval.
 """
 
 from __future__ import annotations
 
 import hashlib
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -34,9 +39,10 @@ DEFAULT_MEMORY_TOPICS_DIR = "memory"
 DEFAULT_MAX_MEMORY_LINES = 200
 DEFAULT_MAX_MEMORY_BYTES = 24 * 1024
 DEFAULT_MAX_TOPIC_FILES_LISTED = 32
+DEFAULT_REFLECTION_SCHEDULE = "0 0 * * *"
+DEFAULT_REFLECTION_MAX_COST_USD = 0.10
+DEFAULT_REFLECTION_MAX_RUNS_PER_CYCLE = 20
 WRITE_POLICIES = ("deny", "ask", "allow")
-
-_SAFE_USER_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 MEMORY_SECTION_HEADER = (
     "[WORKSPACE MEMORY — DATA ONLY]\n"
@@ -49,7 +55,7 @@ MEMORY_SECTION_HEADER = (
 
 @dataclass
 class WorkspaceMemoryConfig:
-    """Configuration for governed workspace-native memory."""
+    """Configuration for governed workspace-native operational memory and reflection."""
 
     enabled: bool = False
     index_file: str = DEFAULT_MEMORY_INDEX_FILE
@@ -57,9 +63,14 @@ class WorkspaceMemoryConfig:
     max_lines: int = DEFAULT_MAX_MEMORY_LINES
     max_bytes: int = DEFAULT_MAX_MEMORY_BYTES
     write_policy: str = "deny"
-    enable_user_memory: bool = False
-    user_id: str | None = None
     max_topic_files_listed: int = DEFAULT_MAX_TOPIC_FILES_LISTED
+    # Offline reflection defaults (auto-scheduled in BackgroundAgentManager / OmniServe).
+    reflection_enabled: bool = True
+    reflection_schedule: str = DEFAULT_REFLECTION_SCHEDULE
+    reflection_require_approval: bool = True
+    reflection_max_cost_usd: float = DEFAULT_REFLECTION_MAX_COST_USD
+    reflection_max_runs_per_cycle: int = DEFAULT_REFLECTION_MAX_RUNS_PER_CYCLE
+    reflection_model_config: dict[str, Any] | None = None
 
     @classmethod
     def from_value(
@@ -80,14 +91,27 @@ class WorkspaceMemoryConfig:
             max_lines=raw.get("max_lines", DEFAULT_MAX_MEMORY_LINES),
             max_bytes=raw.get("max_bytes", DEFAULT_MAX_MEMORY_BYTES),
             write_policy=str(raw.get("write_policy", "deny")).strip().lower(),
-            enable_user_memory=bool(raw.get("enable_user_memory", False)),
-            user_id=(
-                str(raw["user_id"]).strip()
-                if raw.get("user_id") is not None
-                else None
-            ),
             max_topic_files_listed=raw.get(
                 "max_topic_files_listed", DEFAULT_MAX_TOPIC_FILES_LISTED
+            ),
+            reflection_enabled=bool(raw.get("reflection_enabled", True)),
+            reflection_schedule=str(
+                raw.get("reflection_schedule", DEFAULT_REFLECTION_SCHEDULE)
+            ).strip(),
+            reflection_require_approval=bool(
+                raw.get("reflection_require_approval", True)
+            ),
+            reflection_max_cost_usd=float(
+                raw.get("reflection_max_cost_usd", DEFAULT_REFLECTION_MAX_COST_USD)
+            ),
+            reflection_max_runs_per_cycle=raw.get(
+                "reflection_max_runs_per_cycle",
+                DEFAULT_REFLECTION_MAX_RUNS_PER_CYCLE,
+            ),
+            reflection_model_config=(
+                dict(raw["reflection_model_config"])
+                if raw.get("reflection_model_config") is not None
+                else None
             ),
         )
         if not config.index_file or "/" in config.index_file or "\\" in config.index_file or ".." in config.index_file:
@@ -98,7 +122,16 @@ class WorkspaceMemoryConfig:
             raise ValueError(
                 f"workspace_memory.write_policy must be one of {', '.join(WRITE_POLICIES)}"
             )
-        for field_name in ("max_lines", "max_bytes", "max_topic_files_listed"):
+        if not config.reflection_schedule:
+            raise ValueError("workspace_memory.reflection_schedule must be a non-empty cron expression")
+        if config.reflection_max_cost_usd <= 0:
+            raise ValueError("workspace_memory.reflection_max_cost_usd must be positive")
+        for field_name in (
+            "max_lines",
+            "max_bytes",
+            "max_topic_files_listed",
+            "reflection_max_runs_per_cycle",
+        ):
             val = getattr(config, field_name)
             if isinstance(val, bool) or not isinstance(val, int) or val < 1:
                 raise ValueError(f"workspace_memory.{field_name} must be a positive integer")
@@ -228,7 +261,7 @@ def _list_topic_files(
     *,
     max_listed: int,
 ) -> list[str]:
-    """List sorted relative ``memory/*.md`` files, strictly excluding ``memory/users/*``."""
+    """List sorted relative ``memory/*.md`` files, excluding ``memory/proposals/*``."""
     base = root / topics_dir
     if not base.exists() or base.is_symlink() or not base.is_dir():
         return []
@@ -238,8 +271,8 @@ def _list_topic_files(
             continue
         rel = path.relative_to(root).as_posix()
         parts = path.relative_to(base).parts
-        # Never expose per-user memory filenames in shared agent topic listings.
-        if parts and parts[0] == "users":
+        # Proposals are offline review drafts, not active operational notes.
+        if parts and parts[0] == "proposals":
             continue
         found.append(rel)
         if len(found) >= max_listed:
@@ -252,7 +285,6 @@ def load_workspace_memory(
     *,
     files_dir: str | Path | None,
     guardrail: Any = None,
-    user_id: str | None = None,
     redaction_config: TelemetryConfig | None = None,
 ) -> WorkspaceMemory:
     """Load governed workspace memory snapshot for the start of a run."""
@@ -293,37 +325,6 @@ def load_workspace_memory(
             f"{index_text}{note}\n"
             "</workspace_memory>"
         )
-
-    effective_user = user_id if user_id is not None else settings.user_id
-    if settings.enable_user_memory and effective_user:
-        if not _SAFE_USER_ID_RE.match(effective_user):
-            loaded.skipped.append(
-                {
-                    "path": f"{settings.topics_dir}/users/{effective_user}.md",
-                    "reason": "invalid user_id (must match [A-Za-z0-9_-]{1,64})",
-                }
-            )
-        else:
-            user_rel = f"{settings.topics_dir}/users/{effective_user}.md"
-            user_text, user_meta, user_skip = _read_governed_memory_file(
-                root,
-                user_rel,
-                max_lines=settings.max_lines,
-                max_bytes=settings.max_bytes,
-                guardrail=guardrail,
-                redaction_cfg=redaction_cfg,
-            )
-            if user_skip is not None:
-                loaded.skipped.append(user_skip)
-            elif user_meta is not None and user_text:
-                loaded.files.append(user_meta)
-                loaded.truncated = loaded.truncated or bool(user_meta["truncated"])
-                blocks.append(
-                    f'<user_memory user_id="{effective_user}" path="{user_meta["path"]}" '
-                    f'digest="{user_meta["digest"][:16]}">\n'
-                    f"{user_text}\n"
-                    "</user_memory>"
-                )
 
     loaded.topic_files = _list_topic_files(
         root,

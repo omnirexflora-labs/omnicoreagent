@@ -19,8 +19,8 @@ _SAFE_SLUG_MD = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.md$")
 
 
 def validate_target_path(target_path: str, config: ReflectionConfig) -> str:
-    """Allow writes strictly to MEMORY.md, memory/<slug>.md, memory/users/<uid>.md,
-    or memory/proposals/<slug>.md — never active policy.json or live code."""
+    """Allow writes strictly to MEMORY.md, memory/<slug>.md, or
+    memory/proposals/<slug>.md — never active policy.json or live code."""
     cleaned = str(target_path or "").strip().lstrip("/")
     if not cleaned or ".." in cleaned or "\\" in cleaned:
         raise ValueError(f"target_path '{target_path}' is not allowed")
@@ -35,13 +35,6 @@ def validate_target_path(target_path: str, config: ReflectionConfig) -> str:
     if len(parts) == 2 and parts[0] == topics and _SAFE_SLUG_MD.match(parts[1]):
         return cleaned
     if (
-        len(parts) == 3
-        and parts[0] == topics
-        and parts[1] == "users"
-        and _SAFE_SLUG_MD.match(parts[2])
-    ):
-        return cleaned
-    if (
         (config.allow_policy_proposals or config.allow_skill_proposals)
         and cleaned.startswith(proposals + "/")
         and len(parts) == len(proposals.split("/")) + 1
@@ -51,8 +44,7 @@ def validate_target_path(target_path: str, config: ReflectionConfig) -> str:
 
     raise ValueError(
         f"target_path '{target_path}' is not allowed; reflection may only target "
-        f"{config.index_file}, {topics}/<name>.md, {topics}/users/<user>.md, "
-        f"or {proposals}/<name>.md"
+        f"{config.index_file}, {topics}/<name>.md, or {proposals}/<name>.md"
     )
 
 

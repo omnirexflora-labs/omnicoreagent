@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from omnicoreagent.core.telemetry.training_export import (
+    _extract_agent_name,
     aggregate_reward,
     load_training_records_from_store,
     redact_for_export,
@@ -86,12 +87,14 @@ async def collect_reflection_candidates(
     memory_router: Any = None,
     workspace_dir: str | Path | None = None,
     config: ReflectionConfig | None = None,
+    include_agents: set[str] | None = None,
     exclude_agents: set[str] | None = None,
 ) -> list[ReflectionCandidate]:
     """Load redacted, watermark-filtered run candidates prioritized for reflection."""
     cfg = config or ReflectionConfig()
     watermark = load_watermark(workspace_dir, cfg)
     seen_ids = set(watermark.get("processed_run_ids") or [])
+    included = set(include_agents or set())
     excluded = set(exclude_agents or set())
 
     records = await load_training_records_from_store(
@@ -102,7 +105,10 @@ async def collect_reflection_candidates(
         rid = str(raw_rec.get("run_id") or "")
         if not rid or rid in seen_ids:
             continue
-        if excluded and raw_rec.get("agent") in excluded:
+        agent_name = _extract_agent_name(raw_rec.get("agent"))
+        if included and agent_name not in included:
+            continue
+        if excluded and agent_name in excluded:
             continue
         rec = redact_for_export(raw_rec)
         ev = to_eval_record(rec)
@@ -112,6 +118,7 @@ async def collect_reflection_candidates(
         candidates.append(
             ReflectionCandidate(
                 run_id=rid,
+                session_id=rec.get("session_id"),
                 request=str(rec.get("request") or "")[:600],
                 status=str(rec.get("status") or ""),
                 reward=aggregate_reward(rec.get("outcomes")),

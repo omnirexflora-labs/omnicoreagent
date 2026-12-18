@@ -42,6 +42,11 @@ from omnicoreagent.reflection.proposals import (
     validate_patch_draft,
 )
 
+DEFAULT_REFLECTION_QUERY = (
+    "Inspect recent runs since the last watermark and consolidate any verified, "
+    "reusable operational lessons into workspace memory."
+)
+
 REFLECTION_SYSTEM_INSTRUCTION = """You are an offline ReflectionWorker that consolidates verified lessons from recent agent runs into concise, durable workspace memory.
 
 Follow these strict rules:
@@ -83,16 +88,17 @@ def _build_reflection_policy(config: ReflectionConfig) -> Any:
             reason="ReflectionWorker cannot clear workspace files.",
         ),
     ]
-    policy.rules.ask[:0] = [
-        PolicyRule(
-            rule_id="reflection_ask_commit_memory_patch",
-            effect=PolicyEffect.ASK,
-            capability="tool.local.call",
-            target={"tool_name": "commit_memory_patch"},
-            reason="Committing consolidated memory updates requires human review and approval.",
-        ),
-    ]
-    policy.rules.allow[:0] = [
+    if config.require_approval:
+        policy.rules.ask[:0] = [
+            PolicyRule(
+                rule_id="reflection_ask_commit_memory_patch",
+                effect=PolicyEffect.ASK,
+                capability="tool.local.call",
+                target={"tool_name": "commit_memory_patch"},
+                reason="Committing consolidated memory updates requires human review and approval.",
+            ),
+        ]
+    allow_rules = [
         PolicyRule(
             rule_id="reflection_allow_workspace_read",
             effect=PolicyEffect.ALLOW,
@@ -126,6 +132,17 @@ def _build_reflection_policy(config: ReflectionConfig) -> Any:
             reason="ReflectionWorker runs as a scheduled/manual BackgroundAgentManager task.",
         ),
     ]
+    if not config.require_approval:
+        allow_rules.append(
+            PolicyRule(
+                rule_id="reflection_allow_commit_memory_patch",
+                effect=PolicyEffect.ALLOW,
+                capability="tool.local.call",
+                target={"tool_name": "commit_memory_patch"},
+                reason="Auto-commit opted in via ReflectionConfig(require_approval=False).",
+            )
+        )
+    policy.rules.allow[:0] = allow_rules
     policy.budgets = PolicyBudgets(
         request=[
             BudgetLimit(
@@ -228,6 +245,7 @@ def build_reflection_agent(
             memory_router=memory_router,
             workspace_dir=workspace_dir,
             config=cfg,
+            include_agents={source_agent.name},
             exclude_agents={name},
         )
         inspected_run_ids.update(c.run_id for c in candidates)
@@ -357,7 +375,41 @@ def build_reflection_agent(
         )
 
     policy = _build_reflection_policy(cfg)
-    return OmniCoreAgent(
+
+    class _ReflectionAgent(OmniCoreAgent):
+        """Reflection worker that marks inspected runs reviewed once a cycle completes cleanly."""
+
+        _is_reflection_worker = True
+
+        def _advance_watermark_if_succeeded(self, result: Any) -> None:
+            # Advance the watermark only when a reflection cycle completes cleanly
+            # (including quiet nights with 0 proposed updates, or after a developer
+            # resolves an approval). Never advance while parked in awaiting_approval
+            # or after a crash/error so unreviewed runs retry next cycle.
+            if (
+                isinstance(result, dict)
+                and result.get("status") == "success"
+                and inspected_run_ids
+            ):
+                save_watermark(
+                    workspace_dir,
+                    processed_run_ids=sorted(inspected_run_ids),
+                    updated_at=utc_now().isoformat(),
+                    config=cfg,
+                )
+                inspected_run_ids.clear()
+
+        async def run(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            result = await super().run(*args, **kwargs)
+            self._advance_watermark_if_succeeded(result)
+            return result
+
+        async def resume(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            result = await super().resume(*args, **kwargs)
+            self._advance_watermark_if_succeeded(result)
+            return result
+
+    return _ReflectionAgent(
         name=name,
         system_instruction=REFLECTION_SYSTEM_INSTRUCTION,
         model_config=model_config,

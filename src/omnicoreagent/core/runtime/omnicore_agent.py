@@ -1874,6 +1874,60 @@ class OmniCoreAgent:
             await self._record_outcome_event(trace_ids[-1], run_id, outcome)
         return outcome
 
+    async def reflect(
+        self,
+        *,
+        query: str | None = None,
+        config: Any = None,
+        model_config: Any = None,
+        eval_cases: Any = None,
+        eval_agent_factory: Any = None,
+        baseline_eval_report: Any = None,
+        session_id: str | None = None,
+    ) -> Dict[str, Any]:
+        """Run one offline reflection cycle against this agent's recent traces.
+
+        Uses ``workspace_memory`` settings on this agent (or an explicit
+        ``ReflectionConfig``) to inspect new runs since the last watermark,
+        stage safety-checked diffs to ``MEMORY.md`` / ``memory/*.md``, and
+        pause in ``awaiting_approval`` when ``require_approval=True``.
+        """
+        from omnicoreagent.core.workspace.memory import WorkspaceMemoryConfig
+        from omnicoreagent.reflection import (
+            DEFAULT_REFLECTION_QUERY,
+            ReflectionConfig,
+            build_reflection_agent,
+        )
+
+        wm = WorkspaceMemoryConfig.from_value(self.agent_config.get("workspace_memory"))
+        refl_cfg = config or ReflectionConfig(
+            index_file=wm.index_file,
+            topics_dir=wm.topics_dir,
+            max_runs_per_cycle=wm.reflection_max_runs_per_cycle,
+            require_approval=wm.reflection_require_approval,
+            max_cost_usd=wm.reflection_max_cost_usd,
+            max_memory_lines=wm.max_lines,
+            max_memory_bytes=wm.max_bytes,
+        )
+        refl_model = model_config or wm.reflection_model_config or self.model_config
+        worker = build_reflection_agent(
+            source_agent=self,
+            model_config=refl_model,
+            config=refl_cfg,
+            name=f"{self.name}__reflection",
+            eval_cases=eval_cases,
+            eval_agent_factory=eval_agent_factory,
+            baseline_eval_report=baseline_eval_report,
+        )
+        await worker.initialize()
+        try:
+            return await worker.run(
+                query or DEFAULT_REFLECTION_QUERY,
+                session_id=session_id or f"reflection_{self.name}",
+            )
+        finally:
+            await worker.cleanup()
+
     async def _record_outcome_event(
         self, trace_id: str, run_id: str, outcome: Dict[str, Any]
     ) -> None:

@@ -2,8 +2,7 @@
 
 Verifies:
 - Size caps (max_lines=200, max_bytes=24 KiB) with deterministic truncation
-- Topic file index (`memory/*.md`) excluding per-user notes
-- Optional per-user memory isolation (`memory/users/<user_id>.md`) + traversal refusal
+- Topic file index (`memory/*.md`) excluding offline drafts (`memory/proposals/*`)
 - OWASP ASI06:2026 defenses: symlink refusal, prompt-injection guardrail refusal,
   credential/secret scrubbing before model context
 - Prompt-cache prefix stability (appended strictly after static prompt & AGENTS.md)
@@ -29,7 +28,7 @@ from test_execute_tool import _MODEL
 from test_run_suspend import RecordingModel
 
 
-def test_workspace_memory_caps_topics_and_user_isolation(tmp_path):
+def test_workspace_memory_caps_and_topic_listing(tmp_path):
     files = tmp_path / "files"
     files.mkdir()
     # 10 lines with max_lines=4 -> truncated cleanly
@@ -39,33 +38,23 @@ def test_workspace_memory_caps_topics_and_user_isolation(tmp_path):
     (files / "memory").mkdir()
     (files / "memory" / "ci-quirks.md").write_text("Always run pytest -q.", encoding="utf-8")
     (files / "memory" / "deploy.md").write_text("Use blue/green.", encoding="utf-8")
-    (files / "memory" / "users").mkdir()
-    (files / "memory" / "users" / "alice.md").write_text("Alice prefers terse tables.", encoding="utf-8")
-    (files / "memory" / "users" / "bob.md").write_text("Bob secret note.", encoding="utf-8")
+    (files / "memory" / "proposals").mkdir()
+    (files / "memory" / "proposals" / "policy-tweak.md").write_text("Draft proposal.", encoding="utf-8")
 
-    cfg = WorkspaceMemoryConfig(
-        enabled=True,
-        max_lines=4,
-        enable_user_memory=True,
-        user_id="alice",
-    )
+    cfg = WorkspaceMemoryConfig(enabled=True, max_lines=4)
     loaded = load_workspace_memory(cfg, files_dir=files)
     assert loaded.truncated is True
     assert "- Fact 1" in loaded.text and "- Fact 4" in loaded.text
     assert "- Fact 10" not in loaded.text
     assert "memory/ci-quirks.md" in loaded.topic_files
     assert "memory/deploy.md" in loaded.topic_files
-    # Other users' filenames must never leak into topic listings or prompt text.
-    assert not any("bob" in p for p in loaded.topic_files)
-    assert "Bob secret note" not in loaded.text
-    assert "Alice prefers terse tables." in loaded.text
+    # Offline review proposals must never leak into active operational topic listings.
+    assert not any("proposals" in p for p in loaded.topic_files)
     assert "[WORKSPACE MEMORY — DATA ONLY]" in loaded.text
-
-    # Path traversal in user_id is rejected cleanly.
-    bad_cfg = WorkspaceMemoryConfig(enabled=True, enable_user_memory=True, user_id="../bob")
-    bad_loaded = load_workspace_memory(bad_cfg, files_dir=files)
-    assert any("invalid user_id" in s["reason"] for s in bad_loaded.skipped)
-    assert "Bob secret note" not in bad_loaded.text
+    # Reflection defaults are active automatically once workspace_memory is enabled.
+    assert cfg.reflection_enabled is True
+    assert cfg.reflection_schedule == "0 0 * * *"
+    assert cfg.reflection_require_approval is True
 
 
 def test_workspace_memory_rejects_symlinks_injections_and_scrubs_secrets(tmp_path):

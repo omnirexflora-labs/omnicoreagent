@@ -17,11 +17,13 @@ from omnicoreagent.reflection.proposals import (
     validate_target_path,
 )
 from omnicoreagent.reflection.worker import (
+    DEFAULT_REFLECTION_QUERY,
     REFLECTION_SYSTEM_INSTRUCTION,
     build_reflection_agent,
 )
 
 __all__ = [
+    "DEFAULT_REFLECTION_QUERY",
     "MemoryPatchProposal",
     "REFLECTION_SYSTEM_INSTRUCTION",
     "ReflectionCandidate",
