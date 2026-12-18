@@ -25,8 +25,8 @@ jobs:
           PR_MERGED: ${{ github.event.pull_request.merged }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_URL: ${{ github.event.pull_request.html_url }}
-          OMNISERVE_URL: ${{ secrets.OMNISERVE_URL }}
-          OMNISERVE_API_KEY: ${{ secrets.OMNISERVE_API_KEY }}
+          OMNICOREAGENT_SERVE_URL: ${{ secrets.OMNICOREAGENT_SERVE_URL }}
+          OMNICOREAGENT_SERVE_API_KEY: ${{ secrets.OMNICOREAGENT_SERVE_API_KEY }}
         run: |
           python3 -m pip install --quiet omnicoreagent
           RUN_ID=$(python3 -c '
@@ -48,7 +48,7 @@ jobs:
           fi
 
           omnicoreagent record-outcome \
-            --server "$OMNISERVE_URL" \
+            --server "$OMNICOREAGENT_SERVE_URL" \
             --run-id "$RUN_ID" \
             --source github \
             --reward "$REWARD" \

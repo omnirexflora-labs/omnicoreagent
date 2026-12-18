@@ -41,6 +41,7 @@
                             "docs/getting-started/installation",
                             "docs/getting-started/quickstart",
                             "docs/getting-started/tour",
+                            "docs/benchmarks",
                             "docs/comparison",
                             "docs/getting-started/use-docs-with-ai-tools"
                         ]
@@ -89,6 +90,7 @@
                             "docs/core-concepts/skills",
                             "docs/core-concepts/code-mode",
                             "docs/core-concepts/agents-md",
+                            "docs/core-concepts/workspace-memory",
                             "docs/core-concepts/memory",
                             "docs/core-concepts/workspace-files",
                             "docs/core-concepts/context-engineering",
@@ -188,6 +190,14 @@
         {
             "source": "/comparison",
             "destination": "/docs/comparison"
+        },
+        {
+            "source": "/benchmarks",
+            "destination": "/docs/benchmarks"
+        },
+        {
+            "source": "/workspace-memory",
+            "destination": "/docs/core-concepts/workspace-memory"
         },
         {
             "source": "/docs/policies",

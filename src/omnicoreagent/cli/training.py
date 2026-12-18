@@ -208,7 +208,7 @@ def export_training_command(
 @click.option(
     "--api-key",
     default=None,
-    help="Bearer token for --server (falls back to OMNISERVE_API_KEY env var).",
+    help="Bearer token for --server (falls back to OMNICOREAGENT_SERVE_API_KEY env var).",
 )
 def record_outcome_command(
     run_id: str,
@@ -243,7 +243,7 @@ def record_outcome_command(
             reward=reward,
             label=label,
             detail=parsed_detail,
-            api_key=api_key or os.environ.get("OMNISERVE_API_KEY"),
+            api_key=api_key or os.environ.get("OMNICOREAGENT_SERVE_API_KEY"),
         )
         click.echo(json.dumps(outcome, indent=2, ensure_ascii=False, default=str))
         return

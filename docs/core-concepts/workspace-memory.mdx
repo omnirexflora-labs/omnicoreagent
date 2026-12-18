@@ -1,0 +1,178 @@
+---
+title: "Workspace memory and reflection"
+description: "Governed MEMORY.md files, topic notes, per-user memory, and approval-gated offline consolidation"
+icon: "brain"
+---
+
+# Workspace memory and reflection
+
+Session [memory](/docs/core-concepts/memory) keeps the messages of one
+conversation. **Workspace memory** keeps durable lessons across sessions as plain
+markdown files inside the agent's workspace (`MEMORY.md`, `memory/*.md`, and
+`memory/users/<id>.md`), loaded with hard size bounds, prompt-injection scanning,
+policy protection, and optional offline consolidation via `ReflectionWorker`.
+
+## How workspace memory is laid out
+
+| Path under `<workspace>/files/` | Loaded automatically? | Purpose |
+|---|---|---|
+| `MEMORY.md` | Yes (up to `max_index_lines` / `max_index_bytes`) | Compact index of durable lessons and pointers to topic files |
+| `memory/<topic>.md` | Listed by filename only; read on demand | Detailed topic notes searched with standard file tools |
+| `memory/users/<user_id>.md` | Yes, only when `user_id` is passed to `run()` | Scoped per-user preferences and context (isolated from other users) |
+| `memory/proposals/<slug>.md` | Never auto-loaded | Markdown drafts for proposed skill or policy improvements |
+
+<Info>
+**Prompt-cache prefix stability:** `MEMORY.md` is always appended **after**
+`AGENTS.md` and the static system instructions. Updating memory never invalidates
+the cached prompt prefix of your base instruction or tool definitions.
+</Info>
+
+## Enable governed workspace memory
+
+Workspace memory is **opt-in** (`WorkspaceMemoryConfig(enabled=True)`). By
+default (`allow_agent_direct_write=False`), the runtime injects explicit `DENY`
+rules blocking the agent from overwriting `MEMORY.md` or `memory/*` directly
+during live runs—stopping poisoned tool outputs from silently persisting across
+future sessions (OWASP ASI06).
+
+```python
+import asyncio
+from omnicoreagent import OmniCoreAgent, WorkspaceMemoryConfig
+
+async def main():
+    agent = OmniCoreAgent(
+        name="ops-steward",
+        system_instruction="You handle production incidents concisely.",
+        model_config={"provider": "openai", "model": "gpt-5.4-mini"},
+        agent_config={
+            "enable_workspace_files": True,
+            "workspace_config": {"workspace_dir": "./workspace"},
+            "workspace_memory": WorkspaceMemoryConfig(
+                enabled=True,
+                max_index_lines=200,
+                max_index_bytes=24_576,
+                allow_agent_direct_write=False,
+            ),
+        },
+    )
+    result = await agent.run(
+        "Check our incident response notes.",
+        session_id="inc-42",
+        user_id="alice",
+    )
+    print(result["response"])
+    await agent.cleanup()
+
+asyncio.run(main())
+```
+
+### Security guarantees on load
+
+Every run reads workspace memory fresh with five fail-closed checks:
+
+1. **Guidance only, never permission:** Memory is wrapped in an explicit
+   `[WORKSPACE MEMORY]` frame stating it cannot override policy, grant tool
+   access, or bypass approvals.
+2. **Symlink escape rejection:** Any path component traversing a symlink outside
+   the workspace files root is refused and logged in `trajectory["harness"]["workspace_memory"]`.
+3. **Hard truncation bounds:** `MEMORY.md` is capped at `200` lines and `24 KiB`
+   by default; oversized files are truncated cleanly so memory can never cause
+   context bloat.
+4. **Prompt-injection guardrail:** Loaded memory text is scanned with
+   `PromptInjectionGuard`; unsafe content is refused before reaching the model.
+5. **Per-user isolation:** `user_id` is validated against `^[A-Za-z0-9._-]{1,64}$`
+   so path traversal (`../bob`) is impossible.
+
+---
+
+## Offline consolidation with `ReflectionWorker`
+
+Instead of letting a live agent rewrite its own memory mid-task, run
+`build_reflection_agent` on a schedule (or manually) inside
+[BackgroundAgentManager](/docs/core-concepts/background-agents).
+
+`ReflectionWorker` uses a two-step safety pipeline:
+
+1. **`inspect_recent_runs` (`ALLOW`):** Reads redacted digests of recent runs
+   since the last watermark, highlighting negative `record_outcome` scores,
+   policy denials, and human approval argument overrides.
+2. **`propose_memory_patch` (`ALLOW`):** Validates the target path (strictly
+   `MEMORY.md`, `memory/<slug>.md`, `memory/users/<id>.md`, or
+   `memory/proposals/<slug>.md`—never `policy.json` or live code), verifies cited
+   `source_run_ids`, runs `PromptInjectionGuard` + credential redaction, computes
+   a unified diff, and stages the patch under `<workspace>/reflection/pending/`.
+   Poisoned or invalid drafts are rejected **before** bothering a human.
+3. **`commit_memory_patch` (`ASK`-gated):** Parks durably in
+   `AWAITING_APPROVAL`. Once a person approves and calls `manager.resume_run()`,
+   the runtime re-verifies the content digest and guardrail, writes atomically
+   with a provenance comment (`<!-- reflection: proposal_id=... sources=... -->`),
+   and advances the watermark.
+
+```python
+import asyncio
+from omnicoreagent import (
+    BackgroundAgentManager,
+    InMemoryTaskStore,
+    OmniCoreAgent,
+    ReflectionConfig,
+    ScheduleSpec,
+    WorkspaceMemoryConfig,
+    build_reflection_agent,
+)
+from omnicoreagent.background.models import ScheduleType
+
+async def main():
+    ops_agent = OmniCoreAgent(
+        name="ops-steward",
+        system_instruction="You handle production incidents.",
+        model_config={"provider": "openai", "model": "gpt-5.4-mini"},
+        agent_config={
+            "enable_workspace_files": True,
+            "workspace_config": {"workspace_dir": "./workspace"},
+            "workspace_memory": WorkspaceMemoryConfig(enabled=True),
+        },
+        telemetry_config={"capture": "full"},
+    )
+
+    reflection_agent = build_reflection_agent(
+        source_agent=ops_agent,
+        model_config={"provider": "openai", "model": "gpt-5.4-mini"},
+        config=ReflectionConfig(
+            max_runs_per_cycle=50,
+            max_cost_usd=0.25,
+            require_approval=True,
+        ),
+    )
+
+    manager = BackgroundAgentManager(
+        task_store=InMemoryTaskStore(),
+        telemetry_store=ops_agent.telemetry_store,
+    )
+    await manager.register_agent("nightly-reflection", reflection_agent)
+    await manager.register_task(
+        task_id="nightly-reflection",
+        agent_id="nightly-reflection",
+        query="Consolidate verified lessons from recent runs.",
+        schedule=ScheduleSpec(type=ScheduleType.CRON, expression="0 2 * * *"),
+    )
+    await manager.start()
+    await manager.shutdown()
+    await reflection_agent.cleanup()
+    await ops_agent.cleanup()
+
+asyncio.run(main())
+```
+
+See the complete runnable example (zero API keys required) in
+[`cookbook/memory/governed_reflection_loop.py`](https://github.com/omnirexflora-labs/omnicoreagent/blob/main/cookbook/memory/governed_reflection_loop.py).
+
+## Next
+
+<CardGroup cols={2}>
+  <Card title="Outcomes, training export, and eval gates" icon="graduation-cap" href="/docs/how-to-guides/outcomes-and-training">
+    Attach delayed rewards, export SFT/DPO/eval JSONL datasets, and gate changes with deterministic evals.
+  </Card>
+  <Card title="AGENTS.md" icon="file-lines" href="/docs/core-concepts/agents-md">
+    Repository-level static instructions loaded before workspace memory.
+  </Card>
+</CardGroup>
