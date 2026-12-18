@@ -164,12 +164,14 @@ def _stop_before_the_run() -> None:
     sys.exit(6)
 
 
+from omnicoreagent.cli.evals import eval_command  # noqa: E402
 from omnicoreagent.cli.harbor import harbor_command  # noqa: E402
 from omnicoreagent.cli.training import (  # noqa: E402
     export_training_command,
     record_outcome_command,
 )
 
+cli.add_command(eval_command)
 cli.add_command(harbor_command)
 cli.add_command(export_training_command)
 cli.add_command(record_outcome_command)
