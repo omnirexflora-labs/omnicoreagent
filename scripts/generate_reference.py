@@ -192,7 +192,13 @@ def _methods(cls: Any) -> list[str]:
     for name, function in sorted(inspect.getmembers(cls, predicate=inspect.isfunction)):
         if name.startswith("_"):
             continue
-        signature = str(inspect.signature(function)).replace("self, ", "").replace("(self)", "()")
+        sig = inspect.signature(function)
+        public_params = [
+            param
+            for param_name, param in sig.parameters.items()
+            if param_name != "self" and not param_name.startswith("_")
+        ]
+        signature = str(sig.replace(parameters=public_params))
         # Annotations are strings here (``from __future__ import annotations``).
         signature = re.sub(r"(: |-> )'([^']*)'", r"\1\2", signature)
         kind = "async " if inspect.iscoroutinefunction(function) else ""
@@ -277,7 +283,7 @@ def agent_page() -> str:
     args = _args_section(OmniCoreAgent.__init__.__doc__)
     rows = []
     for name, parameter in init.parameters.items():
-        if name == "self":
+        if name == "self" or name.startswith("_"):
             continue
         default = "required" if parameter.default is inspect._empty else repr(parameter.default)
         rows.append(f"| {code(name)} | {code(default)} | {md(args.get(name, ''))} |")

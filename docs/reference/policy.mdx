@@ -198,7 +198,7 @@ and invisible characters shown; the approval is bound to that exact text.
 | `secret.use` | Use a secret without reading it: brokered into a command, never shown to the model. |
 | `skill.files.read` | Read a skill's instructions and files. |
 | `skill.script.run` | Run a skill's script (run_skill_script): code runs. |
-| `subagent.spawn` | Start a sub-agent: delegate_&lt;name&gt; to an agent in sub_agents, or spawn_subagents. Target: resource (the agent's name). |
+| `subagent.spawn` | Start a sub-agent: delegate_&lt;name&gt; to an agent in sub_agents, or spawn_subagents. Target: resource (the worker profile name when worker_profiles are configured, or the agent/worker name otherwise), path (output_path when specified). |
 | `tool.local.call` | Call one of your Python tools (local_tools), or a sub-agent's delegate_&lt;name&gt; tool. Target: tool_name. |
 | `tool.mcp.call` | Call a tool on an MCP server. Target: mcp_server, tool_name. |
 | `workspace.artifacts.call` | Any other artifact tool. |

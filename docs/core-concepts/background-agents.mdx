@@ -799,7 +799,10 @@ Every method is in the [BackgroundAgentManager reference](/docs/reference/backgr
 Besides schedules and `run_now`, a background task can wake up from external
 events—either broker-agnostically through `manager.enqueue_event_run(...)`
 (from Kafka, SQS, Temporal, or an HTTP webhook) or directly from Redis Streams
-using `RedisStreamTrigger` and `EventRunBridge`:
+using `RedisStreamTrigger` and `EventRunBridge`. See
+[Streaming and Events](/docs/core-concepts/events#event-driven-background-triggers-omnicoreagentevents)
+for the full delivery pipeline, `TriggerConfig` options, and `DeadLetterRecord`
+schema.
 
 ```bash
 pip install "omnicoreagent[events]"
@@ -811,16 +814,23 @@ from omnicoreagent import BackgroundAgentManager, OmniCoreAgent
 from omnicoreagent.events import (
     EventEnvelope,
     EventRunBridge,
+    PermanentEventError,
     RedisStreamTrigger,
     TriggerConfig,
 )
+
+
+def triage_query(event: EventEnvelope) -> str:
+    if not isinstance(event.payload, dict) or "service" not in event.payload:
+        raise PermanentEventError("Alert payload missing 'service'")
+    return f"Investigate {event.payload.get('severity', 'unknown')} alert on {event.payload['service']}."
 
 
 async def main():
     agent = OmniCoreAgent(
         name="incident-steward",
         system_instruction="Investigate production alerts concisely. Answer in plain text.",
-        model_config={"provider": "openai", "model": "gpt-5.6-terra"},
+        model_config={"provider": "openai", "model": "gpt-5.4-mini"},
     )
     manager = BackgroundAgentManager()
     await manager.start()
@@ -833,12 +843,14 @@ async def main():
         overlap_policy="allow_parallel",
     )
 
+    # Reads REDIS_URL by default when redis_url is omitted
     async with RedisStreamTrigger(redis_url="redis://localhost:6379") as trigger:
         bridge = EventRunBridge(trigger=trigger, manager=manager)
-        await bridge.bind(
+        handle = await bridge.bind(
             topic="incident.created",
             task_id="incident-triage",
             config=TriggerConfig(max_retries=3, reclaim_idle_ms=60_000),
+            query_builder=triage_query,
         )
         await trigger.publish(
             EventEnvelope(
@@ -848,6 +860,8 @@ async def main():
                 tenant_id="acme",
             )
         )
+        dead_letters = await trigger.read_dlq(handle.group)
+        print("dead letters:", len(dead_letters))
 
     await manager.shutdown()
 ```
@@ -858,13 +872,24 @@ async def main():
 - **Clean `XACK` boundary:** `EventRunBridge` acknowledges the stream entry as
   soon as the durable run is enqueued—so runs parked in `awaiting_approval` or
   `awaiting_budget` never trigger spurious stream reclaims.
-- **Poison & retry DLQ:** malformed payloads, missing tasks, and policy denials
-  route immediately to the per-group dead-letter stream
-  (`omnicoreagent:events:dlq:{group}`); transient dispatch failures reclaim and
-  retry up to `max_retries` before routing to DLQ.
+- **Poison & retry DLQ:** malformed payloads, missing tasks, policy denials, and
+  explicit `PermanentEventError` exceptions route immediately to the per-group
+  dead-letter stream (`omnicoreagent:events:dlq:{group}`); transient dispatch
+  failures reclaim and retry up to `max_retries` before routing to DLQ. Inspect
+  entries at any time with `await trigger.read_dlq(handle.group)`.
 - **Trace provenance:** `event_id`, `topic`, `correlation_id`, `causation_id`,
   `tenant_id`, and `source` are forwarded into the run's telemetry provenance
   and tags.
+
+<Note>
+**Automatic midnight reflection:** When you register an agent with
+`workspace_memory={"enabled": True}` (and `reflection_enabled=True`, the
+default), `BackgroundAgentManager.register_agent(...)` automatically registers
+a companion `ReflectionWorker` scheduled at midnight UTC (`0 0 * * *`) to
+consolidate verified lessons into `MEMORY.md` behind developer approval.
+Customize the model or schedule with `manager.configure_reflection(...)` — see
+[Workspace memory and reflection](/docs/core-concepts/workspace-memory).
+</Note>
 
 ## Next
 

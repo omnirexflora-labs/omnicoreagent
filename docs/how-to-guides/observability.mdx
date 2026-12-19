@@ -422,6 +422,53 @@ and, on model calls, `gen_ai.usage.input_tokens` and
 after `export_timeout_seconds` (5). What is exported is what was recorded:
 the same capture policy and redaction.
 
+## Portable execution evidence
+
+When handing a run to an external evaluator, audit pipeline, or benchmark
+verifier that should not depend on OmniCoreAgent's internal runtime classes,
+package the normalized trace into a standalone `PortableExecutionEvidence`
+document (`omnicoreagent.execution-evidence/v1`).
+
+`OmniCoreEvidenceAdapter` normalizes a trace, links every fact and final
+output event by ID, and surfaces any capture gaps in `missing_evidence`.
+`validate_portable_evidence_document` then validates the serialized JSON
+against the bundled JSON Schema and checks every span/event causal reference
+without instantiating runtime models:
+
+```python
+import asyncio
+from omnicoreagent import (
+    OmniCoreAgent,
+    OmniCoreEvidenceAdapter,
+    PortableExecutionEvidence,
+    validate_portable_evidence_document,
+)
+
+async def main():
+    agent = OmniCoreAgent(
+        name="weather",
+        system_instruction="Answer in plain text, in one sentence.",
+        model_config={"provider": "openai", "model": "gpt-5.4-mini"},
+    )
+    trace = await agent.get_trace(run_id="run-weather-1")
+
+    adapter = OmniCoreEvidenceAdapter()
+    evidence: PortableExecutionEvidence = adapter.import_trace(
+        trace,
+        task={"name": "weather-check", "city": "Nairobi"},
+    )
+    document = evidence.model_dump()
+
+    # Validate the standalone JSON document (raises EvidenceValidationError if invalid).
+    validate_portable_evidence_document(document)
+    print(document["contract"], evidence.execution_id, "missing:", len(evidence.missing_evidence))
+
+asyncio.run(main())
+```
+
+- Serialize directly to JSON with `evidence.json(indent=2)` and reload later with `adapter.import_document(document)`.
+- To bring external, non-OmniCoreAgent traces into the same contract, use `GenericTraceEvidenceAdapter` — unknown fields stay explicit (`null` / `missing_evidence`) rather than being fabricated.
+
 ## Large payloads
 
 A payload over `max_payload_bytes` is cut short. To keep it whole, offload
@@ -477,7 +524,7 @@ separately.
 
 | Setting | Default | Removes |
 |---|---|---|
-| `retention_days` | `7` | Finished traces older than this, and **abandoned** traces: a trace still `running` with no activity for this long, because the process that recorded it died. A long run still working is never touched.Agents in one process that share a store must give the same value: a different one is refused when the second agent initializes, naming both. |
+| `retention_days` | `7` | Finished traces older than this, and **abandoned** traces: a trace still `running` with no activity for this long, because the process that recorded it died. A long run still working is never touched. Agents in one process that share a store must give the same value: a different one is refused when the second agent initializes, naming both. |
 | `payload_retention_days` | `7` | Offloaded payloads older than this, except any a kept trace still refers to. |
 
 `None` keeps everything. Retention runs once per agent, when it starts its

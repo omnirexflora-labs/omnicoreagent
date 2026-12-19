@@ -13,8 +13,23 @@
         "light": "#A673F5",
         "dark": "#7A36D6"
     },
+    "background": {
+        "decoration": "grid"
+    },
+    "banner": {
+        "content": "Reproducible benchmarks: 90% parity on Terminal-Bench 2.0 (+1.2¢/task) & 10/10 vs 2/10 with 0 SIGKILL duplicates on Governed Ops → [Read the Benchmarks](/docs/benchmarks)",
+        "dismissible": true
+    },
     "navbar": {
         "links": [
+            {
+                "label": "Benchmarks",
+                "href": "/docs/benchmarks"
+            },
+            {
+                "label": "Live Demo",
+                "href": "https://github.com/omnirexflora-labs/omnicoreagent-steward-demo"
+            },
             {
                 "label": "GitHub",
                 "href": "https://github.com/omnirexflora-labs/omnicoreagent",
@@ -27,20 +42,24 @@
             "href": "/docs/getting-started/quickstart"
         }
     },
+    "api": {
+        "playground": {
+            "display": "interactive"
+        }
+    },
     "navigation": {
-        "dropdowns": [
+        "tabs": [
             {
-                "dropdown": "Documentation",
-                "icon": "book",
-                "description": "Learn how to use OmniCoreAgent",
+                "tab": "Docs",
                 "groups": [
                     {
                         "group": "Get Started",
                         "pages": [
                             "docs/index",
-                            "docs/getting-started/installation",
                             "docs/getting-started/quickstart",
+                            "docs/getting-started/installation",
                             "docs/getting-started/tour",
+                            "docs/benchmarks",
                             "docs/comparison",
                             "docs/getting-started/use-docs-with-ai-tools"
                         ]
@@ -64,6 +83,7 @@
                             "docs/core-concepts/durable-runs",
                             "docs/how-to-guides/stores-and-scale",
                             "docs/core-concepts/background-agents",
+                            "docs/core-concepts/events",
                             "docs/how-to-guides/omniserve",
                             "docs/how-to-guides/agent-in-a-container"
                         ]
@@ -94,7 +114,6 @@
                             "docs/core-concepts/workspace-files",
                             "docs/core-concepts/context-engineering",
                             "docs/core-concepts/sub-agents",
-                            "docs/core-concepts/events",
                             "docs/how-to-guides/models",
                             "docs/how-to-guides/configuration"
                         ]
@@ -108,22 +127,6 @@
                         ]
                     },
                     {
-                        "group": "Reference",
-                        "pages": [
-                            "docs/reference/omnicoreagent",
-                            "docs/reference/agent-config",
-                            "docs/reference/telemetry-config",
-                            "docs/reference/policy",
-                            "docs/reference/background",
-                            "docs/reference/budgets",
-                            "docs/reference/cli"
-                        ]
-                    },
-                    {
-                        "group": "HTTP API (OmniServe)",
-                        "openapi": "/docs/reference/openapi.json"
-                    },
-                    {
                         "group": "Releases",
                         "pages": [
                             "docs/upgrading",
@@ -133,12 +136,36 @@
                 ]
             },
             {
-                "dropdown": "Cookbook",
-                "icon": "book-open",
-                "description": "Runnable OmniCoreAgent examples by use case",
+                "tab": "SDK Reference",
                 "groups": [
                     {
-                        "group": "Examples",
+                        "group": "Python SDK & CLI",
+                        "pages": [
+                            "docs/reference/omnicoreagent",
+                            "docs/reference/agent-config",
+                            "docs/reference/telemetry-config",
+                            "docs/reference/policy",
+                            "docs/reference/background",
+                            "docs/reference/budgets",
+                            "docs/reference/cli"
+                        ]
+                    }
+                ]
+            },
+            {
+                "tab": "HTTP API",
+                "groups": [
+                    {
+                        "group": "OmniServe REST & SSE",
+                        "openapi": "/docs/reference/openapi.json"
+                    }
+                ]
+            },
+            {
+                "tab": "Cookbook",
+                "groups": [
+                    {
+                        "group": "Runnable Examples",
                         "pages": [
                             "cookbook/README",
                             "cookbook/getting_started/README",
@@ -187,6 +214,10 @@
             "destination": "/docs/getting-started/tour"
         },
         {
+            "source": "/benchmarks",
+            "destination": "/docs/benchmarks"
+        },
+        {
             "source": "/comparison",
             "destination": "/docs/comparison"
         },
@@ -230,16 +261,20 @@
                 "header": "Resources",
                 "items": [
                     {
-                        "label": "Documentation",
-                        "href": "https://github.com/omnirexflora-labs/omnicoreagent/tree/main/docs"
+                        "label": "Quickstart",
+                        "href": "/docs/getting-started/quickstart"
                     },
                     {
-                        "label": "Examples",
-                        "href": "https://github.com/omnirexflora-labs/omnicoreagent/tree/main/cookbook"
+                        "label": "Benchmarks",
+                        "href": "/docs/benchmarks"
                     },
                     {
-                        "label": "Report Bug",
-                        "href": "https://github.com/omnirexflora-labs/omnicoreagent/issues"
+                        "label": "Live Steward Demo",
+                        "href": "https://github.com/omnirexflora-labs/omnicoreagent-steward-demo"
+                    },
+                    {
+                        "label": "Cookbook",
+                        "href": "/cookbook/README"
                     }
                 ]
             },
@@ -247,12 +282,16 @@
                 "header": "Project",
                 "items": [
                     {
+                        "label": "GitHub",
+                        "href": "https://github.com/omnirexflora-labs/omnicoreagent"
+                    },
+                    {
                         "label": "GitHub Discussions",
                         "href": "https://github.com/omnirexflora-labs/omnicoreagent/discussions"
                     },
                     {
-                        "label": "OmniDaemon",
-                        "href": "https://github.com/omnirexflora-labs/OmniDaemon"
+                        "label": "Report Bug",
+                        "href": "https://github.com/omnirexflora-labs/omnicoreagent/issues"
                     },
                     {
                         "label": "Contribute",
@@ -263,7 +302,12 @@
         ]
     },
     "fonts": {
-        "family": "Inter"
+        "heading": {
+            "family": "Inter"
+        },
+        "body": {
+            "family": "Inter"
+        }
     },
     "styling": {
         "eyebrows": "breadcrumbs",

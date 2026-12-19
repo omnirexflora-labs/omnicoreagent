@@ -1,154 +1,132 @@
 ---
 title: Installation
-description: 'Install OmniCoreAgent and get set up in minutes'
+description: 'Install OmniCoreAgent and optional production extras for Python 3.12–3.14'
 icon: 'download'
 ---
 
 # Installation
 
-<Warning>
-**OmniCoreAgent needs Python 3.12, 3.13 or 3.14.** Check with `python --version`
-before you install. On Python 3.10 or 3.11 the install stops with a message
-saying so; releases before 0.4.3 instead installed an old version that cannot
-build an agent (see *An older version was installed* below).
-</Warning>
+Install the lightweight core runtime, then add only the storage, sandbox,
+serving, event-trigger, or telemetry extras your deployment uses.
 
-## Prerequisites
+<Note>
+**Requires Python 3.12, 3.13, or 3.14** (`python --version`). On Python 3.10 or
+3.11, installation stops cleanly with a version message. You also need an API
+key (`LLM_API_KEY`) for your chosen model provider.
+</Note>
 
-Before installing OmniCoreAgent, ensure you have the following:
+## Install the core package
 
-<Info>
-**System Requirements:**
-- **Python 3.12–3.14** (development and CI use Python 3.12)
-- **LLM API key** from any supported provider (OpenAI, Anthropic, Google, etc.)
-- **UV package manager** (recommended) or pip
-</Info>
+<CodeGroup>
+  ```bash uv (Recommended)
+  uv add omnicoreagent
+  ```
 
-### Check Python Version
+  ```bash pip
+  pip install omnicoreagent
+  ```
 
-```bash
-python --version
-# Should show Python 3.12.0 or higher
-```
+  ```bash From source
+  git clone https://github.com/omnirexflora-labs/omnicoreagent.git
+  cd omnicoreagent
+  uv sync
+  ```
+</CodeGroup>
 
-### Install UV (Recommended)
+## Optional production extras
 
-UV is faster than pip and handles dependencies more reliably:
+The base package ships the full governed runtime, loop, MCP client, workspace,
+durable run records, and local telemetry. Add optional extras as needed:
 
-<Tabs>
-  <Tab title="macOS/Linux">
-    ```bash
-    curl -LsSf https://astral.sh/uv/install.sh | sh
-    ```
-  </Tab>
-  <Tab title="Windows">
-    ```powershell
-    powershell -c "irm https://astral.sh/uv/install.ps1 | iex"
-    ```
-  </Tab>
-  <Tab title="Python pip">
-    ```bash
-    pip install uv
-    ```
-  </Tab>
-</Tabs>
-
----
-
-## Installation Methods
-
-<Tabs>
-  <Tab title="UV (Recommended)">
-    ```bash
-    uv add omnicoreagent
-    ```
-  </Tab>
-  <Tab title="pip">
-    ```bash
-    pip install omnicoreagent
-    ```
-  </Tab>
-  <Tab title="From Source">
-    For development or latest features:
-    ```bash
-    git clone https://github.com/omnirexflora-labs/omnicoreagent.git
-    cd omnicoreagent
-    uv sync
-    ```
-  </Tab>
-</Tabs>
-
----
-
-## Optional Production Extras
-
-The base install is the runtime with its harness. Add heavier production integrations only when your agent uses them:
-
-| Extra | Installs |
-|-------|----------|
-| `redis` | Redis memory and Redis-backed background task state |
-| `events` | Event-driven Redis Streams triggers, consumer groups, reclaim, and dead-letter queues (`omnicoreagent.events`) |
-| `postgres` | SQLAlchemy and the PostgreSQL driver. Every `sql` store needs it, SQLite included: each one goes through SQLAlchemy, and this is the extra that ships it (Python has SQLite built in, not SQLAlchemy) |
-| `mongodb` | MongoDB async and sync drivers |
-| `s3` | AWS S3 and Cloudflare R2 workspace storage |
-| `serve` | OmniServe REST/SSE API server |
-| `tokenizer` | tiktoken token counting |
-| `otel` | OpenTelemetry OTLP/HTTP trace export |
-| `langsmith` | LangSmith trace export through OTLP |
-| `opik` | Comet Opik trace export through OTLP |
-| `codemode` | Code mode: programs that call your tools, run in Monty 1.x |
-| `docker` | Docker sandboxes for the `execute` tool |
-| `e2b`, `modal`, `daytona`, `vercel` | Hosted sandboxes for the `execute` tool |
-| `harbor` | Running this agent on Harbor and Terminal-Bench (`omnicoreagent harbor`) |
-| `examples` | Libraries some cookbook examples use: `markdown`, `matplotlib`, `numpy`, `pillow`, `requests` |
+| Extra | What it installs |
+|---|---|
+| `redis` | Redis session memory and Redis-backed background task store (`redis>=8.1.0`) |
+| `events` | Native event-driven Redis Streams triggers, consumer groups, stale reclaim, and Dead Letter Queues (`omnicoreagent.events`) |
+| `postgres` | SQLAlchemy and PostgreSQL drivers (`psycopg2-binary` and `psycopg[binary]`); required for every `sql` store, including SQLite |
+| `mongodb` | MongoDB async (`motor`) and sync (`pymongo`) drivers for session memory and task stores |
+| `s3` | AWS S3 and Cloudflare R2 workspace and telemetry payload storage (`boto3`) |
+| `serve` | OmniServe REST and SSE API server (`fastapi`, `uvicorn`, `python-multipart`) |
+| `tokenizer` | Exact token counting for context windows and budget estimates (`tiktoken`) |
+| `otel` | OpenTelemetry OTLP/HTTP trace export (`opentelemetry-api`, `opentelemetry-sdk`, OTLP exporter) |
+| `langsmith` | LangSmith trace export over OTLP/HTTP |
+| `opik` | Comet Opik trace export over OTLP/HTTP |
+| `codemode` | Code Mode (`run_code`): model-written Python calling your tools inside Monty 1.x (`pydantic-monty>=1.0.0,<2`) |
+| `docker` | Local Docker sandboxes for the `execute` tool (`docker>=7.2.0`) |
+| `e2b`, `modal`, `daytona`, `vercel` | Hosted sandboxes for `execute` (`e2b`, `modal`, `daytona>=2.0.0,<3`, `vercel-sandbox`) |
+| `harbor` | Harbor and Terminal-Bench benchmark adapter (`omnicoreagent harbor`, `harbor>=0.28.0`) |
+| `examples` | Extra libraries used by some cookbook recipes (`markdown`, `matplotlib`, `numpy`, `pillow`, `requests`) |
 | `all` | Every extra above except `harbor` |
 
-```bash
-pip install "omnicoreagent[redis]"
-pip install "omnicoreagent[serve]"
-pip install "omnicoreagent[otel]"
-pip install "omnicoreagent[all]"
-```
+<CodeGroup>
+  ```bash uv
+  uv add "omnicoreagent[serve]"
+  uv add "omnicoreagent[events]"
+  uv add "omnicoreagent[redis]"
+  uv add "omnicoreagent[otel]"
+  uv add "omnicoreagent[codemode]"
+  uv add "omnicoreagent[all]"
+  ```
 
-With UV:
+  ```bash pip
+  pip install "omnicoreagent[serve]"
+  pip install "omnicoreagent[events]"
+  pip install "omnicoreagent[redis]"
+  pip install "omnicoreagent[otel]"
+  pip install "omnicoreagent[codemode]"
+  pip install "omnicoreagent[all]"
+  ```
+</CodeGroup>
 
-```bash
-uv add "omnicoreagent[redis]"
-```
+Combine multiple extras in one install, for example:
+`pip install "omnicoreagent[serve,postgres,events,codemode,otel]"`.
 
----
+## Verify installation
 
-## Verify Installation
-
-After installation, check the version you got:
+Confirm the CLI and installed version:
 
 ```bash
 omnicoreagent --version
 ```
 
 ```text
-omnicoreagent, version 0.5.0
+omnicoreagent, version 0.7.0
 ```
 
-These docs describe 0.5.0 and later; [Upgrading](/docs/upgrading) lists what
-changed since 0.4. If the command is not found, `pip show
-omnicoreagent` names the version you have; for 0.3.x, see *An older version was
-installed* below.
-
----
+These docs describe the current Python 3.12–3.14 runtime. See
+[Upgrading](/docs/upgrading) for release-by-release migration notes and
+[Changelog](/docs/changelog) for every change.
 
 ## Troubleshooting
 
 <AccordionGroup>
-  <Accordion title="An older version was installed">
-    OmniCoreAgent 0.4.0 and later need Python 3.12 or later. Until the guard release
-    (0.3.10, published with 0.4.3), pip on Python 3.10 or 3.11 did not fail: it
-    quietly installed **0.3.9**, the last release that supported 3.11 —
-    which cannot even build an agent (its package was published without one of
-    its own modules, so `OmniCoreAgent(...)` raises `ModuleNotFoundError: No
-    module named 'omnicoreagent.core.workspace'`).
+  <Accordion title="Install uv (optional)">
+    If you want to use `uv` instead of `pip`:
 
-    Check which Python you are installing into, and use 3.12 or later:
+    <Tabs>
+      <Tab title="macOS / Linux">
+        ```bash
+        curl -LsSf https://astral.sh/uv/install.sh | sh
+        ```
+      </Tab>
+      <Tab title="Windows">
+        ```powershell
+        powershell -c "irm https://astral.sh/uv/install.ps1 | iex"
+        ```
+      </Tab>
+      <Tab title="pip">
+        ```bash
+        pip install uv
+        ```
+      </Tab>
+    </Tabs>
+  </Accordion>
+
+  <Accordion title="An older version (0.3.x) was installed">
+    OmniCoreAgent 0.4.0 and later require Python 3.12–3.14. Before the guard
+    release (0.3.10), `pip` on Python 3.10 or 3.11 quietly fell back to
+    `0.3.9`, whose wheel omitted `omnicoreagent.core.workspace`.
+
+    Create a Python 3.12+ environment and install into it:
 
     ```bash
     python --version
@@ -157,51 +135,50 @@ installed* below.
     uv pip install omnicoreagent
     ```
 
-    A venv `uv venv` makes has no `pip` of its own, so a plain `pip install`
-    there reaches the system's pip; use `uv pip`, or `uv venv --seed`.
+    A fresh `uv venv` does not ship `pip` unless you pass `--seed`, so use
+    `uv pip install` inside it.
   </Accordion>
-  <Accordion title="Permission Denied">
-    **Error**: Permission denied during installation
 
-    **Solution**: Use user installation:
-    ```bash
-    pip install --user omnicoreagent
-    ```
-  </Accordion>
-  <Accordion title="Missing Optional Backend">
-    **Error**: `ImportError: Redis memory requires optional dependency 'redis'. Install it with: pip install 'omnicoreagent[redis]'`
+  <Accordion title="ImportError for an optional backend">
+    When an optional integration is used without its extra, OmniCoreAgent raises
+    an `ImportError` naming the exact extra to install:
 
-    **Solution**: Install the extra the message names:
     ```bash
     pip install "omnicoreagent[redis]"
     ```
 
-    Every extra is in the table above; `all` installs every one but `harbor`.
+    Check the extras table above; `omnicoreagent[all]` installs every extra
+    except `harbor`.
   </Accordion>
-  <Accordion title="Getting Help">
-    If you encounter issues:
 
-    1. Search [existing issues](https://github.com/omnirexflora-labs/omnicoreagent/issues)
-    2. Create a [new issue](https://github.com/omnirexflora-labs/omnicoreagent/issues/new) with:
-       - Your operating system
-       - Python version
-       - Installation method used
-       - Complete error message
+  <Accordion title="Permission denied during pip install">
+    Install into your active virtual environment, or pass `--user`:
+
+    ```bash
+    pip install --user omnicoreagent
+    ```
+  </Accordion>
+
+  <Accordion title="Getting help">
+    If you hit an installation issue, search
+    [existing issues](https://github.com/omnirexflora-labs/omnicoreagent/issues)
+    or open a
+    [new issue](https://github.com/omnirexflora-labs/omnicoreagent/issues/new)
+    with your OS, `python --version`, install command, and full error output.
   </Accordion>
 </AccordionGroup>
 
----
-
-## Next Steps
+## Next steps
 
 <CardGroup cols={3}>
-  <Card title="Quick Start" icon="bolt" href="/docs/getting-started/quickstart">
-    Your first agent, a tool, and the evidence of its run, in five minutes
+  <Card title="Quickstart" icon="bolt" href="/docs/getting-started/quickstart">
+    Run a governed, checkpointed agent with approval override and trajectory in
+    two minutes.
   </Card>
   <Card title="Core Concepts" icon="brain" href="/docs/core-concepts/overview">
-    Learn about memory, events, and tools
+    Explore policies, durable runs, workspace memory, tools, and MCP.
   </Card>
   <Card title="Configuration" icon="gear" href="/docs/how-to-guides/configuration">
-    Environment variables and agent settings
+    Environment variables, model providers, and production runtime settings.
   </Card>
 </CardGroup>

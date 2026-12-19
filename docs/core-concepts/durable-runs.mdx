@@ -7,14 +7,14 @@ icon: "rotate"
 # Durable Runs
 
 Every `agent.run(...)` saves a **run record** as it goes: its status, its
-step, each tool call's state, its approvals and its usage. By the end of this
+step, each tool call's state, its approvals, and its usage. By the end of this
 page you will have a run whose process was killed in the middle of charging a
 card, picked up by another process that knows the charge may already have
 happened.
 
 <Info>
 Every output on this page is what the code printed when it was run. The
-model's wording, the ids and the timestamps will differ on your run.
+model's wording, the IDs, and the timestamps will differ on your run.
 </Info>
 
 ```mermaid
@@ -83,34 +83,53 @@ call: get_invoice completed success
 runs in session: [('run_bcdec4a2ad314260b9b616e9334fc4fe', 'completed')]
 ```
 
-Nothing was configured: every agent keeps run records in its memory store.
-The record also holds the run's own working context (the history it started
-from and the messages it added), its approvals and budget requests, and the
-tool calls' arguments as a digest, not in full. A call's `outcome` is
-`success`, `error`, `denied` (refused by the policy or a person),
-`rejected` (invalid arguments), `timeout`, `cancelled`, or `unknown`
-(interrupted mid-call, or begun and then past its time limit). `run()` returns the `run_id`;
-`get_run(run_id)` reads the record and `list_runs(session_id=, status=, limit=100)`
-lists records, oldest first.
+Every agent keeps run records in its memory store automatically. Each record
+stores working context, approvals, budget requests, and tool-call argument
+digests (not raw arguments). A call's `outcome` is one of `success`, `error`,
+`denied` (policy or human refusal), `rejected` (invalid arguments), `timeout`,
+`cancelled`, or `unknown` (interrupted mid-call or timed out after starting).
 
-A run that ends `failed` says why on its record: `error` holds the error's
-`type` and `message` (credentials removed, personal data redacted by your
-privacy settings), and `termination_reason` says whose fault it was.
-`provider_error` is an error from the model provider; `internal_error` is a
-fault inside the runtime or a component it uses (a store, a budget ledger);
-a run that stopped on a limit says `max_steps`, `resource_limit` and so on.
+Use `get_run(run_id)` to read a record and
+`list_runs(session_id=, status=, limit=100)` to list records oldest first. A
+`failed` record explains why via `error` (`type` and redacted `message`) and
+`termination_reason` (`provider_error`, `internal_error`, `max_steps`,
+`resource_limit`, and so on).
 
-The default store is in memory, so here the record dies with the process. To
-resume a run anywhere else, the store must be one both processes reach:
-SQLite, PostgreSQL, Redis or MongoDB ([Stores and
-scale](/docs/how-to-guides/stores-and-scale)).
+<Note>
+  The default memory store is in-memory, so its records disappear when the
+  process exits. To resume a run across processes or restarts, configure a
+  shared store: SQLite, PostgreSQL, Redis, or MongoDB
+  ([Stores and scale](/docs/how-to-guides/stores-and-scale)).
+</Note>
 
 ## Survive a crash
 
 A payment agent starts charging a card. The provider is slow, and the process
-is killed before the reply arrives. Did the charge happen? The run record
-knows the call **started** and never **finished**, and a second process takes
-the run over without charging twice.
+is killed with `SIGKILL (-9)` before the reply arrives. Because the run record
+wrote `charge_card` as `started` ahead of dispatch, a second process resumes
+after the lease expires without charging twice:
+
+```mermaid
+sequenceDiagram
+    participant P1 as Process 1
+    participant Store as Shared Store
+    participant Ledger as Payment Ledger
+    participant P2 as Process 2
+
+    P1->>Store: WAL write: charge_card = started
+    P1->>Ledger: charge_card("1042", 42.0)
+    Note over P1,Ledger: Charge lands in ledger, reply is slow
+    Note over P1: SIGKILL (-9) kills Process 1 mid-call
+    P2->>Store: resume("run_order_1042")
+    Store-->>P2: Refused (heartbeat still within lease)
+    Note over Store: run_lease_seconds expires
+    P2->>Store: resume("run_order_1042") — claim wins
+    Store-->>P2: charge_card = started (not idempotent)
+    Note over P2: Runtime skips re-execution and returns unknown_outcome to model
+    P2->>Ledger: Model checks with list_charges("1042")
+    Ledger-->>P2: 1 charge found ($42.00)
+    P2->>Store: WAL write: completed (1 total charge)
+```
 
 <Steps>
   <Step title="One definition, imported by both processes">
@@ -227,65 +246,53 @@ the run over without charging twice.
   </Step>
 </Steps>
 
-- The dead process left the record `running`, with `charge_card` `started`.
-- Until its heartbeat was 15 seconds old (`run_lease_seconds`), `resume`
-  refused: from outside, a dead process and a busy one look the same.
-- `charge_card` is not idempotent, so the runtime did **not** run it again,
-  and never will: that is the guarantee. The model was told its outcome is
-  unknown; on this run it checked with `list_charges`, found the charge and
-  answered. One charge, not two. The call's `outcome` is `unknown`.
-- `list_charges` is idempotent, so the runtime may run it again by design: a
-  call whose result was saved is never repeated, but one whose result was
-  lost (it finished while a sibling call was still running) runs again on
-  resume, because running it twice is harmless. The second `list_charges`
-  above is a new call; how many a run makes depends on the model.
-- The runtime never repeats a call whose outcome is unknown, but the model
-  decides what to do next: told the outcome is unknown, a model can choose to
-  call the tool again. That is a new call it made, recorded as one. Give
-  tools that must not run twice a way to check (here `list_charges`), or
-  make them idempotent (below).
+- The dead process left the record `running` with `charge_card` marked `started`.
+- Until the heartbeat aged past `run_lease_seconds` (15 s), `resume` refused:
+  from outside, a dead process and a busy one look identical.
+- Because `charge_card` is **not** idempotent, the runtime never re-ran it. The
+  model received `unknown_outcome`, called `list_charges` to check, saw the
+  existing charge, and finished with **1 total charge** (`outcome: unknown`).
+- Because `list_charges` **is** idempotent, the runtime may re-run it if a
+  sibling call crashed before the turn's results were saved. (The second
+  `list_charges` above is a new call the model chose to make.)
+- Give every tool with side effects either a check tool (`list_charges`) or an
+  idempotency key (below), because the model decides what to do after receiving
+  `unknown_outcome`.
 
 ## How it works
 
 <Steps>
-  <Step title="Saved as it goes">
-    The record is written when the run starts, at each step, before each tool
-    call (`started`, a write-ahead) and after it (`completed`), at every
-    approval or budget request, and when the run ends. The results of a turn's
-    calls are saved once every call of that turn has finished; a call whose
-    result is saved is never called again.
+  <Step title="Saved as it goes (write-ahead)">
+    The record is persisted at run start, at each step, before each tool call
+    (`started`), after it (`completed`), at every approval or budget pause, and
+    at run end. Turn results are saved once every call in that turn finishes; a
+    saved result is never executed again.
   </Step>
   <Step title="A heartbeat, and a lease">
-    While a run is live it refreshes `heartbeat_at` every third of
-    `run_lease_seconds` (60 by default), even during a long model or tool
-    call. A `running` record whose heartbeat is older than the lease belongs
-    to a process that stopped; any process with the same store may take it
-    over.
+    A live run refreshes `heartbeat_at` every third of `run_lease_seconds`
+    (default `60`), even during slow model or tool calls. Once a `running`
+    record's heartbeat is older than the lease, any process sharing the store
+    may take it over.
   </Step>
   <Step title="One owner at a time">
-    Saves are versioned: a save names the version it read, and a stale one is
-    refused. Two processes that both try to take a run over cannot both
-    advance it; the one that lost stops writing (its save raises
-    `RunStateConflict`).
+    Saves use optimistic versioning: each write names the version it read, and
+    stale writes raise `RunStateConflict`. Two processes racing to resume
+    cannot both advance the run.
   </Step>
   <Step title="The stopped step, finished carefully">
-    On resume, the calls of the step that stopped are sorted out: a call whose
-    result was saved is not run again; a call that never started runs; any
-    other call runs again **only if its tool is idempotent**. That covers a
-    call that started and never finished (or was cancelled or timed out), and
-    one that finished while a sibling call was still running, so its result
-    was lost. Otherwise the model receives an `unknown_outcome` error: *"its
-    outcome is unknown: it may or may not have taken effect. Check before
-    calling it again."*, or, for a call that finished, *"This call finished
-    (it reported success), but its result was lost … It has taken effect: do
-    not call it again without checking."*
+    On resume, calls from the interrupted turn are reconciled: saved results are
+    reused; unstarted calls run; calls whose outcome is missing run again
+    **only if the tool is idempotent**. Otherwise the model receives an
+    `unknown_outcome` error telling it to check before calling again (or, if a
+    sibling finished before a crash lost its result, that it reported success
+    and took effect).
   </Step>
 </Steps>
 
-### Idempotent tools
+### Idempotent tools and idempotency keys
 
 Declare a tool idempotent when running it twice with the same arguments has no
-further effect, such as a read or an upsert by key:
+extra side effect (reads, upserts by key, or calls keyed on `tool_call_id`):
 
 ```python
 @tools.register_tool("get_invoice", idempotent=True)
@@ -294,122 +301,126 @@ def get_invoice(invoice_id: str) -> dict:
     ...
 ```
 
-Tools are not idempotent unless they say so. The built-in reads (workspace
-files, artifacts, `read_skill_file`) are. An MCP tool is when its server marks
-it `readOnlyHint` or `idempotentHint`. For a tool with side effects, give the
-model a way to check, as `list_charges` did above.
+- Tools default to **not idempotent**. Built-in reads (workspace files,
+  artifacts, `read_skill_file`) are idempotent, as are MCP tools advertising
+  `readOnlyHint` or `idempotentHint`.
+- The idempotency flag is captured when a call starts, and a call re-runs on
+  resume only if it was idempotent **then and now** — changing a flag during a
+  deploy never retroactively replays an older call.
+- **Idempotency key:** A call's `tool_call_id` is identical across every resume
+  of a run. Read it via `omnicoreagent.governance.calls.current_tool_call()`
+  and forward it as your downstream service's `Idempotency-Key` (or unique DB
+  key), making the tool safe to mark `idempotent=True`.
 
-The flag is recorded on each call when it starts, and a call runs again only
-if the tool was idempotent then **and** is now, so changing a tool's flag in a
-deploy cannot rerun a call made under the old one.
+<AccordionGroup>
+  <Accordion title="Sync vs. async tool timeouts (may_still_complete)">
+    A synchronous tool runs in a worker thread, which Python cannot forcibly
+    stop. When `tool_call_timeout` fires after a synchronous, non-idempotent
+    function has already begun, the thread can still complete its side effect
+    after the deadline. OmniCoreAgent treats this identically to a mid-call
+    crash: the run record stores `outcome: unknown`, the trace's `tool_error`
+    event sets `may_still_complete: true`, and the model receives an
+    `unknown_outcome` error instructing it to check before retrying or telling
+    the user the action failed. (In the 2026-10-07 support-desk chaos run, a
+    model told a customer a refund had not been issued after a timed-out sync
+    call landed anyway.)
 
-### Your idempotency key
-
-A tool that calls a service can make itself safe to run twice: the call's
-`tool_call_id` is the same on every resume of the run, so use it as the
-service's idempotency key (Stripe's `Idempotency-Key`, a database row's
-unique id). Then a retry after a crash is a no-op at the service, and the tool
-can be declared `idempotent=True`. Tools get the id from
-`omnicoreagent.governance.calls.current_tool_call()`.
-
-### A call that runs past its time limit
-
-A plain (synchronous) tool runs in a worker thread, and a thread cannot be
-stopped. When `tool_call_timeout` fires on a call whose function **had already
-begun**, the thread carries on and its effect can land after the limit. For a
-tool that is not idempotent, that is the same situation as a crash in the
-middle of a call, and it is treated the same way: the call's `outcome` in the
-run record is `unknown`, the trace's `tool_error` event says
-`may_still_complete: true`, and the model receives an `unknown_outcome` error
-that says the call may still complete, and to check what it did before calling
-it again and before telling the user it failed. (The support desk chaos run of
-2026-10-07 had a model tell a customer "The refund was not issued" about a
-call of this kind.)
-
-Two cases keep the plain `timeout`: a call that never began (it was waiting
-for a worker thread, so cancelling it stopped it), and a call whose tool is
-idempotent. An `async` tool is cancelled at its next `await` and also keeps
-`timeout`; its message still says to check before calling again.
+    Plain `timeout` is preserved in three cases: a sync call that never began
+    (it was still queued for a thread), an idempotent tool, or an `async` tool
+    cancelled at its next `await` (whose message still advises checking before
+    retrying).
+  </Accordion>
+</AccordionGroup>
 
 ## What is guaranteed
 
-What a run does after its process dies, stated exactly. "Resume" means
-`resume(run_id)`, or `run(..., run_id=)` on a run that can resume.
+What happens on `resume(run_id)` (or `run(..., run_id=)` on a resumable run)
+after a process dies:
 
-| When the process stopped, the call or step was… | On resume | Guarantee |
+| State when the process stopped | On resume | Guarantee |
 |---|---|---|
-| A tool call whose result was saved | Never run again | exactly once |
-| A tool call not marked idempotent, started or finished but its result not saved | Never run again by the runtime; the model is told its outcome is unknown, or that it finished and its result was lost | **at most once** |
-| An idempotent tool call, same | Run again | at least once |
-| A call that never started | Runs | once |
-| An approved call | Runs once; if the process stops during it, the rows above apply, and an idempotent one asks for approval again | at most once without a new approval |
-| A model call whose reply was saved | Never sent again | exactly once |
-| A model call whose reply was not yet saved | Sent again: the step is redone | at least once |
+| Tool call whose result was saved | Never run again | **Exactly once** |
+| Non-idempotent tool call, started or finished with result unsaved | Never re-run by runtime; model receives `unknown_outcome` (or lost-result notice) | **At most once** |
+| Idempotent tool call, started or finished with result unsaved | Run again | **At least once** |
+| Tool call that never started | Runs normally | **Once** |
+| Approved call | Runs once; if interrupted mid-call, rows above apply (idempotent calls ask again) | **At most once** without a new approval |
+| Model call whose reply was saved | Never sent again | **Exactly once** |
+| Model call whose reply was not yet saved | Sent again (step redone) | **At least once** |
 
-- **One owner.** Saves are versioned, so two processes cannot both advance a run;
-  the one that lost gets `RunStateConflict`. A live run refreshes its heartbeat
-  even during a long call. If a process stops refreshing it without dying (its
-  store unreachable, say), another may take the run over while that process's
-  tool is still running.
-- **Budgets.** A model call's worst case is held before it is sent and its real
-  cost committed after. If the process stops in between, the hold stands until
-  the run is resumed or ended, and is then released: that one call is counted as
-  a call, but its tokens and cost are not. A tool call is counted each time it
-  is dispatched, including once more when an approved call runs.
-- **Usage in the record** (`get_run(...)["usage"]`) is written when a run ends;
-  a segment whose process stopped adds none. The spend itself is in the budget
-  counters.
-- **Sub-agents.** A delegation is a tool call that is not idempotent, so the
-  rows above apply to it. A child run left behind by a parent that stopped is
-  not resumed, except a worker waiting for an approval.
-- **Background retries.** A retry after a timeout resumes the same run, so
-  completed calls are not repeated. A retry after a failure starts over only if
-  the run made no non-idempotent call; otherwise the run ends `failed`, is not
-  retried, and lists its `side_effects` for a person. A worker that died is
-  resumed.
+<AccordionGroup>
+  <Accordion title="Operational guarantees: ownership, budgets, usage, sub-agents, and background retries">
+    - **One owner:** Versioned saves ensure only one process advances a run;
+      losers receive `RunStateConflict`. Heartbeats keep refreshing during long
+      calls; if a live process loses store connectivity long enough to miss its
+      lease, another process can take over while the old tool is still running.
+    - **Budgets:** Worst-case model cost is held before dispatch and actual cost
+      committed after. If the process dies in between, the stale hold stays
+      until resume or termination and is then released (counted as 1 call,
+      without tokens/cost). Tool calls are counted on each dispatch, including
+      when an approved call executes.
+    - **Usage in the record:** `get_run(...)["usage"]` is written when a run
+      ends; a crashed segment adds none (actual spend remains in budget
+      counters).
+    - **Sub-agents:** Delegations are non-idempotent tool calls, so the table
+      above applies. A child run orphaned by a dead parent is not resumed
+      automatically, except a worker parked on an approval.
+    - **Background retries:** A retry after a timeout resumes the same run so
+      completed calls do not repeat. A retry after a failure starts over only if
+      the run made **no** non-idempotent calls; otherwise it ends `failed`,
+      skips retry, and lists its `side_effects` for a person. A dead worker is
+      resumed.
+  </Accordion>
 
-### What each store keeps when the machine loses power
+  <Accordion title="Power loss and store fsync durability">
+    The guarantees above hold for *process* crashes. For *machine power loss*,
+    durability depends on your store's sync configuration:
 
-The rows above hold when the *process* dies. When the *machine* loses power,
-what survives depends on the store's own write settings:
+    | Store | Survives process crash | Survives power loss |
+    |---|---|---|
+    | In-memory (default) | No | No |
+    | SQLite (`sqlite:///...`) | Yes | Last committed save in WAL mode with `synchronous=FULL`; `NORMAL` may lose the newest save |
+    | PostgreSQL | Yes | Yes, with default `synchronous_commit=on` |
+    | Redis | Yes | Depends on AOF/RDB (`appendfsync everysec` may lose up to 1 second) |
+    | MongoDB | Yes | Acknowledged saves with write concern `majority` and journaling (default) |
 
-| Store | Survives a process crash | Survives a power loss |
-|---|---|---|
-| In-memory (the default when no store is given) | No: it lives in the process | No |
-| SQLite (`sqlite:///...`) | Yes | The last committed save, in WAL mode with `synchronous=FULL`; with `NORMAL`, the newest save may be lost |
-| PostgreSQL | Yes | Yes, with the server's default `synchronous_commit=on` |
-| Redis | Yes | Only what AOF or RDB had written: with `appendfsync everysec`, up to the last second |
-| MongoDB | Yes | With write concern `majority` and journaling (the default), the acknowledged saves |
+    Any save lost to power failure leaves the run one step earlier; a tool call
+    dispatched after the lost save appears unstarted and will run again. For
+    payments or irreversible side effects, configure strict fsync durability on
+    your store.
+  </Accordion>
 
-A save that did not survive leaves the run one step earlier than it was: the
-rows above then apply to that step, so a call made after the lost save is one
-the record never saw started, and it runs again. Give a store that holds
-payments the setting that keeps every save.
-
-These come from `_pending_calls` ([`core/agents/base.py`](https://github.com/omnirexflora-labs/omnicoreagent/blob/main/src/omnicoreagent/core/agents/base.py)),
-the call recording in [`core/agents/native_tools.py`](https://github.com/omnirexflora-labs/omnicoreagent/blob/main/src/omnicoreagent/core/agents/native_tools.py)
-and [`core/runs.py`](https://github.com/omnirexflora-labs/omnicoreagent/blob/main/src/omnicoreagent/core/runs.py), and `RunBudgets.release_stale`
-([`core/budgets.py`](https://github.com/omnirexflora-labs/omnicoreagent/blob/main/src/omnicoreagent/core/budgets.py)). The tests that hold them are in the
-repository, not the installed package: [`test_run_recovery.py`](https://github.com/omnirexflora-labs/omnicoreagent/blob/main/tests/test_run_recovery.py),
-[`test_durable_runs_end_to_end.py`](https://github.com/omnirexflora-labs/omnicoreagent/blob/main/tests/test_durable_runs_end_to_end.py),
-[`test_run_suspend.py`](https://github.com/omnirexflora-labs/omnicoreagent/blob/main/tests/test_run_suspend.py) and
-[`test_budget_stale_holds.py`](https://github.com/omnirexflora-labs/omnicoreagent/blob/main/tests/test_budget_stale_holds.py).
+  <Accordion title="Implementation and verification test pointers">
+    These guarantees are enforced by `_pending_calls` in
+    [`core/agents/base.py`](https://github.com/omnirexflora-labs/omnicoreagent/blob/main/src/omnicoreagent/core/agents/base.py),
+    call recording in
+    [`core/agents/native_tools.py`](https://github.com/omnirexflora-labs/omnicoreagent/blob/main/src/omnicoreagent/core/agents/native_tools.py)
+    and
+    [`core/runs.py`](https://github.com/omnirexflora-labs/omnicoreagent/blob/main/src/omnicoreagent/core/runs.py),
+    and `RunBudgets.release_stale` in
+    [`core/budgets.py`](https://github.com/omnirexflora-labs/omnicoreagent/blob/main/src/omnicoreagent/core/budgets.py).
+    Regression suites:
+    [`test_run_recovery.py`](https://github.com/omnirexflora-labs/omnicoreagent/blob/main/tests/test_run_recovery.py),
+    [`test_durable_runs_end_to_end.py`](https://github.com/omnirexflora-labs/omnicoreagent/blob/main/tests/test_durable_runs_end_to_end.py),
+    [`test_run_suspend.py`](https://github.com/omnirexflora-labs/omnicoreagent/blob/main/tests/test_run_suspend.py),
+    and
+    [`test_budget_stale_holds.py`](https://github.com/omnirexflora-labs/omnicoreagent/blob/main/tests/test_budget_stale_holds.py).
+  </Accordion>
+</AccordionGroup>
 
 ## Pause and resume
 
-A run can also stop on purpose, keep everything it has done, and continue with
-`resume(run_id)`, in this process or any other with the same store:
+A run can also pause intentionally, keep all state, and continue via
+`resume(run_id)` from the same process or any process sharing the store:
 
-| The run returned | Why | To continue |
+| Status returned | Why it paused | How to continue |
 |---|---|---|
 | `awaiting_approval` | A policy rule asks a person | `resolve_approval(...)` for each approval, then `resume` ([Approvals](/docs/core-concepts/approvals)) |
 | `awaiting_budget` | A budget ran out before a call | `grant_budget(...)` (or `deny_budget`), then `resume` ([Budgets](/docs/core-concepts/budgets)) |
 | `interrupted` | Someone called `interrupt` | `resume` |
 
-Each pause and each resume is its own trace segment, joined by
-`get_run_trajectory(run_id)` ([below](#one-story-per-run)). A run waiting for a
-person holds no process and no lease: it can wait days, and it is never pruned
-while it waits.
+Each pause and resume creates its own trace segment, joined by
+`get_run_trajectory(run_id)` ([below](#one-story-per-run)). Waiting runs hold no
+process or lease, can wait days, and are never pruned while waiting.
 
 ## Steer and interrupt a live run
 
@@ -470,89 +481,90 @@ record: interrupted | step 2 | [('fetch_report', 'success'), ('fetch_report', 's
 resume: success | Q2 revenue was 410, Q3 revenue was 455, and the change from Q2 was +45.
 ```
 
-- **`steer(run_id, message, sender=None)`** queues a message on the record. It
-  arrives as a user message at the run's next step boundary, never in the
-  middle of a model or tool call; here the model then fetched Q3 as well. A
-  message for a run that is waiting or interrupted arrives when it resumes.
-  It is user input: the injection guardrail checks it first, and a blocked
-  message returns `{"status": "blocked", ...}` and is never queued. It is
-  recorded in the run's history and trace (`run_steered`). Only your
-  application can steer a run; tool output cannot.
-- **`interrupt(run_id)`** asks a `running` run to stop at its next step
-  boundary. The Q3 call already running finished first. The run returns
-  `status: "interrupted"`, keeps everything it did, and `resume` continues it.
-  A run that finishes before it reaches another boundary simply finishes.
+- **`steer(run_id, message, sender=None)`** queues a user message onto the run
+  record for delivery at the next step boundary (or on resume if paused). It
+  passes through the prompt-injection guardrail first (returning
+  `{"status": "blocked", ...}` if refused), records a `run_steered` trace event,
+  and can only be invoked by your application — never by tool output.
+- **`interrupt(run_id)`** asks a `running` run to stop cleanly at its next step
+  boundary. In-flight tool calls finish first, the run returns
+  `status: "interrupted"`, and `resume(run_id)` continues from there.
 
-Both work from any process that shares the store: they write to the record,
-and the run reads it at each step.
+Both calls work across processes through the shared store.
 
 ## Runs a dead process left behind
 
-By itself, nothing resumes a run whose process died: an interactive run stays
-`running`, with a lapsed lease, until something calls `resume(run_id)`
-(background runs have a supervisor that does). A server does it for you:
-**OmniServe sweeps for these runs** on start and then every
-`OMNICOREAGENT_SERVE_ORPHAN_SWEEP_INTERVAL_SECONDS` (30 by default, each wait
-varying by up to a quarter, the first one a few seconds at most, so replicas do
-not sweep together). Without OmniServe, the same two calls are yours:
+Interactive runs do not self-recover when their process dies: they stay
+`running` with an expired lease until resumed (background runs have a
+supervisor). **OmniServe automatically sweeps** for orphaned and decided runs on
+startup and every `OMNICOREAGENT_SERVE_ORPHAN_SWEEP_INTERVAL_SECONDS` (default
+`30`, jittered by up to 25%). Outside OmniServe, call the same two primitives
+directly:
 
 ```python
 for claim in await agent.claim_orphaned_runs():
     await agent.resume_claimed(claim)
 ```
 
-- An orphan is a run of this agent that is `running` and whose heartbeat is
-  older than its lease. A background run is left to its supervisor.
-- A **decided run** is one in `awaiting_approval` or `awaiting_budget` whose
-  every approval is `approved` or `denied` (or whose budget request is granted
-  or denied), that no live owner holds, and that nobody has resumed for
-  `OMNICOREAGENT_SERVE_ORPHAN_SWEEP_DECIDED_GRACE_SECONDS` (30 by default) after
-  the last decision. The sweep resumes it exactly as `resume` would, so a
-  person's decision leads somewhere even when the client that should have
-  called `resume` was refused (a `503` from the admission limit) or is gone.
-  The support desk ramp at 100 users left 119 approved runs waiting like this.
-  A run with a decision still pending is left waiting, and so is a decided run
-  inside its grace period. Pass `decided_grace_seconds=` to
-  `claim_orphaned_runs` when you sweep yourself.
-- If a client's `resume` and the sweep arrive together, the record's version
-  check lets exactly one win. The other is told the run was taken (`409` over
-  HTTP, `ValueError` from `resume`), and a call runs once.
-- A run is claimed through its record's own version check, so two replicas
-  never resume the same run, and a live run is never taken from its owner.
-- A claim keeps the run's lease alive with heartbeats until the resumed run's
-  own heartbeat takes over, so a slow start (a cold model client can take over
-  a minute) never lets a second sweeper claim the run. If you claim runs
-  yourself and do not resume one, call `agent.release_claim(claim)`.
-- A resume removes the sandboxes a dead attempt left only after it has saved
-  the run as its own, so a process that lost the claim never removes the
-  winner's sandbox.
-- A recovered run continues under the rules above: completed calls never run
-  again, and a call that did not finish becomes `unknown_outcome` unless its
-  tool is idempotent.
-- Its trace says why: the `run_resumed` event has `cause`
-  `recovered_after_lapsed_lease`, `trigger` `orphan_sweep`, the dead
-  `previous_owner`, and `orphaned_seconds`. A decided run has the `cause` an
-  explicit resume gives (`approval`, `budget_grant` or `budget_denied`), the
-  same `trigger`, and `decision` (`approved`, `denied`, `granted`) with
-  `decided_at`.
-- A run recovered `OMNICOREAGENT_SERVE_ORPHAN_SWEEP_MAX_RECOVERIES` times (3)
-  and still not finished is ended `failed`: it is probably what stops its
-  process. Resuming a decided run does not count as a recovery.
-- At most `OMNICOREAGENT_SERVE_ORPHAN_SWEEP_MAX_CONCURRENT` (2) recovered runs
-  work at once. When a sweep fills every slot, the next one follows as soon as
-  a slot frees, so a backlog (a hundred decided runs) is not resumed two per
-  interval.
+To disable automatic sweeping in OmniServe, set
+`OMNICOREAGENT_SERVE_ORPHAN_SWEEP_ENABLED=false` (or
+`OmniServeConfig(orphan_sweep_enabled=False)`).
 
-To keep the earlier behaviour, where a person or your own code resumes every
-orphan, set `OMNICOREAGENT_SERVE_ORPHAN_SWEEP_ENABLED=false`
-(`OmniServeConfig(orphan_sweep_enabled=False)`).
+<AccordionGroup>
+  <Accordion title="How orphan vs. decided runs are claimed">
+    - **Orphaned run:** An interactive run of this agent in `running` whose
+      heartbeat is older than its lease. Background runs are left to their
+      supervisor.
+    - **Decided run:** A run in `awaiting_approval` or `awaiting_budget` whose
+      pending decisions have all been resolved (`approved`, `denied`, or
+      `granted`), with no live owner, and unresumed for
+      `OMNICOREAGENT_SERVE_ORPHAN_SWEEP_DECIDED_GRACE_SECONDS` (default `30`;
+      or pass `decided_grace_seconds=` to `claim_orphaned_runs`). This prevents
+      resolved runs from stalling when a client hit a `503` admission limit or
+      disconnected (the 100-user support-desk ramp left 119 approved runs
+      stranded without it). Runs with undecided asks or inside their grace
+      period are untouched.
+    - **Versioned claim race:** If a client's `resume` and a sweep arrive
+      simultaneously, the record's version check lets exactly one win; the loser
+      receives `409` over HTTP (`ValueError` from `resume`). Two replicas never
+      resume the same run.
+  </Accordion>
+
+  <Accordion title="Concurrency, retry limits, and cold-start claim leases">
+    - **Claim heartbeats:** A claim keeps refreshing the run's lease until the
+      resumed run's own heartbeat takes over, so slow cold starts (model client
+      imports taking over a minute) never allow a second sweeper to steal the
+      run. If you claim a run manually and decide not to resume it, call
+      `agent.release_claim(claim)`.
+    - **Max recoveries:** A run recovered
+      `OMNICOREAGENT_SERVE_ORPHAN_SWEEP_MAX_RECOVERIES` times (default `3`)
+      without finishing is marked `failed` to stop crash loops. Resuming a
+      decided run does not count toward this limit.
+    - **Concurrency & backlog draining:** At most
+      `OMNICOREAGENT_SERVE_ORPHAN_SWEEP_MAX_CONCURRENT` (default `2`) recovered
+      runs execute concurrently. When all slots fill, the next sweep triggers as
+      soon as a slot frees instead of waiting a full interval.
+  </Accordion>
+
+  <Accordion title="Trace events and sandbox cleanup on recovery">
+    - **Sandbox cleanup:** A resumed run removes sandboxes left behind by the
+      dead attempt only *after* saving itself as the new owner, so a process
+      that lost the claim never deletes the winner's sandbox.
+    - **Recovery telemetry:** Recovered runs obey the same WAL rules (completed
+      calls never replay; unfinished non-idempotent calls become
+      `unknown_outcome`). The `run_resumed` trace event records `trigger:
+      "orphan_sweep"`: for crashed runs, `cause: "recovered_after_lapsed_lease"`,
+      `previous_owner`, and `orphaned_seconds`; for decided runs, `cause`
+      (`approval`, `budget_grant`, or `budget_denied`), `decision` (`approved`,
+      `denied`, or `granted`), and `decided_at`.
+  </Accordion>
+</AccordionGroup>
 
 ## End a run nobody will resume
 
-`abandon_run(run_id, status=, reason=)` closes a run from outside: one that
-waits for an approval nobody will give, an interrupted run, or a `running` run
-whose process died. `status` is `cancelled`, `failed` or `timeout`. The run's
-own budget counters are released.
+`abandon_run(run_id, status=, reason=)` closes a waiting, interrupted, or
+lapsed-lease `running` run from outside (`status` is `cancelled`, `failed`, or
+`timeout`) and releases its budget counters:
 
 ```python
 # The run was interrupted, as above, and nobody will resume it.
@@ -569,20 +581,16 @@ abandoned: cancelled {'type': 'RunEndedOutside', 'message': 'customer left'}
 resume: Run run_stale is cancelled; only a waiting or stopped run can resume
 ```
 
-A run that has already ended is left as it is: `abandon_run` returns its record
-unchanged.
-
-Workers the run started with `spawn_subagents` are settled when the run ends,
-whether it finishes (after a resume, say), is cancelled or is abandoned. A worker
-still `running` whose own heartbeat is older than its lease has lost its process
-and its lead, so it becomes `abandoned`, with an error naming the lead's run.
-A worker whose heartbeat is current is never touched.
+Calling `abandon_run` on an already-ended run returns its record unchanged.
+When a lead run ends (completes, cancels, or is abandoned), any `spawn_subagents`
+worker still `running` with an expired heartbeat is marked `abandoned` with an
+error naming the lead run; workers with live heartbeats are untouched.
 
 ## Run again with the same run ID
 
 Calling `run(query, run_id=...)` with the ID of a finished run (`completed`,
 `failed`, `blocked`, `cancelled`, `timeout`) starts a new **attempt** on the
-same record. The record keeps a summary of the earlier ones:
+same record while preserving a summary in `previous_attempts`:
 
 ```python
 again = await agent.run("Name a larger prime number.", run_id="run_prime")
@@ -595,33 +603,31 @@ print("again:", again["status"], "| attempt", run["attempt"],
 again: success | attempt 2 | earlier: [(1, 'completed')]
 ```
 
-With the ID of a run that can resume (interrupted, `running` with a stale
-heartbeat, or waiting on decisions already made), `run` continues it as
-`resume` does; background recovery works this way. With a run that is still
-live or still waiting, it raises the same `ValueError` as `resume`.
+With the ID of a resumable run (interrupted, `running` with a stale heartbeat,
+or waiting on already-made decisions), `run` continues it like `resume`. On a
+still-live or still-waiting run, it raises `ValueError`.
 
 ## Run statuses
 
-The record's `status` and the `status` that `run()` and `resume()` return name
-the same moments in two vocabularies:
+`run()` / `resume()` return statuses and run-record statuses map directly:
 
-| `run()` returns | The record says | Meaning |
+| `run()` returns | Record `status` | Meaning |
 |---|---|---|
 | `success` | `completed` | The run finished. |
-| `error` | `failed` | It stopped on an error, a limit or a truncated answer; `termination_reason` says which. |
-| `error`, `termination_reason` `safety_guard` | `blocked` | The guardrail refused the input. |
-| `awaiting_approval` | `awaiting_approval` | Waiting for a person to decide. |
+| `error` | `failed` | Stopped on an error, limit, or truncated answer (`termination_reason` says which). |
+| `error` (`safety_guard`) | `blocked` | The guardrail refused the input. |
+| `awaiting_approval` | `awaiting_approval` | Waiting for a human approval decision. |
 | `awaiting_budget` | `awaiting_budget` | Waiting for a budget top-up. |
-| `interrupted` | `interrupted` | Stopped by `interrupt`; `resume` continues it. |
-| (raises) | `cancelled` | The task running it was cancelled, or `abandon_run(status="cancelled")`. |
-| — | `timeout` | A deadline passed: OmniServe's request timeout, a background task's `timeout_seconds`, the headless CLI's `--timeout`, or `abandon_run(status="timeout")`. The record's error is `The run's deadline passed`. `resume(run_id)` continues it ([below](#a-run-that-ends-after-side-effects)). |
-| — | `running` | Running now, or its process died (the heartbeat says which). |
-| — | `abandoned` | A worker started by `spawn_subagents` whose process died and whose lead run has ended. The record's error names the lead's run. |
+| `interrupted` | `interrupted` | Stopped by `interrupt()`; `resume()` continues it. |
+| (raises) | `cancelled` | Task cancelled or `abandon_run(status="cancelled")`. |
+| — | `timeout` | Deadline passed (OmniServe, background, CLI `--timeout`, or `abandon_run`). Resumable via `resume(run_id)`. |
+| — | `running` | Executing now, or process died (check heartbeat vs. lease). |
+| — | `abandoned` | Spawned worker whose process died and whose lead run ended. |
 
 ### A run that ends after side effects
 
-A run that ends `timeout` or `failed` after it made calls that are not
-idempotent says so, on its record and in its error:
+A run that ends `timeout` or `failed` after executing non-idempotent tools lists
+them on `run["side_effects"]` and in `run["error"]`:
 
 ```python
 run = await agent.get_run("run_support_7")
@@ -634,27 +640,20 @@ timeout TimeoutError
 [{'tool_name': 'issue_refund', 'tool_call_id': 'call_1', 'outcome': 'success'}]
 ```
 
-`side_effects` lists each call of a tool that is not idempotent whose `outcome`
-is `success` (it completed) or `unknown` (it started and did not finish, or ran
-past its time limit). It names the tool and the call, never the arguments, and
-reads are left out. The same list is in the run's `error` and in everything
-OmniServe answers for the run ([OmniServe](/docs/how-to-guides/omniserve#the-request-timeout)).
-The support desk chaos run (2026-10-07) had a refund issued, then a deadline on
-the next model call; the client saw only the timeout.
+`side_effects` lists each non-idempotent call with `outcome` `success` or
+`unknown` (naming only tool and call ID, never arguments, and omitting reads).
+OmniServe returns the same list on timeout responses
+([OmniServe](/docs/how-to-guides/omniserve#the-request-timeout)).
 
-After a timeout or a failure, look at the side effects. To continue, **resume
-the run**: `resume(run_id)` (`POST /runs/{run_id}/resume` over HTTP) continues
-a `timeout` run as it does an interrupted one. Calls that completed are not run
-again, and a call whose outcome is unknown is handled by the rules above. A
-`failed` run cannot be resumed, and **a new run starts over**: it can repeat
-every call in the list. So `run(query, run_id=...)` on a finished, failed or
-timed-out run, which begins a new attempt, is not the way to continue; for a
-failed run, read the list and decide what the new run must not repeat.
+- **After `timeout`:** Call `resume(run_id)` (`POST /runs/{run_id}/resume`) —
+  not `run(..., run_id=)` — so completed calls never repeat.
+- **After `failed`:** A failed run cannot be resumed; inspect `side_effects`
+  before starting a new run so you do not repeat completed actions.
 
 ## One story per run
 
-Each pause, resume, recovery or new attempt is its own trace segment. Read the
-whole run at once, here for the crashed payment run:
+Each pause, resume, recovery, or new attempt creates a trace segment. Read the
+joined trajectory across segments with `get_run_trajectory(run_id)`:
 
 ```python
 story = await agent.get_run_trajectory("run_order_1042")
@@ -671,65 +670,51 @@ status: completed | attempt: 1
 tool calls: {'total': 3, 'by_outcome': {'success': 2, 'error': 0, 'rejected': 0, 'timeout': 0, 'cancelled': 1, 'denied': 0, 'awaiting_approval': 0}}
 ```
 
-The first segment is `interrupted`: its process died before it could end its
-trace, so the resume closed it, ended at its last event. (Until a run resumes,
-the dead segment still reads `running`.) The two views count the interrupted call differently, on purpose: the
-run record says what is known of its effect (`unknown`: it started and no
-result came back), and the trajectory's totals say how its span ended
-(`cancelled`, or `timeout` when a deadline stopped it). Each segment's steps are in `segment["trajectory"]["steps"]`; `totals`
-are summed across segments, each tool call counted once. The traces live in
-the workspace directory (`./workspace/telemetry/` by default), not in the
-memory store: a process that reads another's run needs the same workspace
-directory, or a shared trace archive ([Stores and
-scale](/docs/how-to-guides/stores-and-scale#traces)). Reading a trajectory:
-[Observability](/docs/how-to-guides/observability).
+The crashed first segment is closed as `interrupted` at its last event when the
+run resumes (until resumed, it reads `running`). The run record reports the
+unfinished call's effect as `unknown`, while trajectory totals report how its
+span ended (`cancelled`, or `timeout` on a deadline). Traces live in the
+workspace telemetry directory (`./workspace/telemetry/` by default); cross-host
+readers need a shared trace archive
+([Stores and scale](/docs/how-to-guides/stores-and-scale#traces),
+[Observability](/docs/how-to-guides/observability)).
 
 ## Sandboxes across a pause
 
-A run that waits, is interrupted or loses its process does not keep its
-sandbox. Workspace files are safe: they are copied back after every command.
-When the run resumes, it gets a fresh sandbox with the workspace files, and
-the model is told the sandbox was reset (files outside the workspace,
-installed packages and running processes are gone).
+Paused, interrupted, or crashed runs do not keep a live sandbox container.
+Workspace files are safe because the bridge syncs them back after every
+command. On resume, a fresh sandbox starts with your workspace files restored,
+and the model is notified that non-workspace files, installed packages, and
+background processes were reset.
 
 ## Background runs
 
-A [background run](/docs/core-concepts/background-agents) that pauses for an
-approval or a budget goes to `awaiting_approval` or `awaiting_budget`, holds no
-worker lease, and keeps its task's slot. Decide, then queue it again with
-`await manager.resume_run(run_id)` (over HTTP,
-`POST /background/runs/{run_id}/resume`); the next attempt continues the same
-run.
+A [background run](/docs/core-concepts/background-agents) paused on an approval
+or budget releases its worker lease while keeping its task slot. Resolve the
+ask, then requeue via `await manager.resume_run(run_id)` (or
+`POST /background/runs/{run_id}/resume`) to continue the same run.
 
-A background task that **fails, times out or is cancelled** and is retried
-starts a new attempt from the first step (see *Run again with the same run ID*):
-the calls of the earlier attempt are not remembered, so its tools can run again.
-
-A background worker that dies is recovered with the same run ID once its
-worker lease (`BackgroundAgentManager(lease_seconds=30)`) lapses. The run
-record's own lease must have lapsed by then too, or the recovery is refused as
-still running: for agents that run in the background, set
-`run_lease_seconds` to the worker lease or less (the defaults are 60 and 30).
+A background task that **fails, times out, or is cancelled** and is retried
+starts a new attempt from step 1 (see
+[Run again with the same run ID](#run-again-with-the-same-run-id)). When a
+background worker dies, it recovers under the same run ID once its worker lease
+(`BackgroundAgentManager(lease_seconds=30)`) lapses — set `run_lease_seconds`
+at or below the worker lease so recovery is not blocked by a longer run lease.
 
 ## How long a run's evidence is kept
 
-A run leaves two kinds of evidence, kept in different places for different
-lengths of time. Each window is yours to set, and `None` keeps everything:
+Each evidence store has its own retention window (`None` keeps forever):
 
-| Evidence | What it holds | Where | Kept | Setting |
+| Evidence | Holds | Stored in | Default | Setting |
 |---|---|---|---|---|
-| **Trace**, read as the **trajectory** | Every step: model calls with prompts and responses, tool calls with arguments and results, policy decisions, events | The telemetry store (`./workspace/telemetry/` by default) | 7 days | `telemetry_config["retention_days"]` |
-| **Offloaded payloads** | Large values a trace points to (`telemetry://payload/...`) | Next to the traces | 7 days, and never while a kept trace points to them | `telemetry_config["payload_retention_days"]` |
-| **Run record** | Status, step, approvals and who decided them, budget grants, token and cost usage, the calls' states and outcomes, the IDs of its traces | The memory store (in memory, SQLite, PostgreSQL, Redis, MongoDB) | 30 days | `agent_config["run_retention_days"]` |
+| **Trace / trajectory** | Every step, prompt, response, tool call, policy decision, and event | Telemetry store (`./workspace/telemetry/`) | 7 days | `telemetry_config["retention_days"]` |
+| **Offloaded payloads** | Large blobs referenced by traces (`telemetry://payload/...`) | Next to traces | 7 days (never while referenced) | `telemetry_config["payload_retention_days"]` |
+| **Run record** | Status, step, approvals, budget grants, usage, call outcomes, trace IDs | Memory store | 30 days | `agent_config["run_retention_days"]` |
 
-So with the defaults, from day 8 to day 30 you can still read **what a run
-did in summary** — `get_run(run_id)`: its status, approvals, usage — but not
-**step by step**: its traces are gone. `get_run_trajectory(run_id)` then
-marks each segment `trace_kept: False`, counts them in `traces_missing`, and
-leaves `totals` empty rather than reporting zero; the record's `usage` is
-still there.
-
-To keep the full step-by-step story as long as the record, set both:
+With defaults, days 8–30 retain summary run records (`get_run`), while
+step-by-step traces expire (`get_run_trajectory` marks segments
+`trace_kept: False`, populates `traces_missing`, and leaves `totals` empty). To
+keep traces as long as records, align both windows:
 
 ```python
 from omnicoreagent import OmniCoreAgent
@@ -741,13 +726,9 @@ agent = OmniCoreAgent(
 )
 ```
 
-A finished run's record (`completed`, `failed`, `blocked`, `cancelled`,
-`timeout`) is removed that many days after the run **started**. A run still
-running, waiting for a person or interrupted is never removed, however old.
-
-Each window is applied once, when the agent starts its first run (the trace
-window also when a process first reads its traces, such as a first
-`get_run_trajectory`). To apply them now, and to see what was done:
+Finished run records are pruned that many days after they **started**; active,
+waiting, and interrupted runs are never pruned. Cleanup runs automatically at
+first run (and first trace read), or on demand:
 
 ```python
 print(await agent.prune_runs())
@@ -762,11 +743,9 @@ print(status["trace_store"]["retention_days"], status["runs"]["retention_days"])
 7 30
 ```
 
-`telemetry_retention_status()` has `trace_store`, `payload_store` and `runs`,
-each with its window and last cleanup. Housekeeping never fails a run: a
-failure shows in `error`. Nothing you exported elsewhere (OpenTelemetry, JSONL)
-is touched. An outcome recorded for a run whose record is gone raises
-`LookupError`: keep records as long as outcomes can arrive.
+Housekeeping never fails a run (errors appear in `error`) and never touches
+external exports (OTLP, JSONL). Keep run records at least as long as delayed
+outcomes can arrive (`record_outcome` raises `LookupError` once pruned).
 
 ## Options
 
@@ -774,17 +753,16 @@ In `agent_config`:
 
 | Key | Default | What it does |
 |---|---|---|
-| `run_lease_seconds` | `60` | How stale a `running` record's heartbeat must be before another process may take it over. The heartbeat is refreshed every third of it. |
-| `run_retention_days` | `30` | Days a finished run record is kept: a whole number, 1 or more; `None` keeps them all. |
+| `run_lease_seconds` | `60` | Heartbeat staleness threshold before another process may recover a `running` run (refreshed every third of it). |
+| `run_retention_days` | `30` | Whole days (`>= 1`) finished run records are kept, or `None` to keep forever. |
 
-And `memory_router=MemoryRouter(...)`, the store that holds the records
-([Stores and scale](/docs/how-to-guides/stores-and-scale)). The trace windows
-are in the [telemetry settings](/docs/reference/telemetry-config).
-
-Methods, each in the [OmniCoreAgent reference](/docs/reference/omnicoreagent):
+Configure the store via `memory_router=MemoryRouter(...)`
+([Stores and scale](/docs/how-to-guides/stores-and-scale)) and trace windows in
+[telemetry settings](/docs/reference/telemetry-config). Full method signatures
+live in the [OmniCoreAgent reference](/docs/reference/omnicoreagent):
 `get_run`, `list_runs`, `resume`, `steer`, `interrupt`, `abandon_run`,
 `get_run_trajectory`, `prune_runs`, `prune_telemetry`,
-`telemetry_retention_status`; for pauses, `resolve_approval`, `grant_budget`,
+`telemetry_retention_status`, `resolve_approval`, `grant_budget`, and
 `deny_budget`.
 
 ## When things go wrong
@@ -816,17 +794,15 @@ Methods, each in the [OmniCoreAgent reference](/docs/reference/omnicoreagent):
   </Accordion>
 
   <Accordion title="LookupError: No run …">
-    `resume` (or `record_outcome`) on a run id the store does not hold:
+    `resume` (or `record_outcome`) on a run ID the store does not hold:
 
     ```text
     LookupError: No run run_nope
     ```
 
-    `get_run` and `get_run_trajectory` do not raise for such an id; they
-    return `None`. The run is not in this agent's memory store. In another process, build
-    the agent with the same `memory_router`: the default in-memory store is
-    not shared, and a run record kept there is gone when the process ends.
-    It may also have been pruned (`run_retention_days`).
+    `get_run` and `get_run_trajectory` return `None` instead of raising. Verify
+    both processes use the same `memory_router` (the default in-memory store is
+    not shared) and that the record has not aged past `run_retention_days`.
   </Accordion>
 
   <Accordion title="ValueError: … only a running run can be interrupted / it cannot be steered">
@@ -835,12 +811,12 @@ Methods, each in the [OmniCoreAgent reference](/docs/reference/omnicoreagent):
     ValueError: Run run_prime is completed; it cannot be steered
     ```
 
-    `interrupt` needs a `running` run. `steer` needs one that is `running`,
-    `awaiting_approval` or `interrupted`.
+    `interrupt` requires a `running` run. `steer` requires `running`,
+    `awaiting_approval`, or `interrupted`.
   </Accordion>
 
   <Accordion title="ValueError: status must be cancelled, failed or timeout">
-    `abandon_run` takes one of those three.
+    `abandon_run` accepts only those three statuses:
 
     ```text
     ValueError: status must be cancelled, failed or timeout
@@ -848,32 +824,28 @@ Methods, each in the [OmniCoreAgent reference](/docs/reference/omnicoreagent):
   </Accordion>
 
   <Accordion title="RunRequestLost: … its request was never stored">
-    `resume` on a run whose request is on neither its record nor its history:
+    `resume` on a run whose request is missing from both record and history:
 
     ```text
     RunRequestLost: Run run_order_1042 cannot be resumed: its request was never stored
     ```
 
-    A run keeps the user's request on its record from its first save, so a
-    resume after the memory store failed mid-request still has it. A record
-    written before that, whose message never reached the history, has
-    nothing to answer, so the resume refuses and the run ends `failed`. Start
-    the request again. A memory read that fails at the start of a run is
-    tried again (twice, over about two seconds) before the run fails with the
-    store's error.
+    Runs store the user request from their first save so transient memory-store
+    outages remain recoverable (initial memory reads also retry twice over ~2 s).
+    If a record predates that save and has no message to answer, resume fails
+    the run so you can submit the request again.
   </Accordion>
 
   <Accordion title="The model says a call's outcome is unknown">
-    That call started and its process stopped before its result was saved,
-    and its tool is not idempotent, so it was not run again. This is on
-    purpose. If
-    running it twice is harmless, register the tool with `idempotent=True`;
-    if not, give the model a way to check, like `list_charges` above.
+    That non-idempotent call started and its process died (or a sync call timed
+    out) before its result was saved, so the runtime refused to replay it. Mark
+    safe tools `idempotent=True`, or pair side-effecting tools with a read/check
+    tool like `list_charges`.
   </Accordion>
 
   <Accordion title="The interrupt did nothing">
-    `interrupt` takes effect at the next step boundary. A run in its last
-    model call finishes first, and returns `success`.
+    `interrupt` takes effect at the next step boundary. A run already in its
+    final model turn completes and returns `success`.
   </Accordion>
 </AccordionGroup>
 
@@ -890,10 +862,10 @@ Methods, each in the [OmniCoreAgent reference](/docs/reference/omnicoreagent):
     Scheduled and queued runs, recovered when a worker dies.
   </Card>
   <Card title="OmniServe" icon="server" href="/docs/how-to-guides/omniserve">
-    Runs, approvals, resume and budgets over HTTP.
+    Runs, approvals, resume, and budgets over HTTP.
   </Card>
   <Card title="Agent in a container" icon="docker" href="/docs/how-to-guides/agent-in-a-container">
-    Package the agent, its keys and its stores.
+    Package the agent, its keys, and its stores.
   </Card>
   <Card title="Budgets" icon="wallet" href="/docs/core-concepts/budgets">
     The other pause: a run that needs more money.
