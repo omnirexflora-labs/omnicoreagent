@@ -187,6 +187,13 @@ __all__ = [
     "SandboxUnsupportedError",
     "SandboxSessionNotFoundError",
     "build_sandbox_runtime",
+    # Workspace operational memory and offline reflection
+    "WorkspaceMemoryConfig",
+    "WorkspaceMemory",
+    "ReflectionConfig",
+    "ReflectionCandidate",
+    "MemoryPatchProposal",
+    "build_reflection_agent",
 ]
 
 _EXPORTS = {
@@ -454,6 +461,16 @@ _EXPORTS = {
         "SandboxSessionNotFoundError",
     ),
     "build_sandbox_runtime": ("omnicoreagent.sandbox", "build_sandbox_runtime"),
+    # Workspace operational memory and offline reflection
+    "WorkspaceMemoryConfig": (
+        "omnicoreagent.core.workspace.memory",
+        "WorkspaceMemoryConfig",
+    ),
+    "WorkspaceMemory": ("omnicoreagent.core.workspace.memory", "WorkspaceMemory"),
+    "ReflectionConfig": ("omnicoreagent.reflection", "ReflectionConfig"),
+    "ReflectionCandidate": ("omnicoreagent.reflection", "ReflectionCandidate"),
+    "MemoryPatchProposal": ("omnicoreagent.reflection", "MemoryPatchProposal"),
+    "build_reflection_agent": ("omnicoreagent.reflection", "build_reflection_agent"),
 }
 
 _OPTIONAL_EXPORTS = {

@@ -259,6 +259,8 @@ class AgentConfig:
     code_mode: dict[str, Any] = field(default_factory=dict)
     # A project's own instructions for the agent (AGENTS.md), by path.
     agents_md: dict[str, Any] = field(default_factory=dict)
+    # Governed workspace-native operational memory (MEMORY.md, memory/*.md) and automatic nightly reflection.
+    workspace_memory: dict[str, Any] = field(default_factory=dict)
     # How much of a session's earlier history a new run is given. mode
     # "sliding_window" keeps the last `value` messages; "token_budget" keeps
     # the latest messages that fit in `value` tokens. The default (10,000
@@ -316,6 +318,10 @@ class AgentConfig:
             from omnicoreagent.core.project_instructions import ProjectInstructionsConfig
 
             ProjectInstructionsConfig.from_value(self.agents_md)  # validates
+        if self.workspace_memory:
+            from omnicoreagent.core.workspace.memory import WorkspaceMemoryConfig
+
+            WorkspaceMemoryConfig.from_value(self.workspace_memory)  # validates
         if self.code_mode:
             from omnicoreagent.core.tools.code_mode import CodeModeConfig
 

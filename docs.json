@@ -89,6 +89,7 @@
                             "docs/core-concepts/skills",
                             "docs/core-concepts/code-mode",
                             "docs/core-concepts/agents-md",
+                            "docs/core-concepts/workspace-memory",
                             "docs/core-concepts/memory",
                             "docs/core-concepts/workspace-files",
                             "docs/core-concepts/context-engineering",
@@ -188,6 +189,10 @@
         {
             "source": "/comparison",
             "destination": "/docs/comparison"
+        },
+        {
+            "source": "/workspace-memory",
+            "destination": "/docs/core-concepts/workspace-memory"
         },
         {
             "source": "/docs/policies",

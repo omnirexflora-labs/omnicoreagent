@@ -56,6 +56,7 @@ class AgentPromptContextBuilder:
         tool_aliases: dict[str, str] | None = None,
         sub_agents: list[Any] | None = None,
         project_instructions: str | None = None,
+        workspace_memory: str | None = None,
     ) -> str:
         sections = [base_system_prompt]
 
@@ -110,6 +111,10 @@ class AgentPromptContextBuilder:
             # Project text, like the operator's instruction: never rewritten by
             # tool alias mapping, and clearly marked as guidance.
             prompt = f"{prompt}\n\n{project_instructions.strip()}"
+        if workspace_memory:
+            # Appended strictly last (after static instructions, tool schemas,
+            # and AGENTS.md) to preserve KV prompt-cache prefix stability.
+            prompt = f"{prompt}\n\n{workspace_memory.strip()}"
         return prompt
 
     def inject_current_datetime(self, messages: list[Message]) -> None:

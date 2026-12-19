@@ -86,6 +86,7 @@ class BaseReactAgent:
         skill_script_env: list[str] | None = None,
         code_mode: dict[str, Any] | None = None,
         agents_md: dict[str, Any] | None = None,
+        workspace_memory: dict[str, Any] | None = None,
         context_management_config: dict = None,
         tool_offload_config: dict = None,
         workspace_config: WorkspaceConfig | dict | None = None,
@@ -117,6 +118,9 @@ class BaseReactAgent:
         from omnicoreagent.core.project_instructions import ProjectInstructionsConfig
 
         self.agents_md = ProjectInstructionsConfig.from_value(agents_md)
+        from omnicoreagent.core.workspace.memory import WorkspaceMemoryConfig
+
+        self.workspace_memory = WorkspaceMemoryConfig.from_value(workspace_memory)
         self.workspace_config = workspace_config
         self.usage_limits = UsageLimits(
             request_limit=self.request_limit, total_tokens_limit=self.total_tokens_limit
@@ -395,6 +399,22 @@ class BaseReactAgent:
             guardrail=self.guardrail,
         )
 
+    def _workspace_memory(self):
+        """Governed workspace memory (MEMORY.md + memory/*.md), snapshot-frozen per run."""
+        from omnicoreagent.core.workspace.config import resolve_workspace_config
+        from omnicoreagent.core.workspace.memory import WorkspaceMemory, load_workspace_memory
+
+        if not self.workspace_memory.enabled:
+            return WorkspaceMemory()
+        workspace = resolve_workspace_config(self.workspace_config)
+        if workspace.workspace_backend != "local":
+            return WorkspaceMemory()
+        return load_workspace_memory(
+            self.workspace_memory,
+            files_dir=workspace.local_namespace_path("files"),
+            guardrail=self.guardrail,
+        )
+
     async def _deliver_steering(
         self,
         message: dict[str, Any],
@@ -521,8 +541,9 @@ class BaseReactAgent:
             async def message_history(**_):
                 return [dict(message) for message in saved_messages]
 
-        # A project's own instructions, read fresh for this run.
+        # A project's own instructions and governed workspace memory, snapshot-frozen per run.
         project_instructions = self._project_instructions()
+        workspace_memory = self._workspace_memory()
         await self.initial_message_preparer.prepare(
             system_prompt=system_prompt,
             session_state=session_state,
@@ -530,6 +551,7 @@ class BaseReactAgent:
             catalog=catalog,
             session_id=session_id,
             project_instructions=project_instructions.text,
+            workspace_memory=workspace_memory.text,
             # A resumed run answers the calls its paused turn made.
             keep_pending_tool_calls=resume is not None,
         )
@@ -538,6 +560,11 @@ class BaseReactAgent:
                 telemetry_run_header = {
                     **(telemetry_run_header or {}),
                     "project_instructions": project_instructions.header(),
+                }
+            if workspace_memory.files or workspace_memory.topic_files or workspace_memory.skipped:
+                telemetry_run_header = {
+                    **(telemetry_run_header or {}),
+                    "workspace_memory": workspace_memory.header(),
                 }
             await self._record_run_configuration(
                 telemetry_recorder,

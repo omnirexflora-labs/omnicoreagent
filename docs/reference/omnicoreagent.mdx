@@ -342,6 +342,16 @@ Record what a run turned out to be worth, whenever that is known.
 
 A run's own result is not its outcome: a pull request is merged an hour later, a customer accepts an answer the next day, CI runs the tests afterwards. `source` says who is reporting it (`github`, `reviewer`, an evaluator's name), `reward` is the number a trainer or an evaluator uses, `label` is what it is called, and `detail` is anything else worth keeping. A run may gather several. The outcome goes on the run's record and into its trace.
 
+### `reflect`
+
+```python
+async def reflect(*, query: str | None = None, config: Any = None, model_config: Any = None, session_id: str | None = None) -> Dict[str, Any]: ...
+```
+
+Run one offline reflection cycle against this agent's recent traces.
+
+Uses `workspace_memory` settings on this agent (or an explicit `ReflectionConfig`) to inspect new runs since the last watermark, stage safety-checked diffs to `MEMORY.md` / `memory/*.md`, and pause in `awaiting_approval` when `require_approval=True`.
+
 ### `release_claim`
 
 ```python

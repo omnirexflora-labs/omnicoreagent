@@ -266,6 +266,42 @@ def _apply_configured_budgets(policy: Any, budgets: Any) -> None:
     attach_policy_hash(policy)
 
 
+def _apply_workspace_memory_policy(policy: Any, agent_config: dict[str, Any]) -> Any:
+    """Protect ``MEMORY.md`` and ``memory/*`` from silent self-modification (OWASP ASI06:2026)."""
+    wm_raw = agent_config.get("workspace_memory")
+    if not wm_raw:
+        return policy
+    from omnicoreagent.core.workspace.memory import (
+        WorkspaceMemoryConfig,
+        workspace_memory_policy_rules,
+    )
+    from omnicoreagent.governance.hashing import attach_policy_hash
+    from omnicoreagent.governance.models import PolicyEffect
+
+    cfg = WorkspaceMemoryConfig.from_value(wm_raw)
+    rules = workspace_memory_policy_rules(cfg)
+    if not rules:
+        return policy
+
+    import copy
+
+    updated = copy.deepcopy(policy)
+    existing_ids = {
+        r.rule_id
+        for bucket in (updated.rules.deny, updated.rules.ask, updated.rules.allow)
+        for r in bucket
+    }
+    fresh = [r for r in rules if r.rule_id not in existing_ids]
+    if not fresh:
+        return policy
+    if fresh[0].effect == PolicyEffect.DENY:
+        updated.rules.deny[:0] = fresh
+    else:
+        updated.rules.ask[:0] = fresh
+    attach_policy_hash(updated)
+    return updated
+
+
 def build_governance_engine(agent_config: dict[str, Any], telemetry_recorder: Any = None) -> Any:
     governance_config = agent_config.get("governance_config") or {}
     if not governance_config.get("enabled", False):
@@ -281,6 +317,7 @@ def build_governance_engine(agent_config: dict[str, Any], telemetry_recorder: An
     )
     _refuse_policy_in_workspace(policy, agent_config)
     _apply_configured_budgets(policy, governance_config.get("budgets"))
+    policy = _apply_workspace_memory_policy(policy, agent_config)
     sandbox_runtime = governance_config.get("sandbox_runtime")
     if sandbox_runtime is None and governance_config.get("sandbox_config") is not None:
         from omnicoreagent.sandbox import build_sandbox_runtime

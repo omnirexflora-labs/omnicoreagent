@@ -463,6 +463,7 @@ every capture setting. Never credentials.
 | `security_warnings` | Each with a `code` and message: `ungoverned_host_scripts`, `sandbox_unused_without_governance`, `host_scripts_not_contained`, `host_execution_not_contained`, `tool_offload_refused_by_policy`. |
 | `fingerprints` | Of the privacy, telemetry and guardrail settings. |
 | `project_instructions` | When [`AGENTS.md`](/docs/core-concepts/agents-md) is configured: each file used (path, size, digest), and each skipped, with why. |
+| `workspace_memory` | When [workspace memory](/docs/core-concepts/workspace-memory) is enabled: each file loaded (path, size, lines, truncated flag, digest), listed `topic_files`, and any skipped files with reasons. |
 
 ### Each step
 
