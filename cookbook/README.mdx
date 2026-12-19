@@ -1,95 +1,112 @@
 ---
 title: Cookbook
-description: 'Runnable OmniCoreAgent examples for first agents, tools, memory, workspace files, background tasks, OmniServe, and real applications'
+description: 'Runnable OmniCoreAgent recipes: first agents, tools, governed workspace memory and reflection, background tasks, OmniServe, and production applications'
+icon: 'book-open'
 ---
 
 # OmniCoreAgent Cookbook
 
-Copy, paste, run. These examples show how to build with OmniCoreAgent from the
-first local agent through production-shaped application harnesses.
+Copy, paste, run. Every recipe in this cookbook is a runnable Python script covering the path from your first local agent to governed, production-ready harnesses.
 
-## 🚀 Where to Start
+<Tip title="Try the zero-API-key Governed Memory & Reflection loop">
+Run the full end-to-end operational memory, approval override, and `ReflectionWorker` consolidation demo locally with no API key required:
 
-**New to OmniCoreAgent?** Start with [getting_started](./getting_started) — progressive examples from "Hello World" to production deployments.
+```bash
+python cookbook/memory/governed_reflection_loop.py
+```
+</Tip>
 
-**Know what you're building?** Find your use case below.
+## Quickstart snippet
 
-**Just want to see it work?**
+Set `LLM_API_KEY` once and run a minimal agent:
+
+```bash
+pip install omnicoreagent
+export LLM_API_KEY=your_api_key_here
+```
 
 ```python
+import asyncio
 from omnicoreagent import OmniCoreAgent
 
-agent = OmniCoreAgent(
-    name="my_agent",
-    system_instruction="You are a helpful assistant.",
-    model_config={"provider": "openai", "model": "gpt-5.4"}
-)
+async def main():
+    agent = OmniCoreAgent(
+        name="my_agent",
+        system_instruction="You are a helpful assistant.",
+        model_config={"provider": "openai", "model": "gpt-5.4-mini"},
+    )
+    result = await agent.run("Hello!")
+    print(result["response"])
+    await agent.cleanup()
 
-result = await agent.run("Hello!")
-print(result["response"])
+asyncio.run(main())
 ```
 
----
+## Recipe collections
 
-## 📚 Build by Use Case
+<CardGroup cols={2}>
+  <Card title="Getting Started" icon="rocket" href="/cookbook/getting_started/README">
+    Progressive path from your first agent through local tools, MCP, memory, streaming, sub-agents, and worker profiles.
+  </Card>
+  <Card title="Governed Memory & Reflection" icon="brain" href="/docs/core-concepts/workspace-memory">
+    Read-only `MEMORY.md` operational memory, approval overrides, and nightly `ReflectionWorker` consolidation behind developer review (`cookbook/memory/governed_reflection_loop.py`).
+  </Card>
+  <Card title="Real Applications" icon="layer-group" href="/cookbook/real_applications/README">
+    End-to-end application harnesses combining domain tools, workspace files, artifact offloading, guardrails, and telemetry.
+  </Card>
+  <Card title="Background Agents" icon="clock" href="/cookbook/background_agents/README">
+    Scheduled cron jobs, Redis Streams event triggers, durable task stores, leases, and retry recovery.
+  </Card>
+  <Card title="OmniServe" icon="server" href="/cookbook/omniserve/README">
+    Serve any agent over REST and SSE with approvals, budgets, background routes, auth, and Prometheus metrics.
+  </Card>
+  <Card title="Production & Guardrails" icon="shield-check" href="/cookbook/production/README">
+    Prompt-injection guardrails, usage metrics, observability, and hardened configurations.
+  </Card>
+</CardGroup>
 
-### 🤖 I want to build my first agent
-→ **[getting_started](./getting_started)** — Basic agents, tools, memory, events, and configuration.
+## Pick a recipe by goal
 
-### 🛠️ I want to use custom tools
-→ **[getting_started/agent_with_local_tools.py](./getting_started/agent_with_local_tools.py)** — Register Python functions as tools.
+| Goal | Start here |
+|---|---|
+| Build your first agent | [getting_started/first_agent.py](./getting_started/first_agent.py) |
+| Switch model providers | [getting_started/agent_with_models.py](./getting_started/agent_with_models.py) |
+| Register custom Python tools | [getting_started/agent_with_local_tools.py](./getting_started/agent_with_local_tools.py) |
+| Connect external MCP servers | [getting_started/agent_with_mcp_tools.py](./getting_started/agent_with_mcp_tools.py) |
+| Persist operational lessons (`MEMORY.md` + reflection) | [memory/governed_reflection_loop.py](./memory/governed_reflection_loop.py) |
+| Orchestrate dynamic sub-agents & worker profiles | [getting_started/agent_with_worker_profiles.py](./getting_started/agent_with_worker_profiles.py) |
+| Run scheduled or event-driven background workers | [background_agents/event_triggered_worker.py](./background_agents/event_triggered_worker.py) |
+| Deploy an agent behind REST/SSE endpoints | [omniserve/cli_agent.py](./omniserve/cli_agent.py) and [omniserve/python_api.py](./omniserve/python_api.py) |
+| Add prompt-injection guardrails & metrics | [production/guardrails.py](./production/guardrails.py) and [production/metrics_observability.py](./production/metrics_observability.py) |
+| Explore domain agent demos | [advanced_agent](./advanced_agent) |
 
-### 🔌 I want to connect MCP servers
-→ **[getting_started/agent_with_mcp_tools.py](./getting_started/agent_with_mcp_tools.py)** — Connect to external MCP servers.
+## Featured recipes
 
-### 🚁 I want agents running autonomously
-→ **[background_agents](./background_agents)** — Scheduled tasks and queue-based execution.
-
-### 🧠 I want complex multi-step workflows
-→ **[getting_started/agent_with_sub_agents.py](./getting_started/agent_with_sub_agents.py)** — OmniCoreAgent dynamic subagents, workspace files, and orchestration.
-
-### 🏭 I want to build a real application
-→ **[real_applications](./real_applications)** — Production-shaped app harness examples that show domain tools, workspace files, offloading, telemetry, guardrails, and workspace command tools across different apps.
-
-### 🧪 I want more domain demos
-→ **[advanced_agent](./advanced_agent)** — E-commerce, flight booking, and customer support.
-
-### 🌐 I want to deploy as an API
-→ **[omniserve](./omniserve)** — Deploy agents as REST/SSE APIs with one command.
-
-### 🚀 I want to run in production
-→ **[production](./production)** — Metrics and guardrails.
-
----
-
-## 📂 Directory Structure
-
-```
-cookbook/
-├── getting_started/     # Start here! Progressive learning path
-├── background_agents/   # Scheduled and autonomous agents
-├── omniserve/           # 🆕 Deploy agents as REST/SSE APIs
-├── real_applications/   # End-to-end application harness examples
-├── advanced_agent/      # Real-world application examples
-└── production/          # Production-ready configurations
-```
-
----
-
-## 🎯 Featured Examples
-
-| Example | What You'll Build |
-|---------|-------------------|
-| [Research Due Diligence](./real_applications/research_due_diligence_agent.py) | Research agent with parallel tools, workspace reports, artifact readback, telemetry |
-| [Support Operations](./real_applications/support_operations_agent.py) | Support agent with customer/order tools, guardrails, escalation, workspace notes |
+| Recipe | What you will build |
+|---|---|
+| [Governed Memory & Reflection](./memory/governed_reflection_loop.py) | Full operational memory loop (zero API keys): `ASK`-gated human override, `record_outcome`, auto-scheduled `<agent_id>__reflection`, developer-approved `MEMORY.md` patch, and learned behavior on Run 2 |
+| [Research Due Diligence](./real_applications/research_due_diligence_agent.py) | Research harness with parallel tool execution, workspace reports, artifact readback, and telemetry |
+| [Support Operations](./real_applications/support_operations_agent.py) | Customer and order operations agent with guardrails, escalations, and workspace notes |
 | [Workspace Code Review](./real_applications/workspace_code_review_agent.py) | Code review agent using built-in workspace file commands instead of unrestricted shell |
-| [Support Background Task](./background_agents/real_application_background_task.py) | Real support operations app running through durable background task state, events, attempts, and workspace output |
-| [E-commerce Shopper](./advanced_agent/e_commerce_personal_shopper_agent.py) | Personal shopping assistant with cart, preferences, recommendations |
-| [Flight Booking](./advanced_agent/flightBooking_agent.py) | Travel agent with search, booking, and itinerary management |
-| [Customer Support](./advanced_agent/real_time_customer_support_agent.py) | Support agent with ticket handling and escalation |
+| [Support Background Task](./background_agents/real_application_background_task.py) | Support operations running through durable background task state, lifecycle events, retries, and workspace output |
+| [Event-Triggered Worker](./background_agents/event_triggered_worker.py) | Native event-driven background worker consuming external events into idempotent runs |
+| [E-commerce Shopper](./advanced_agent/e_commerce_personal_shopper_agent.py) | Personal shopping assistant with cart state, preferences, and product recommendations |
+| [Flight Booking](./advanced_agent/flightBooking_agent.py) | Travel booking agent with flight search, reservation tools, and itinerary management |
+| [Customer Support](./advanced_agent/real_time_customer_support_agent.py) | Real-time customer support workflow with ticket handling and escalation |
 
----
+## Directory layout
 
-## 🤝 Contributing
+```text
+cookbook/
+├── getting_started/     # Progressive path from first agent to sub-agents and profiles
+├── memory/              # Governed workspace MEMORY.md + ReflectionWorker loop
+├── real_applications/   # End-to-end production-shaped application harnesses
+├── background_agents/   # Scheduled cron jobs and event-triggered workers
+├── omniserve/           # REST/SSE server examples (CLI and Python API)
+├── production/          # Guardrails, metrics, and observability setups
+└── advanced_agent/      # Domain demos (e-commerce, flight booking, support)
+```
 
-Want to add a cookbook example? See [CONTRIBUTING.mdx](./CONTRIBUTING.mdx) for guidelines.
+## Contributing
+
+Want to contribute a new recipe? See [CONTRIBUTING.mdx](./CONTRIBUTING.mdx).

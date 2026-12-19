@@ -1,238 +1,258 @@
 ---
 title: OmniCoreAgent
 description: 'Give your agent real work. Keep control.'
-mode: 'wide'
+mode: 'custom'
 ---
 
-<img
-  className="block dark:hidden"
-  src="/assets/brand/omnicoreagent-logo-light.svg"
-  alt="OmniCoreAgent"
-  style={{ width: "420px", maxWidth: "100%" }}
-/>
-<img
-  className="hidden dark:block"
-  src="/assets/brand/omnicoreagent-logo-dark.svg"
-  alt="OmniCoreAgent"
-  style={{ width: "420px", maxWidth: "100%" }}
-/>
+<div className="oca-hero-shell">
+  <div style={{ textAlign: "center", maxWidth: "820px", margin: "0 auto" }}>
+    <span className="oca-eyebrow">Open-Source Python Agent Runtime · Python 3.12–3.14 · MIT</span>
 
-## Give your agent real work. Keep control.
+    <h1 style={{ fontSize: "clamp(2.25rem, 4.5vw, 3.35rem)", fontWeight: 800, lineHeight: 1.08, margin: "1.1rem 0 0.9rem" }}>Give your agent real work. <span className="oca-gradient-text">Keep control.</span></h1>
 
-**Every action checked before it runs. Every run survives a crash without silently redoing anything. Every step on the record.**
+    <div className="oca-section-lead" style={{ fontSize: "1.12rem", maxWidth: "700px", margin: "0 auto 1.6rem" }}><strong>Every action checked before it runs. Every run survives a crash without silently redoing anything. Every step on the record.</strong></div>
 
-An agent that does real work (writes code, runs commands, changes systems,
-calls APIs) needs more around it than a loop and tools.
-OmniCoreAgent is an **agent runtime** for Python. It includes the **harness**,
-the loop, tools, context, workspace and sub-agents around the model, and adds
-what running an agent for real needs: a policy on every action, a sandbox as
-the boundary for its commands, runs that survive a crash, budgets, and a record
-of every step. You use it from Python, from the command line, or as an HTTP
-server: one agent object, from a first script to a governed background worker,
-and onto a benchmark.
-[How it fits together](/docs/core-concepts/how-it-fits-together) walks one run
-through every layer.
+    <div style={{ display: "flex", flexWrap: "wrap", gap: "0.75rem", justifyContent: "center", alignItems: "center", marginBottom: "1.6rem" }}>
+      <a className="oca-btn-primary" href="/docs/getting-started/quickstart">Quickstart (2 min) →</a>
+      <a className="oca-btn-secondary" href="/docs/getting-started/tour">Take the 15-min Tour</a>
+      <a className="oca-btn-secondary" href="/docs/benchmarks">View Benchmarks</a>
+    </div>
+  </div>
 
-<Frame>
-  <img src="/assets/how-a-run-works.svg" alt="How a run works: your app calls OmniCoreAgent, which governs every action with a policy, a budget and a sandbox, talks to the model and to tools, and keeps the evidence of the run." />
-</Frame>
-
-<CardGroup cols={3}>
-  <Card title="It stays in bounds" icon="shield-check">
-    Before each action, the policy decides: **allow** it, **ask a person**, or
-    **refuse** it, and names the rule; the policy is on by default. Budgets on
-    tokens, cost, model calls and tool calls, once you set them, are checked
-    before a call is made, not added up after.
-  </Card>
-  <Card title="It picks up where it stopped" icon="rotate">
-    A run pauses for a person or a top-up and continues where it stopped; with
-    a durable store, even after a crash, in another process. It never silently
-    redoes an action it already started.
-  </Card>
-  <Card title="It's all on the record" icon="magnifying-glass-chart">
-    Every step is kept: what the model saw, what it did, what the policy
-    decided and who approved, what it cost, and outcomes that arrive later, to
-    review, evaluate and train on.
-  </Card>
-</CardGroup>
-
-And what every runtime for real work needs: sandboxes that are not given your
-keys, human approval, MCP, sub-agents, scheduled runs, an HTTP server, and the
-same agent on [Harbor and Terminal-Bench](/docs/how-to-guides/harbor).
-[How it compares](/docs/comparison).
-
-## Start in three steps
-
-<Steps>
-  <Step title="Install">
-    ```bash
+  <div style={{ maxWidth: "560px", margin: "0 auto 2rem" }}>
+    <CodeGroup>
+    ```bash pip
     pip install omnicoreagent
-    ```
-
-    Requires **Python 3.12–3.14**; check with `python --version`. On 3.10 or
-    3.11, the install stops and says so.
-  </Step>
-  <Step title="Set your model key">
-    ```bash
     export LLM_API_KEY=your_api_key_here
     ```
-  </Step>
-  <Step title="Build something">
+    ```bash uv
+    uv add omnicoreagent
+    export LLM_API_KEY=your_api_key_here
+    ```
+    </CodeGroup>
+  </div>
+
+  <div className="oca-kpi-grid">
+    <a href="/docs/benchmarks" style={{ textDecoration: "none" }} className="oca-kpi-card">
+      <div className="oca-kpi-label">Terminal-Bench 2.0</div>
+      <div className="oca-kpi-value">90% vs 90%</div>
+      <div className="oca-kpi-sub">Zero accuracy tax on official ops tasks at +1.2¢/task governance overhead.</div>
+    </a>
+    <a href="/docs/benchmarks" style={{ textDecoration: "none" }} className="oca-kpi-card">
+      <div className="oca-kpi-label">Governed Ops Suite</div>
+      <div className="oca-kpi-value">10/10 vs 2/10</div>
+      <div className="oca-kpi-sub">+80 pts pass rate over an ungoverned loop with 0 policy or secret violations.</div>
+    </a>
+    <a href="/docs/core-concepts/durable-runs" style={{ textDecoration: "none" }} className="oca-kpi-card">
+      <div className="oca-kpi-label">Real SIGKILL (-9)</div>
+      <div className="oca-kpi-value">0 / 3 Dupes</div>
+      <div className="oca-kpi-sub">Per-tool WAL checkpoints never silently repeat non-idempotent side effects.</div>
+    </a>
+    <a href="/docs/core-concepts/code-mode" style={{ textDecoration: "none" }} className="oca-kpi-card">
+      <div className="oca-kpi-label">Monty Code Mode</div>
+      <div className="oca-kpi-value">20× Cheaper</div>
+      <div className="oca-kpi-sub">$0.0064 vs $0.1283 on large-payload triage with mid-script approvals.</div>
+    </a>
+  </div>
+
+  <div style={{ margin: "2.25rem 0" }}>
+    <Frame caption="How one run flows through OmniCoreAgent: policy, pre-call budget holds, sandboxes, per-tool WAL checkpoints, and full trajectories.">
+      <img
+        className="block dark:hidden"
+        src="/assets/how-a-run-works-light.svg"
+        alt="How a run works in OmniCoreAgent"
+      />
+      <img
+        className="hidden dark:block"
+        src="/assets/how-a-run-works-dark.svg"
+        alt="How a run works in OmniCoreAgent"
+      />
+    </Frame>
+  </div>
+
+  <div style={{ margin: "3rem 0" }}>
+    <h2>One runtime, four layers</h2>
+    <div className="oca-section-lead">OmniCoreAgent includes the complete <strong>harness</strong> around the model (tools, MCP, Monty code mode, skills, workspace memory, sub-agents) and builds the production control plane directly into the loop. <a href="/docs/core-concepts/how-it-fits-together">Walk one run end to end →</a></div>
     <CardGroup cols={2}>
-      <Card title="Quickstart — 5 minutes" icon="bolt" href="/docs/getting-started/quickstart">
-        An agent, a tool, a memory, and the evidence of its run.
+      <Card title="Control before every action" icon="shield-check" href="/docs/core-concepts/policies">
+        Every tool, MCP server, sandbox command, and network request is checked against a hashed policy (<code>allow</code>, <code>ask</code>, <code>deny</code>) and held against pre-call dollar/token budgets before execution.
       </Card>
-      <Card title="Tour — 15 minutes" icon="map" href="/docs/getting-started/tour">
-        A policy that asks a person, a sandbox, a budget.
+      <Card title="Crash-safe durable runs" icon="rotate" href="/docs/core-concepts/durable-runs">
+        Runs pause for human approvals or budget top-ups and survive <code>SIGKILL (-9)</code> across restarts using per-tool write-ahead logging—never silently repeating non-idempotent actions.
+      </Card>
+      <Card title="Governed operational memory" icon="brain" href="/docs/core-concepts/workspace-memory">
+        Opt-in <code>MEMORY.md</code> and <code>memory/*.md</code> protected against OWASP ASI06 prompt-injection poisoning, consolidated automatically by a nightly <code>ReflectionWorker</code> behind developer approval.
+      </Card>
+      <Card title="Every step on the record" icon="magnifying-glass-chart" href="/docs/how-to-guides/read-a-run">
+        Redacted step-by-step trajectories, delayed <code>record_outcome</code> rewards, <code>training_records</code>, and export to OTLP, LangSmith, Opik, JSONL, and Harbor (ATIF).
       </Card>
     </CardGroup>
-  </Step>
-</Steps>
+  </div>
 
-## See it
+  <div style={{ margin: "3rem 0" }}>
+    <h2>See it handle a live incident</h2>
+    <div className="oca-section-lead">Watch the <a href="https://github.com/omnirexflora-labs/omnicoreagent-steward-demo">Autonomous Breach Containment Steward</a> run end to end—Redis Streams DLQ + deduplication, Monty <code>run_code</code> over 10,000 log lines, a compromised MCP server blocked by policy, a pre-action <code>ASK</code> gate with live override, and real OS <code>SIGKILL (-9)</code> recovery with zero duplicate key rotations.</div>
+    <Tabs>
+      <Tab title="Live Terminal Demo">
+        <Frame caption="Autonomous Breach Containment Steward running locally on OmniCoreAgent.">
+          <img
+            src="/assets/steward-demo.gif"
+            alt="OmniCoreAgent Live Demo: Redis Streams DLQ, Monty Code Mode, poisoned MCP PolicyDeniedError, pre-action ASK override, real SIGKILL recovery, and benchmarks."
+          />
+        </Frame>
+      </Tab>
+      <Tab title="Reproducible Benchmarks">
+        <Frame caption="Zero-LLM-judge benchmark comparison holding gpt-6.1-terra constant.">
+          <img
+            src="/assets/benchmarks-chart.svg"
+            alt="OmniCoreAgent Benchmark Summary: 90% parity on Terminal-Bench 2.0 and 10/10 vs 2/10 on the Governed Ops Suite."
+          />
+        </Frame>
+      </Tab>
+    </Tabs>
+  </div>
 
-```python
-import asyncio
-from omnicoreagent import OmniCoreAgent, ToolRegistry
+  <div style={{ margin: "3rem 0" }}>
+    <h2>Feel the difference in 35 lines</h2>
+    <div className="oca-section-lead">One agent with a pre-action <code>ask</code> policy gate, a pre-held <code>$0.25</code> dollar budget, human argument override on resume, and a trace-backed outcome:</div>
+    <CodeGroup>
+    ```python Governed refund (Python)
+    import asyncio
+    from omnicoreagent import OmniCoreAgent, ToolRegistry
+    from omnicoreagent.governance import PolicyEffect, PolicyRule, build_default_policy
 
-tools = ToolRegistry()
+    tools = ToolRegistry()
 
-@tools.register_tool("lookup_order")
-def lookup_order(order_id: str) -> dict:
-    """Look an order up in the application's own store."""
-    return {"order_id": order_id, "status": "shipped", "carrier": "DHL"}
+    @tools.register_tool("issue_refund")
+    def issue_refund(order_id: str, amount: float) -> dict:
+        """Refund an order in the billing store."""
+        return {"order_id": order_id, "refunded": amount}
 
-agent = OmniCoreAgent(
-    name="support",
-    system_instruction="You answer questions about orders, using the tools. Answer in plain text.",
-    model_config={"provider": "openai", "model": "gpt-5.6-terra"},
-    local_tools=tools,
-)
+    policy = build_default_policy("interactive-dev")
+    policy.rules.ask.append(
+        PolicyRule(
+            rule_id="ask_before_refund",
+            effect=PolicyEffect.ASK,
+            capability="tool.local.call",
+            target={"tool_name": "issue_refund"},
+            reason="Refunds require human approval.",
+        )
+    )
 
-async def main():
-    result = await agent.run("Where is order 1042?", session_id="customer-7")
-    print(result["response"])
+    agent = OmniCoreAgent(
+        name="support",
+        system_instruction="You handle order refunds using the tools. Answer in plain text.",
+        model_config={"provider": "openai", "model": "gpt-5.4-mini"},
+        local_tools=tools,
+        agent_config={
+            "governance_config": {
+                "enabled": True,
+                "policy": policy,
+                "budgets": {"request": [{"meter": "model_cost_usd", "limit": 0.25}]},
+            }
+        },
+    )
 
-    trajectory = await agent.get_trajectory(result["trace_id"])
-    for step in trajectory["steps"]:
-        for call in step["tool_calls"]:
-            print(step["step"], call["tool_name"], call["arguments"], "->", call["observation"]["content"])
+    async def main():
+        # Pauses cleanly before issue_refund under a pre-held $0.25 cap.
+        result = await agent.run("Refund order 1042 for $42.", session_id="customer-7")
+        approval = result["approvals"][0]
+        print(result["status"], approval["tool_name"], approval["arguments"])
 
-    await agent.cleanup()
+        # Approve while overriding the amount, then resume from checkpoint.
+        await agent.resolve_approval(
+            result["run_id"],
+            approval["approval_id"],
+            decision="approve",
+            approver="alice",
+            arguments={"order_id": "1042", "amount": 30.0},
+        )
+        resumed = await agent.resume(result["run_id"])
+        print(resumed["status"], resumed["response"])
 
-asyncio.run(main())
-```
+        await agent.record_outcome(
+            resumed["run_id"], source="support-lead", reward=1.0, label="resolved"
+        )
+        await agent.cleanup()
 
-```text
-Order 1042 has shipped via DHL.
-1 lookup_order {'order_id': '1042'} -> {"tool_name": "lookup_order", "args": {"order_id": "1042"}, "status": "success", "data": {"order_id": "1042", "status": "shipped", "carrier": "DHL"}, "message": null}
-```
+    asyncio.run(main())
+    ```
+    ```text Output
+    awaiting_approval issue_refund {'order_id': '1042', 'amount': 42}
+    success Refunded order 1042 for $30.
+    ```
+    </CodeGroup>
+  </div>
 
-The second line is the run's **trajectory**: the step, the tool the model
-chose, its arguments, and exactly what the model received back.
-
-<Note>
-This agent is **governed by default**: the `permissive-dev` policy allowed its
-tool, and would have refused reading raw secrets, shell commands on the host,
-unrestricted network and package installs. There is no budget until you set
-one. The guardrail, privacy redaction and the trace are on too; see
-[the defaults](/docs/core-concepts/security-model#the-defaults).
-</Note>
-
-## Find your way
-
-<Tabs>
-  <Tab title="Build">
-    <CardGroup cols={2}>
-      <Card title="Tools" icon="toolbox" href="/docs/core-concepts/local-tools">
-        Your Python functions as tools, in parallel batches.
-      </Card>
-      <Card title="MCP servers" icon="plug" href="/docs/core-concepts/mcp">
-        stdio, SSE and streamable HTTP, with OAuth.
-      </Card>
-      <Card title="Code mode" icon="code" href="/docs/core-concepts/code-mode">
-        The model writes a program that calls your tools.
-      </Card>
-      <Card title="Skills" icon="wand-magic-sparkles" href="/docs/core-concepts/skills">
-        Packaged instructions and scripts the agent can use.
-      </Card>
-      <Card title="Memory" icon="database" href="/docs/core-concepts/memory">
-        Sessions in memory, Redis, Postgres or MongoDB.
-      </Card>
-      <Card title="Workspace files" icon="folder-tree" href="/docs/core-concepts/workspace-files">
-        Files for notes and artifacts, local, S3 or R2.
-      </Card>
-      <Card title="Context" icon="brain-circuit" href="/docs/core-concepts/context-engineering">
-        Long tasks without running out of context.
-      </Card>
-      <Card title="Sub-agents" icon="users" href="/docs/core-concepts/sub-agents">
-        Workers the lead agent spawns and reads back.
-      </Card>
-      <Card title="Models" icon="microchip" href="/docs/how-to-guides/models">
-        OpenAI, Anthropic, Gemini, Groq, DeepSeek, Ollama and more.
-      </Card>
-      <Card title="Events and streaming" icon="signal-stream" href="/docs/core-concepts/events">
-        Follow a run as it happens.
-      </Card>
-    </CardGroup>
-  </Tab>
-  <Tab title="Make it safe">
-    <CardGroup cols={2}>
-      <Card title="Security model" icon="shield-halved" href="/docs/core-concepts/security-model">
-        Policies — allow, ask, deny — over every capability.
-      </Card>
-      <Card title="Execution and sandboxes" icon="terminal" href="/docs/core-concepts/execution">
-        The execute tool, and where its commands run.
-      </Card>
-      <Card title="Sandbox providers" icon="box" href="/docs/how-to-guides/sandbox-providers">
-        Docker, E2B, Modal, Daytona, Vercel, your own, or local.
-      </Card>
-      <Card title="Guardrails" icon="shield" href="/docs/core-concepts/guardrails">
-        Prompt-injection screening on what the agent reads.
-      </Card>
-    </CardGroup>
-  </Tab>
-  <Tab title="Run it">
-    <CardGroup cols={2}>
-      <Card title="Durable runs and budgets" icon="rotate" href="/docs/core-concepts/durable-runs">
-        Approvals, top-ups, checkpoints, recovery after a crash.
-      </Card>
-      <Card title="Background agents" icon="clock" href="/docs/core-concepts/background-agents">
-        Scheduled and queued work, with retries and leases.
-      </Card>
-      <Card title="OmniServe" icon="server" href="/docs/how-to-guides/omniserve">
-        REST and SSE for runs, approvals, budgets and traces.
-      </Card>
-      <Card title="In a container" icon="docker" href="/docs/how-to-guides/agent-in-a-container">
-        Package and deploy an agent.
-      </Card>
-    </CardGroup>
-  </Tab>
-  <Tab title="See and improve">
-    <CardGroup cols={2}>
-      <Card title="Observability" icon="magnifying-glass-chart" href="/docs/how-to-guides/observability">
-        Trajectories, outcomes, training records, and exporters.
-      </Card>
-      <Card title="Headless runs" icon="terminal" href="/docs/how-to-guides/headless-runs">
-        `omnicoreagent run` for CI and scripts.
-      </Card>
-      <Card title="Harbor and Terminal-Bench" icon="flask" href="/docs/how-to-guides/harbor">
-        Run the agent on benchmark tasks; read every trial.
-      </Card>
-      <Card title="Configuration" icon="gear" href="/docs/how-to-guides/configuration">
-        Every setting, and the environment variables.
-      </Card>
-    </CardGroup>
-  </Tab>
-</Tabs>
-
-## Using an AI coding agent?
-
-<CardGroup cols={2}>
-  <Card title="Use these docs with AI tools" icon="sparkles" href="/docs/getting-started/use-docs-with-ai-tools">
-    Ask AI, `llms.txt`, copy as Markdown, the docs MCP server, Cursor and VS Code.
-  </Card>
-  <Card title="AGENTS.md" icon="map" href="https://github.com/omnirexflora-labs/omnicoreagent/blob/main/AGENTS.md">
-    A map of the repository for coding agents: what lives where, and how to work in it.
-  </Card>
-</CardGroup>
+  <div style={{ margin: "3rem 0 1rem" }}>
+    <h2>Explore the runtime</h2>
+    <Tabs>
+      <Tab title="Make it safe">
+        <CardGroup cols={3}>
+          <Card title="Policies" icon="scale-balanced" href="/docs/core-concepts/policies">
+            Allow, ask, and deny rules hashed before execution.
+          </Card>
+          <Card title="Approvals" icon="user-check" href="/docs/core-concepts/approvals">
+            Pause runs for human sign-off and argument overrides.
+          </Card>
+          <Card title="Budgets" icon="coins" href="/docs/core-concepts/budgets">
+            Pre-call holds on dollars, tokens, calls, and sandbox seconds.
+          </Card>
+          <Card title="Sandboxes" icon="cube" href="/docs/how-to-guides/sandbox-providers">
+            Docker, E2B, Modal, Daytona, Vercel, HTTP, and local boundaries.
+          </Card>
+          <Card title="Guardrails" icon="shield-halved" href="/docs/core-concepts/guardrails">
+            Prompt-injection scanning on inputs, tool results, and memory.
+          </Card>
+          <Card title="Privacy" icon="eye-slash" href="/docs/core-concepts/privacy">
+            Automatic PII and runtime credential scrubbing across traces.
+          </Card>
+        </CardGroup>
+      </Tab>
+      <Tab title="Run & operate">
+        <CardGroup cols={3}>
+          <Card title="Durable runs" icon="rotate-right" href="/docs/core-concepts/durable-runs">
+            Per-tool WAL checkpoints that survive SIGKILL without duplicates.
+          </Card>
+          <Card title="Background agents" icon="clock" href="/docs/core-concepts/background-agents">
+            Scheduled, manual, and event-driven durable background workers.
+          </Card>
+          <Card title="Event triggers" icon="bolt" href="/docs/core-concepts/events">
+            Redis Streams consumer groups, deduplication, DLQ, and streaming.
+          </Card>
+          <Card title="OmniServe" icon="server" href="/docs/how-to-guides/omniserve">
+            Production REST & SSE server with auth, rate limits, and replicas.
+          </Card>
+          <Card title="Stores & scale" icon="database" href="/docs/how-to-guides/stores-and-scale">
+            SQLite, PostgreSQL, Redis, MongoDB, S3, and R2 backends.
+          </Card>
+          <Card title="Headless CI & Harbor" icon="terminal" href="/docs/how-to-guides/harbor">
+            Run headless in CI or benchmark on Harbor & Terminal-Bench.
+          </Card>
+        </CardGroup>
+      </Tab>
+      <Tab title="Build & improve">
+        <CardGroup cols={3}>
+          <Card title="Local tools & MCP" icon="wrench" href="/docs/core-concepts/mcp">
+            Python functions and MCP servers unified in one catalog.
+          </Card>
+          <Card title="Monty Code Mode" icon="code" href="/docs/core-concepts/code-mode">
+            Sandboxed Python execution with mid-script approvals.
+          </Card>
+          <Card title="Workspace memory" icon="brain" href="/docs/core-concepts/workspace-memory">
+            Governed MEMORY.md and automatic nightly ReflectionWorker.
+          </Card>
+          <Card title="Sub-agents & profiles" icon="sitemap" href="/docs/core-concepts/sub-agents">
+            Parallel workers with narrower models, tools, and policies.
+          </Card>
+          <Card title="Observability" icon="chart-line" href="/docs/how-to-guides/observability">
+            Read-a-run trajectories, OTLP, LangSmith, Opik, and JSONL.
+          </Card>
+          <Card title="Outcomes & training" icon="graduation-cap" href="/docs/how-to-guides/outcomes-and-training">
+            Attach delayed rewards and read finished runs as training records.
+          </Card>
+        </CardGroup>
+      </Tab>
+    </Tabs>
+  </div>
+</div>

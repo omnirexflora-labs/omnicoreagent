@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 370" width="980" height="370" font-family="Inter, -apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+  <title>How a run works in OmniCoreAgent (Dark)</title>
+  <desc>Your application calls OmniCoreAgent. The runtime governs every action with policy, pre-call budget holds, sandboxes, and durable per-tool checkpoints, talks to models and tools (local, MCP, Monty code mode), and records trajectories, outcomes, and operational memory.</desc>
+  <defs>
+    <marker id="arrow-d" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#94A3B8"/>
+    </marker>
+    <marker id="arrow-c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#4FE0D6"/>
+    </marker>
+    <linearGradient id="core-d" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8A45E6"/>
+      <stop offset="1" stop-color="#4C1D95"/>
+    </linearGradient>
+    <linearGradient id="bg-d" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0B1120"/>
+      <stop offset="1" stop-color="#111827"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="0" y="0" width="980" height="370" rx="18" fill="url(#bg-d)" stroke="#1E293B" stroke-width="1.5"/>
+
+  <!-- Your application -->
+  <rect x="26" y="130" width="152" height="92" rx="14" fill="#162033" stroke="#334155" stroke-width="1.5"/>
+  <text x="102" y="168" text-anchor="middle" font-size="16" font-weight="700" fill="#F8FAFC">Your App</text>
+  <text x="102" y="191" text-anchor="middle" font-size="12" fill="#94A3B8">Python · CLI · HTTP</text>
+  <text x="102" y="209" text-anchor="middle" font-size="11" fill="#4FE0D6">Redis Streams · Cron</text>
+
+  <!-- The Runtime -->
+  <rect x="224" y="48" width="346" height="248" rx="16" fill="url(#core-d)" stroke="#A673F5" stroke-opacity="0.45" stroke-width="1.5"/>
+  <text x="397" y="84" text-anchor="middle" font-size="19" font-weight="700" fill="#FFFFFF">OmniCoreAgent Runtime</text>
+  <text x="397" y="106" text-anchor="middle" font-size="12" fill="#E9D5FF">harness · MEMORY.md · workspace · guardrail</text>
+
+  <rect x="240" y="124" width="98" height="60" rx="10" fill="#0F172A" fill-opacity="0.34" stroke="#E9D5FF" stroke-opacity="0.35"/>
+  <text x="289" y="149" text-anchor="middle" font-size="13.5" font-weight="700" fill="#FFFFFF">Policy</text>
+  <text x="289" y="168" text-anchor="middle" font-size="9.8" fill="#DDD6FE">allow · ask · deny</text>
+
+  <rect x="348" y="124" width="98" height="60" rx="10" fill="#0F172A" fill-opacity="0.34" stroke="#E9D5FF" stroke-opacity="0.35"/>
+  <text x="397" y="149" text-anchor="middle" font-size="13.5" font-weight="700" fill="#FFFFFF">Budget</text>
+  <text x="397" y="168" text-anchor="middle" font-size="10.5" fill="#DDD6FE">held pre-call</text>
+
+  <rect x="456" y="124" width="98" height="60" rx="10" fill="#0F172A" fill-opacity="0.34" stroke="#E9D5FF" stroke-opacity="0.35"/>
+  <text x="505" y="149" text-anchor="middle" font-size="13.5" font-weight="700" fill="#FFFFFF">Sandbox</text>
+  <text x="505" y="168" text-anchor="middle" font-size="10.5" fill="#DDD6FE">zero host keys</text>
+
+  <rect x="240" y="198" width="314" height="82" rx="10" fill="#0B1120" fill-opacity="0.52" stroke="#4FE0D6" stroke-opacity="0.55"/>
+  <text x="397" y="223" text-anchor="middle" font-size="13" font-weight="700" fill="#4FE0D6">Durable Per-Tool WAL Checkpoints</text>
+  <text x="397" y="244" text-anchor="middle" font-size="11.5" fill="#F8FAFC">pauses for approvals · survives SIGKILL (-9)</text>
+  <text x="397" y="262" text-anchor="middle" font-size="11.5" fill="#CBD5E1">never silently repeats non-idempotent side effects</text>
+
+  <!-- Model & Tools -->
+  <rect x="618" y="54" width="154" height="88" rx="14" fill="#162033" stroke="#334155" stroke-width="1.5"/>
+  <text x="695" y="91" text-anchor="middle" font-size="15.5" font-weight="700" fill="#F8FAFC">Models</text>
+  <text x="695" y="113" text-anchor="middle" font-size="10.8" fill="#94A3B8">OpenAI · Claude · Gemini</text>
+  <text x="695" y="129" text-anchor="middle" font-size="11" fill="#64748B">Groq · DeepSeek · Ollama</text>
+
+  <rect x="618" y="202" width="154" height="88" rx="14" fill="#162033" stroke="#334155" stroke-width="1.5"/>
+  <text x="695" y="239" text-anchor="middle" font-size="15.5" font-weight="700" fill="#F8FAFC">Tools &amp; Code</text>
+  <text x="695" y="261" text-anchor="middle" font-size="10.5" fill="#94A3B8">Python · MCP · Sub-agents</text>
+  <text x="695" y="277" text-anchor="middle" font-size="11" fill="#C084FC">Monty run_code · Skills</text>
+
+  <!-- Evidence & Learning -->
+  <rect x="816" y="48" width="140" height="248" rx="14" fill="#131B2E" stroke="#4FE0D6" stroke-opacity="0.6" stroke-width="1.5"/>
+  <text x="886" y="82" text-anchor="middle" font-size="15.5" font-weight="700" fill="#4FE0D6">Evidence</text>
+  <text x="886" y="112" text-anchor="middle" font-size="12" fill="#E2E8F0">Redacted traces</text>
+  <text x="886" y="134" text-anchor="middle" font-size="12" fill="#E2E8F0">Delayed outcomes</text>
+  <text x="886" y="156" text-anchor="middle" font-size="12" fill="#E2E8F0">Training records</text>
+  <text x="886" y="178" text-anchor="middle" font-size="12" font-weight="600" fill="#C084FC">ReflectionWorker</text>
+  <line x1="836" y1="198" x2="936" y2="198" stroke="#334155"/>
+  <text x="886" y="222" text-anchor="middle" font-size="11.5" fill="#94A3B8">OTLP · LangSmith</text>
+  <text x="886" y="242" text-anchor="middle" font-size="11.5" fill="#94A3B8">Opik · JSONL</text>
+  <text x="886" y="262" text-anchor="middle" font-size="11.5" fill="#94A3B8">Harbor (ATIF)</text>
+
+  <!-- Arrows -->
+  <line x1="180" y1="176" x2="220" y2="176" stroke="#94A3B8" stroke-width="2" marker-end="url(#arrow-d)" marker-start="url(#arrow-d)"/>
+  <line x1="572" y1="108" x2="614" y2="98" stroke="#94A3B8" stroke-width="2" marker-end="url(#arrow-d)" marker-start="url(#arrow-d)"/>
+  <line x1="572" y1="236" x2="614" y2="246" stroke="#94A3B8" stroke-width="2" marker-end="url(#arrow-d)" marker-start="url(#arrow-d)"/>
+  <path d="M774,98 C796,98 796,108 812,108" fill="none" stroke="#4FE0D6" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#arrow-c)"/>
+  <path d="M774,246 C796,246 796,236 812,236" fill="none" stroke="#4FE0D6" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#arrow-c)"/>
+
+  <text x="490" y="336" text-anchor="middle" font-size="13" font-weight="500" fill="#94A3B8">Every action is policy-checked, pre-budgeted, crash-safe, and on the record.</text>
+</svg>

@@ -59,7 +59,7 @@ omniserve run --agent my_agent.py --port 8771
 
 ==================================================
 OmniServe
-OmniCoreAgent 0.5.0
+OmniCoreAgent 0.7.0
 ==================================================
 Agent: support
 Server: http://0.0.0.0:8771
@@ -448,6 +448,16 @@ creating, changing, pausing, resuming or deleting a task is
 so a `DELETE` is refused with a `403` (below). Allow them for the operators
 you trust ([policy reference](/docs/reference/policy)).
 
+<Tip title="Automatic nightly reflection">
+When serving an agent configured with `workspace_memory={"enabled": True}` while
+`OMNICOREAGENT_BACKGROUND_ENABLED=true` and `OMNICOREAGENT_BACKGROUND_START_WORKER=true`
+(both `true` by default), OmniServe automatically registers and schedules the
+agent's nightly `<agent_id>__reflection` worker (for example,
+`default__reflection` on its cron schedule) so operational lessons consolidate
+into `MEMORY.md` behind developer approval. See
+[Workspace memory and reflection](/docs/core-concepts/workspace-memory).
+</Tip>
+
 ### A task store that survives restarts
 
 Tasks, runs, attempts, leases and retries live in the background task
@@ -755,21 +765,23 @@ background API and its worker run with an in-memory task store.
 
 A durable task store; pick one backend:
 
-```bash
+<CodeGroup>
+```bash SQL (SQLite / Postgres / MySQL)
 export OMNICOREAGENT_BACKGROUND_TASK_STORE=sql
 export OMNICOREAGENT_BACKGROUND_TASK_STORE_URL=sqlite:///.omnicoreagent/background.db
 ```
 
-```bash
+```bash Redis
 export OMNICOREAGENT_BACKGROUND_TASK_STORE=redis
 export OMNICOREAGENT_BACKGROUND_TASK_STORE_URL=redis://localhost:6379/0
 ```
 
-```bash
+```bash MongoDB
 export OMNICOREAGENT_BACKGROUND_TASK_STORE=mongodb
 export OMNICOREAGENT_BACKGROUND_TASK_STORE_URI=mongodb://localhost:27017
 export OMNICOREAGENT_BACKGROUND_TASK_STORE_DATABASE=omnicoreagent
 ```
+</CodeGroup>
 
 SQL needs `omnicoreagent[postgres]` (SQLAlchemy, for SQLite too), Redis
 `omnicoreagent[redis]`, MongoDB `omnicoreagent[mongodb]`. `omniserve config
@@ -937,7 +949,7 @@ and the like, in any subfolder) and the configured workspace folder (at the root
 image (the image copies the build context); an existing one that does not exclude
 `**/.env` is named. The
 generated Dockerfile installs `omnicoreagent[serve]`, pinned to the
-release that generated it (`==0.5.0`), on
+release that generated it (`==0.7.0`), on
 `python:3.12-slim`, copies the build context to `/app`, runs as a non-root
 user, checks `/health`, and keeps the workspace in `/tmp/workspace` (gone
 with the container unless you mount a volume). Its `HEALTHCHECK` allows a

@@ -1,13 +1,14 @@
 ---
 title: Upgrading
-description: 'From 0.3 to 0.4, through each 0.4 release, and from 0.4 to 0.5.0: what runs unchanged, what was removed, and the defaults that changed'
+description: 'From 0.3 to 0.4, 0.4 to 0.5.0, 0.5 to 0.6.0, and 0.6 to 0.7.0: what runs unchanged, what was removed, and the defaults and schemas that changed'
 icon: 'arrow-up-right-dots'
 ---
 
 # Upgrading
 
 Coming from 0.3, start here: sections 1 to 5 cover 0.3 to 0.4. Each later
-release has its own section below them, ending with *From 0.4 to 0.5.0*.
+release has its own section below them, through *From 0.5 to 0.6.0* and
+*From 0.6 to 0.7.0*.
 
 Most 0.3 code runs on 0.4 unchanged: an agent built from a name, an
 instruction, a model, local tools and MCP servers, `run()` and its result,
@@ -274,4 +275,50 @@ default profile, `permissive-dev`, refuses or asks about:
 | Relies on CORS credentials | Sent by default, to any origin | Off by default, never with `*` | List your front end in `OMNICOREAGENT_SERVE_CORS_ORIGINS` and set `OMNICOREAGENT_SERVE_CORS_CREDENTIALS=true` |
 
 To keep 0.4's behaviour exactly: `agent_config={"governance_config": {"enabled": False}}`.
+
+## From 0.5 to 0.6.0
+
+Most 0.5 code runs on 0.6.0 unchanged. 0.6.0 hardened the runtime under
+100-user load and failure testing; review the storage, serving, and metrics
+changes below before rolling out.
+
+<Warning>
+**Budget storage schema migration:** Do not run `0.5.x` and `0.6.0+` against
+the same SQL, Redis, or MongoDB store at the same time. Upgrade all replicas
+together so legacy 0.5.x budget counters migrate cleanly on first touch.
+</Warning>
+
+| Area | 0.5.x | 0.6.0 | What to do |
+|---|---|---|---|
+| **Budget storage layout** | One versioned JSON row/key per budget | Atomic per-meter storage: SQL adds `budget_meters`, `budget_holds`, and `budget_grants` tables; Redis uses `omnicoreagent_budget2:`; MongoDB uses `<collection>_budgets` | Roll out all processes to 0.6.0+ together; existing 0.5.x counters migrate automatically on first touch |
+| **Custom memory stores with budgets** | Read/write JSON counter blob | Must implement `apply_budget_change`, `get_budget_grant_history`, and `list_budget_holds` on `AbstractMemoryStore` (optional: `apply_budget_changes`, `get_budget_states`, and `batches_budget_changes = True` for multi-scope batching) | Implement the three methods on custom stores that enforce budgets; without them, budgets stay disabled on that store |
+| **Custom `store_message` failures** | SQL/Redis/MongoDB logged and returned | Raises on write failure so runs fail visibly rather than dropping history | Ensure custom memory stores raise from `store_message` when writes fail |
+| **OmniServe admission cap** | Admitted unbounded concurrent runs | Caps each process at **24 concurrent runs** (`/run`, `/run/sync`, `/runs/{run_id}/resume`, `/background/tasks/{task_id}/run`); excess requests wait up to 5 s, then return `503` with `Retry-After` | Retry on `503` in callers, scale out with one replica per core behind a load balancer sharing one store, or set `OMNICOREAGENT_SERVE_MAX_CONCURRENT_RUNS=0` (and tune `OMNICOREAGENT_SERVE_RUN_ADMISSION_WAIT`) |
+| **OmniServe automatic recovery** | Orphaned or approved runs waited for a manual `resume` | Sweeps every 30 s for orphaned runs and approved/budget-decided runs unresumed past `OMNICOREAGENT_SERVE_ORPHAN_SWEEP_DECIDED_GRACE_SECONDS` (30 s default) | Nothing unless you manage resumes externally; disable with `OMNICOREAGENT_SERVE_ORPHAN_SWEEP_ENABLED=false` |
+| **`/prometheus` duration metric** | Rolling 1,000-request window with non-standard `_avg` | Cumulative Prometheus histogram (`_bucket`, `_sum`, `_count`) since startup; `_avg` removed; adds run, resume, model, budget, approval, and admission counters | Update Grafana/Prometheus queries from `_avg` to `_sum / _count` |
+| **Local trace archive format** | One body file per finished trace | Appends bodies into hourly segment files (`bodies/segments/<hour>-<writer>.seg`) with fixed 256 lock files | Nothing — 0.5.x archives remain readable and prunable without rewriting |
+| **Timeout / failure side-effect reporting** | Timed-out background retries could start a fresh attempt; `504`/errors lacked side-effect lists | Background timeout retries resume the existing run; failed/timed-out runs and OmniServe `504` responses include `side_effects`; `run_summary` adds `whole_run` | Read `side_effects` before starting a replacement run after a failure |
+
+<Note>
+If you are upgrading directly from `0.5.0` (skipping `0.5.1`), note two 0.5.1
+validation changes: the `local` sandbox provider now refuses `network_policy:
+deny` and `image` at agent construction time, and two agents sharing one local
+telemetry file must agree on `retention_days`.
+</Note>
+
+## From 0.6 to 0.7.0
+
+Most 0.6 code runs on 0.7.0 unchanged. Check the Daytona SDK upgrade and the
+bounded `read_artifact` default if you use either feature, then opt into the new
+event-trigger and workspace-memory capabilities when ready.
+
+| Area | 0.6.x | 0.7.0 | What to do |
+|---|---|---|---|
+| **Daytona sandbox SDK** | Daytona SDK v1 | `DaytonaSandboxRuntime` requires `daytona>=2.0.0,<3` (`client.v2.create`/`delete`, `sandbox.exec`, `sandbox.fs.write_bytes`/`read_bytes`) | Upgrade the extra: `pip install -U "omnicoreagent[daytona]"` (or `uv add "omnicoreagent[daytona]"`) |
+| **`read_artifact` size ceiling** | Returned full artifact in one call | Defaults to `32,000` characters with `offset` pagination and enforces a hard `64,000`-character ceiling | Update any custom prompts or scripts expecting unbounded single-call artifact reads to pass `offset` |
+| **Native event-driven triggers (`omnicoreagent[events]`)** | Scheduled and manual background runs only | Optional `omnicoreagent.events` package (`RedisStreamTrigger`, `EventRunBridge`, `EventEnvelope`, `TriggerConfig`, `DeadLetterRecord`, `PermanentEventError`) plus idempotent `TriggerType.EVENT` / `BackgroundAgentManager.enqueue_event_run(...)` across all stores | Install `pip install "omnicoreagent[events]"` when subscribing agents to Redis Streams with consumer groups and DLQ |
+| **Workspace memory & `ReflectionWorker`** | Session memory and workspace files only | Opt-in governed `MEMORY.md` + `memory/*.md` (`WorkspaceMemoryConfig(enabled=True)`) with `write_policy="deny"`, size caps (`200` lines / `24 KiB`), injection screening, and automatic midnight `ReflectionWorker` (`0 0 * * *` UTC) behind developer approval | Opt-in only — existing agents are unaffected until you set `workspace_memory=WorkspaceMemoryConfig(enabled=True)` ([Workspace memory](/docs/core-concepts/workspace-memory)) |
+| **Long-loop context truncation & Harbor** | Long tool loops could drop the active user instruction; Harbor containers needed Python 3.12 preinstalled | `AgentLoopContextManager` retains the active user turn during truncation; Harbor raises `tool_offload` thresholds (`8,000` tokens / `32 KB`) and provisions Python 3.12 via `uv` when containers ship Python `<3.12` | Nothing — automatic improvement |
+
+See the full [Changelog](/docs/changelog) for every fix and detail.
 

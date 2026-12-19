@@ -1,66 +1,93 @@
 ---
 title: Models
-description: 'Nine providers through one model_config and one key: OpenAI, Anthropic, Gemini, Groq, DeepSeek, Mistral, Azure OpenAI, OpenRouter and Ollama'
+description: 'Nine providers through one model_config and one key: OpenAI, Anthropic, Gemini, Groq, DeepSeek, Mistral, Azure OpenAI, OpenRouter, and Ollama'
 icon: 'microchip'
 ---
 
 # Models
 
-The model is two lines of `model_config` — a provider and a model name — and
-the key is always `LLM_API_KEY`. By the end of this page your agent will run on
-the provider you choose, with the settings you choose, and you will have seen
-what was actually sent.
+Every model in OmniCoreAgent is configured through `model_config` — a `provider`, a `model` name, and optional generation or endpoint settings — authenticated by one environment variable: `LLM_API_KEY`. Switch providers without changing tools, streaming, memory, governance, or traces.
 
 ## Pick a provider
 
-```python
-# OpenAI
-model_config = {"provider": "openai", "model": "gpt-5.4"}
-
-# Anthropic
-model_config = {"provider": "anthropic", "model": "claude-sonnet-5"}
-
-# Google Gemini
-model_config = {"provider": "gemini", "model": "gemini-3.8-flash"}
-
-# Groq
-model_config = {"provider": "groq", "model": "openai/gpt-oss-120b"}
-
-# DeepSeek
-model_config = {"provider": "deepseek", "model": "deepseek-chat"}
-
-# Mistral AI
-model_config = {"provider": "mistral", "model": "mistral-small-latest"}
-
-# Azure OpenAI
-model_config = {"provider": "azure", "model": "gpt-5.4"}
-
-# OpenRouter: the provider's own name for the model
-model_config = {"provider": "openrouter", "model": "anthropic/claude-sonnet-5"}
-
-# Ollama, on your machine: no key needed
-model_config = {"provider": "ollama", "model": "llama3.1:8b", "ollama_host": "http://localhost:11434"}
-```
+Set `LLM_API_KEY` once for any hosted provider (Ollama runs locally and needs no key):
 
 ```bash
 export LLM_API_KEY=your_api_key_here
 ```
 
+Choose a provider configuration:
+
+<CodeGroup>
+```python OpenAI
+# Fast, low-cost default for tool-heavy agents
+model_config = {"provider": "openai", "model": "gpt-5.4-mini"}
+
+# Balanced general-purpose model
+model_config = {"provider": "openai", "model": "gpt-5.4"}
+
+# High-capability reasoning and coding
+model_config = {"provider": "openai", "model": "gpt-5.6-terra"}
+
+# Frontier flagship reasoning
+model_config = {"provider": "openai", "model": "gpt-6.1-terra"}
+```
+
+```python Anthropic
+model_config = {"provider": "anthropic", "model": "claude-sonnet-5"}
+```
+
+```python Gemini
+model_config = {"provider": "gemini", "model": "gemini-3.8-flash"}
+```
+
+```python Groq & DeepSeek
+# Groq
+model_config = {"provider": "groq", "model": "openai/gpt-oss-120b"}
+
+# DeepSeek
+model_config = {"provider": "deepseek", "model": "deepseek-chat"}
+```
+
+```python Mistral
+model_config = {"provider": "mistral", "model": "mistral-small-latest"}
+```
+
+```python Azure & OpenRouter
+# Azure OpenAI
+model_config = {"provider": "azure", "model": "gpt-5.4"}
+
+# OpenRouter (use the provider-prefixed model name)
+model_config = {"provider": "openrouter", "model": "anthropic/claude-sonnet-5"}
+```
+
+```python Ollama (Local)
+# No LLM_API_KEY required
+model_config = {
+    "provider": "ollama",
+    "model": "llama3.1:8b",
+    "ollama_host": "http://localhost:11434",
+}
+```
+</CodeGroup>
+
 <Note>
-Only the OpenAI configuration was run for this page. The others are shown as
-configuration; check the model name against your provider's current list.
+Only the OpenAI configuration was executed live for the sample outputs on this page. All other providers are shown as configuration examples — verify exact model slugs against your provider's current catalog.
 </Note>
 
-| If you want | Try |
+| Goal | Recommended models |
 |---|---|
-| The strongest reasoning | OpenAI `gpt-5.6-terra`, Anthropic `claude-sonnet-5` |
-| Fast and cheap | OpenAI `gpt-5.4-mini`, Groq `openai/gpt-oss-120b`, Gemini `gemini-3.8-flash` |
+| Frontier reasoning and complex tasks | OpenAI `gpt-6.1-terra`, `gpt-5.6-terra`, Anthropic `claude-sonnet-5` |
+| Balanced quality and speed | OpenAI `gpt-5.4` |
+| Fast and cost-efficient | OpenAI `gpt-5.4-mini`, Groq `openai/gpt-oss-120b`, Gemini `gemini-3.8-flash` |
 | Low cost | DeepSeek `deepseek-chat`, Mistral `mistral-small-latest` |
-| Data that stays on your machine | Ollama |
-| Many providers behind one key | OpenRouter |
-| Your company's Azure tenancy | Azure OpenAI |
+| Local / air-gapped execution | Ollama (`llama3.1:8b` or any tool-capable local model) |
+| Multiple providers behind one key | OpenRouter |
+| Enterprise Azure tenancy | Azure OpenAI |
 
-## Set the model's parameters
+## Set model parameters
+
+Pass `model_config` as a plain `dict` or a typed `ModelConfig` dataclass (`from omnicoreagent.core.runtime.config import ModelConfig`). Every model call records the serving model, sent settings, token counts, and estimated cost in the run's trajectory:
 
 ```python
 import asyncio
@@ -97,66 +124,58 @@ settings sent: {'model': 'openai/gpt-5.4-mini', 'temperature': 0.2, 'max_tokens'
 tokens: {'input': 1447, 'output': 35, 'total': 1482, 'cached_input': 1024} | cost: 0.0005515499999999999
 ```
 
-Every model call's trace records the model the provider says served it, the
-settings that were sent, the tokens, and an estimated cost (from LiteLLM's
-price table, not your invoice).
+Estimated cost is computed from LiteLLM's price table (useful for tracking and pre-call budgets, not a replacement for your provider invoice).
 
 ## How it works
 
-- **One route: LiteLLM.** `provider` and `model` become LiteLLM's
-  `"<provider>/<model>"` (`openai/gpt-5.4-mini` above). Every provider returns
-  the same turns to the runtime, so tools, streaming, memory and traces work
-  the same on all of them.
-- **One key.** `LLM_API_KEY` is read when the agent starts (its first run)
-  and handed to the provider you named — whose own key variable you never set. An agent can carry its own instead — `"api_key": "..."`
-  in its `model_config` — for two providers in one process. Keys are never
-  written into a trace. Ollama needs none.
-- **Settings are sent as given.** Nothing is added for you: with no
-  `max_tokens`, the provider's own limit applies (with a
-  [budget](/docs/core-concepts/durable-runs), a call is held to 4,096 output
-  tokens). If a model refuses a setting by name — for example
-  `temperature` on a reasoning model — the call is retried once without it,
-  the setting is not sent again to that model, and the retry is recorded on
-  the model call (`facts["retries"]`, with the setting under `dropped`).
-- **Transient failures are retried** — a 429, a 500, 502, 503, 504 or 529,
-  a timeout, a dropped connection — up to three times, with exponential
-  backoff and jitter. When the provider sends `Retry-After` (seconds or an
-  HTTP date), the wait is at least that long, up to 60 seconds. A wait that
-  would pass the run's deadline is not started: the run fails at once with
-  the provider's error. Any other 4xx, a wrong key, an empty account or an
-  unknown model is not retried: the run ends at once with the reason. A
-  streamed call is not retried, since its text was already delivered.
+- **One route: LiteLLM.** `provider` and `model` map to LiteLLM's `"<provider>/<model>"` format (for example, `openai/gpt-5.4-mini`). Every provider returns the same normalized turns, so native tools, streaming, memory, governance, and traces behave identically.
+- **One key.** `LLM_API_KEY` is read on the agent's first run and routed to the configured provider — you never set provider-specific key variables. To run two providers in one process, pass `"api_key": "..."` inside an agent's `model_config`. Keys are never written to traces, and Ollama requires none.
+- **Settings are sent as given.** With a `dict` `model_config` and no `max_tokens`, the provider's default applies (under a [budget](/docs/core-concepts/durable-runs), calls are capped at 4,096 output tokens). If a model rejects a parameter by name — such as `temperature` on a reasoning model — the runtime retries once without it, caches it as unsupported for that model, and records the dropped parameter in `facts["retries"]`.
+- **Transient failures retry automatically.** HTTP `429`, `500`, `502`, `503`, `504`, `529`, timeouts, and dropped connections retry up to three times with exponential backoff and jitter. When a provider sends `Retry-After` (seconds or HTTP date), the wait is at least that long (capped at 60 s). A retry that would exceed the run's deadline fails immediately. Other `4xx` errors (invalid key, exhausted credits, unknown model) fail immediately without retrying. Streamed calls are not retried once text has begun streaming.
 
 ## Thinking and reasoning models
 
-Thinking models return data with each turn that must be sent back unchanged on
-the next request, or a multi-step tool loop fails on its next step. OmniCoreAgent
-keeps it with the turn and sends it back to the provider that issued it:
+Thinking models return continuation metadata with each turn that must be sent back unmodified on the next request, or multi-step tool loops break. OmniCoreAgent preserves and replays it automatically:
 
-| Provider | Data kept and returned |
-|----------|------------------------|
+| Provider | Continuation data preserved |
+|---|---|
 | `anthropic` (extended thinking) | Signed `thinking` and `redacted_thinking` blocks |
-| `gemini` (thinking models) | The thought signature on each tool call |
-| `openrouter` (Claude, Gemini, and others) | `reasoning_details`, returned at the top level of the assistant message |
+| `gemini` (thinking models) | Thought signature on each tool call |
+| `openrouter` (Claude, Gemini, and others) | Top-level `reasoning_details` on assistant messages |
 
-This works with `run()` and `stream()`, across runs in the same session (the
-data is kept in stored history), and after context compression. Other
-providers receive exactly the fields they always did. Enable thinking with the
-provider's usual setting, for example:
+This works across `run()` and `stream()`, across turns in stored session history, and after context compression. Enable reasoning effort directly in `model_config`:
 
 ```python
-model_config = {"provider": "anthropic", "model": "claude-sonnet-5", "reasoning_effort": "low"}
+model_config = {
+    "provider": "anthropic",
+    "model": "claude-sonnet-5",
+    "reasoning_effort": "low",
+}
 ```
 
-Memory privacy redaction never alters signatures or encrypted reasoning. If
-the readable thinking text contains personal data that redaction must change,
-the stored copy of that turn leaves the signed data out (and records
-`continuation_dropped`) instead of storing a signature the provider would
-reject; the running agent keeps its own copy.
+Memory privacy redaction never alters signatures or encrypted reasoning payloads. If redaction must modify readable thinking text before saving to memory, the stored copy omits the signed block (recording `continuation_dropped`) rather than saving a signature the provider would reject; the live run keeps its intact copy. Traces record only continuation counts and digests — never raw signatures or encrypted values — and record readable thinking text only under `capture="full"`.
 
-Traces record that continuation data was present (counts and a digest on each
-model call) and never store signatures or encrypted values; the thinking text
-itself is recorded only with `capture="full"`.
+## Token probabilities (`logprobs` and `top_logprobs`)
+
+When exporting runs for evaluation or RL/distillation trainers ([Outcomes and training](/docs/how-to-guides/outcomes-and-training)), ask the provider for chosen token probabilities with `logprobs` and `top_logprobs`, and turn on `record_token_details` in `telemetry_config`:
+
+```python
+from omnicoreagent import OmniCoreAgent
+
+agent = OmniCoreAgent(
+    name="trainer-collector",
+    system_instruction="Answer concisely in plain text.",
+    model_config={
+        "provider": "openai",
+        "model": "gpt-5.4-mini",
+        "logprobs": True,
+        "top_logprobs": 5,
+    },
+    telemetry_config={"record_token_details": True},
+)
+```
+
+`logprobs` and `top_logprobs` are passed through to the provider verbatim. If a provider or model rejects either parameter by name, the runtime drops it automatically on retry just like any other unsupported generation setting.
 
 ## Azure OpenAI and Ollama
 
@@ -168,11 +187,11 @@ itself is recorded only with `capture="full"`.
         "model": "gpt-5.4",
         "azure_endpoint": "https://your-resource.openai.azure.com",
         "azure_api_version": "2024-02-01",
-        "azure_deployment": "my-gpt-deployment",  # optional: calls this deployment instead of `model`
+        "azure_deployment": "my-gpt-deployment",  # optional: routes to this deployment instead of `model`
     }
     ```
 
-    The key is your Azure OpenAI key, in `LLM_API_KEY`.
+    Provide your Azure OpenAI key in `LLM_API_KEY`.
   </Tab>
   <Tab title="Ollama">
     ```python
@@ -183,90 +202,71 @@ itself is recorded only with `capture="full"`.
     }
     ```
 
-    Pull the model first (`ollama pull llama3.1:8b`). No `LLM_API_KEY` is
-    needed. Pick a model that supports tool calling: the agent offers tools on
-    every call.
+    Pull the model first (`ollama pull llama3.1:8b`). No `LLM_API_KEY` is required. Pick a model with tool-calling support because the runtime offers tools on every step.
   </Tab>
 </Tabs>
 
 ## Your own endpoint (`base_url`)
 
-A server that speaks a provider's API — vLLM, LM Studio, llama.cpp's server, a
-company gateway or a proxy — is reached by naming the provider whose API it
-speaks and giving its URL:
+Point any provider at a compatible server — vLLM, LM Studio, `llama.cpp`, a corporate AI gateway, or a proxy — by naming the API dialect in `provider` and passing `base_url`:
 
 ```python
 model_config = {
-    "provider": "openai",           # the API the server speaks
-    "model": "qwen3-coder-30b",     # the name the server knows the model by
+    "provider": "openai",              # the API dialect the server speaks
+    "model": "qwen3-coder-30b",        # model name expected by your server
     "base_url": "http://localhost:8000/v1",
 }
 ```
 
-- The URL is sent with each of this agent's calls, streamed or not. It does
-  not change the process environment, so two agents in one process can use
-  two endpoints.
-- The key is still `LLM_API_KEY`. A local server that checks no key accepts
-  any value: `export LLM_API_KEY=local`.
-- The URL is not recorded with the run's model settings (a URL can carry a
-  token).
-- A dollar budget needs a published price for the model name. A model with no
-  price is governed by the token and call limits: set a `model_tokens` or
-  `model_calls` budget, or `total_tokens_limit`, for it.
-- It works with any provider: `ollama` with `base_url` reaches Ollama on
-  another machine.
+- **Per-agent isolation:** `base_url` is sent on every call (streamed or non-streamed) as LiteLLM's `api_base` without mutating process environment variables, so multiple agents in the same process can target different endpoints.
+- **Authentication:** Uses `LLM_API_KEY` (or per-agent `api_key`). For local servers that do not check keys, set any placeholder such as `export LLM_API_KEY=local`.
+- **Trace safety:** `base_url` is never written into `request_settings` in traces because custom URLs can embed tokens or internal topology.
+- **Budgets on unpriced models:** Dollar budgets require a published price for the model name. For self-hosted or custom-named models, govern spend with `model_tokens`, `model_calls`, or `total_tokens_limit`.
+- **Works with every provider:** For example, `provider: "ollama"` with `base_url` reaches a remote Ollama host without modifying `OLLAMA_API_BASE`.
 
-## Options
+## Options (`ModelConfig`)
 
-| Key | What it does |
-|---|---|
-| `provider` | Required. One of `openai`, `anthropic`, `gemini`, `groq`, `deepseek`, `mistral`, `azure`, `openrouter`, `ollama` — lowercase. |
-| `model` | Required. The provider's name for the model. |
-| `max_tokens` | Most output tokens per call (sent to OpenAI as `max_completion_tokens`). |
-| `temperature`, `top_p` | Sampling; set them only if the model supports them. |
-| `reasoning_effort` | For reasoning models, e.g. `"low"`, `"medium"`, `"high"`, or `"none"` where the model allows it. |
-| `logprobs`, `top_logprobs` | Ask for token probabilities, recorded for training use. |
-| `api_key` | This agent's key, instead of `LLM_API_KEY`. |
-| `azure_endpoint`, `azure_api_version`, `azure_deployment` | Azure OpenAI only. |
-| `ollama_host` | Ollama only: where the server listens. |
-| `base_url` | Another endpoint that speaks the provider's API (above). |
+You can pass `model_config` as a `dict` or construct `ModelConfig` directly from `omnicoreagent.core.runtime.config`:
 
-Other keys are accepted and ignored. See also the
-[OmniCoreAgent reference](/docs/reference/omnicoreagent).
+| Key | Type | Default (`ModelConfig`) | What it does |
+|---|---|---|---|
+| `provider` | `str` | Required | Lowercase provider: `openai`, `anthropic`, `gemini`, `groq`, `deepseek`, `mistral`, `azure`, `openrouter`, or `ollama`. |
+| `model` | `str` | Required | Model name understood by the provider or gateway. |
+| `max_tokens` | `int \| None` | `5000` (unset in `dict`) | Maximum output tokens per call (mapped to `max_completion_tokens` for OpenAI). |
+| `temperature` | `float \| None` | `None` | Sampling temperature; omit for reasoning models that reject it. |
+| `top_p` | `float \| None` | `None` | Nucleus sampling threshold. |
+| `reasoning_effort` | `str \| None` | `None` | Reasoning effort for thinking models (e.g. `"low"`, `"medium"`, `"high"`, or `"none"` where supported). |
+| `logprobs` | `bool \| None` | `None` | Request log-probabilities for chosen output tokens. |
+| `top_logprobs` | `int \| None` | `None` | Number of most likely alternative tokens to return per position when `logprobs=True`. |
+| `api_key` | `str \| None` | `None` | Per-agent API key overriding `LLM_API_KEY`. |
+| `base_url` | `str \| None` | `None` | Custom API endpoint sent per call (vLLM, LM Studio, gateways, proxies). |
+| `azure_endpoint` | `str \| None` | `None` | Azure OpenAI resource endpoint URL. |
+| `azure_api_version` | `str \| None` | `None` | Azure OpenAI API version string. |
+| `azure_deployment` | `str \| None` | `None` | Azure OpenAI deployment name (overrides `model` in the request route). |
+| `ollama_host` | `str \| None` | `None` | Local or remote Ollama server URL. |
+
+Unknown keys in a `dict` are ignored. See also the [OmniCoreAgent reference](/docs/reference/omnicoreagent).
 
 ## When things go wrong
 
 <AccordionGroup>
   <Accordion title="The first run in a process is slower than the rest">
-    The first model call loads the model client (LiteLLM), about 2 seconds on
-    a typical server and longer on a slow machine or a cold start. Later calls
-    in the same process do not pay it. OmniServe and the background manager
-    load it while they start, so no request pays it there.
+    The first model call lazily imports the model client (LiteLLM), taking about 2 seconds on a typical server and longer on a cold or loaded machine. Later calls in the same process do not pay this cost. OmniServe and `BackgroundAgentManager` warm it during startup so requests never wait on it.
   </Accordion>
   <Accordion title="ValueError: LLM_API_KEY not found in environment variables">
-    Raised by the first `run()` when the key is not set in the shell that runs
-    the script: `export LLM_API_KEY=...`. The runtime does not read `.env`
-    files itself; call `load_dotenv()` from `python-dotenv` at the top of your
-    script if your key is in one.
+    Raised on the first `run()` when `LLM_API_KEY` is missing from the shell environment (`export LLM_API_KEY=...`). OmniCoreAgent does not auto-load `.env` files — call `load_dotenv()` from `python-dotenv` at the top of your script if you store keys in `.env`.
   </Accordion>
-  <Accordion title="ValueError: Unsupported provider: OpenAI. Supported: openai, anthropic, groq, ollama, azure, gemini, deepseek, mistral, openrouter">
-    The provider name is lowercase and one of these nine. For another
-    OpenAI-compatible service, use `openrouter` if it is listed there.
+  <Accordion title="ValueError: Unsupported provider">
+    `provider` must be lowercase and one of `openai`, `anthropic`, `groq`, `ollama`, `azure`, `gemini`, `deepseek`, `mistral`, `openrouter`. For another OpenAI-compatible server, set `"provider": "openai"` with `"base_url"`, or use `openrouter`.
   </Accordion>
   <Accordion title="ValueError: model_config.model is required">
-    Name the model as well as the provider. (`model_config.provider is required`
-    is the same message for the provider.)
+    Both `provider` and `model` must be non-empty strings in `model_config`.
   </Accordion>
-  <Accordion title="The model call was refused: the provider rejected the API key (invalid_api_key). Fix the account; retrying will not help.">
-    The run ends with `status` `"error"` and this `response`. The key is
-    wrong, or it belongs to a different provider than `model_config["provider"]`.
-    An account out of credits reads `the provider account has no credits left
-    (insufficient_quota)` in the same place.
+  <Accordion title="The model call was refused: invalid_api_key or insufficient_quota">
+    The run ends with `status: "error"` and does not retry. Verify that `LLM_API_KEY` is valid, has credits, and belongs to the provider named in `model_config["provider"]`.
   </Accordion>
-  <Accordion title="The model call was refused: the provider does not serve the model … to this account">
-    The model name is misspelled, retired, or not available to your account.
-    Check it against the provider's model list, and that `provider` is the one
-    that serves it.
+  <Accordion title="The model call was refused: the provider does not serve the model">
+    The model slug is misspelled, deprecated, or unavailable to your account. Verify the exact name against your provider's current model list.
   </Accordion>
 </AccordionGroup>
 
@@ -274,15 +274,15 @@ Other keys are accepted and ignored. See also the
 
 <CardGroup cols={2}>
   <Card title="Quickstart" icon="bolt" href="/docs/getting-started/quickstart">
-    A tool, a memory and a trace, in five minutes.
+    A tool, a memory, and a trace in five minutes.
   </Card>
   <Card title="Budgets and durable runs" icon="rotate" href="/docs/core-concepts/durable-runs">
-    Put a price on runs, checked before every model call.
+    Enforce pre-call spend limits and survive crashes cleanly.
   </Card>
   <Card title="Streaming and events" icon="signal-stream" href="/docs/core-concepts/events">
-    Show the answer as the model writes it.
+    Stream text deltas and tool calls as the run executes.
   </Card>
   <Card title="Configuration" icon="gear" href="/docs/how-to-guides/configuration">
-    Every setting of an agent in one place.
+    Every agent, runtime, and server setting in one place.
   </Card>
 </CardGroup>

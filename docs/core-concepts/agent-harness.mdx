@@ -1,165 +1,174 @@
 ---
 title: Agent Harness
-description: 'The harness layer of the runtime: the loop, tools, context, workspace and delegation around the model'
+description: 'The harness layer of the runtime: the loop, tools, context, workspace, completion review, and delegation around the model'
 icon: 'layer-group'
 ---
 
 # Agent Harness
 
 An LLM is not an agent by itself. The **harness** is the loop around the
-model that makes it one: tools, memory, context control, a workspace,
-guardrails, events and delegation, already assembled. You choose the model and
-the tools.
+model that makes it one: tools, memory, context control, workspace files,
+guardrails, completion review, events, and delegation, already assembled. You
+choose the model and the tools.
 
 The harness is one layer of OmniCoreAgent, the agent runtime. Around it, the
 runtime adds control (a policy on every action, a sandbox, budgets), durability
-(runs that survive a crash) and the record of every run.
+(runs that survive a crash), and the record of every run.
 [How it fits together](/docs/core-concepts/how-it-fits-together) shows all four
-layers; this page is the harness.
+layers; this page focuses on the harness.
 
-```text
-model
-  + prompt contract
-  + ReAct loop
-  + local tools
-  + MCP tools
-  + parallel tool batches
-  + structured observations
-  + loop detection
-  + memory
-  + context management
-  + workspace files
-  + tool artifacts
-  + guardrails
-  + events
-  + subagents
-  + serving through OmniServe
+```mermaid
+flowchart LR
+    Model["LLM (LiteLLM)"] --> Loop["ReAct Loop + Loop Detection + Completion Review"]
+    Context["Prompt, AGENTS.md, Workspace Memory & Context Manager"] --> Loop
+    Loop --> Tools["Unified Tool Surface (Local, MCP, Monty, Workspace, Skills, Sub-agents)"]
+    Tools --> Batch["Parallel Batch Runner & Observation Pipeline"]
+    Batch --> Guard["Guardrails & Artifact Offload"]
+    Guard --> Loop
+    Loop --> Out["Telemetry Stream & OmniServe"]
 ```
-
----
 
 ## Why This Matters
 
 A basic tool-calling agent is easy to build. The hard part starts when the agent
-needs to work for more than one or two steps:
+needs to work reliably across many steps:
 
-- tool calls become sequential bottlenecks
-- large tool outputs fill the prompt
-- old context pushes the model toward provider limits
-- external tool output carries prompt-injection risk
-- the agent repeats the same failing action
-- workers need to split independent work and report back
-- intermediate files, notes, logs, and artifacts need a durable place to live
-- the app eventually needs a stable HTTP/SSE serving boundary
+- sequential tool calls become latency bottlenecks
+- large tool outputs blow up the prompt window
+- growing history pushes the model past provider limits
+- external tool output introduces prompt-injection risk
+- the agent repeats failing actions or claims "done" without verifying requirements
+- parallel workers need isolated context and durable file handoff
+- the agent eventually needs a production HTTP/SSE serving boundary
 
-OmniCoreAgent exists because these are runtime problems, not prompt-only
-problems.
-
----
+OmniCoreAgent solves these at the runtime layer instead of stuffing fragile
+workarounds into prompts.
 
 ## Implementation-Backed Capability Map
 
-Every capability below maps to code in the repository.
+Every capability below maps directly to code in `src/omnicoreagent/`:
 
-| Capability | What The User Gets | Main Implementation |
-|------------|--------------------|---------------------|
-| **Native tool-call contract** | Provider-native function calls retain IDs and typed JSON arguments; text remains task content. Configured children use native delegate tools. | `src/omnicoreagent/core/model_protocol.py` |
-| **Parallel batch tool execution** | Independent tools from one model step are resolved and executed together with timeout handling. | `src/omnicoreagent/core/agents/native_tools.py` |
-| **Tool runtime registry** | Local tools, MCP tools, workspace tools, artifact tools, skills, subagent tools, and BM25 retrieval are prepared through one runtime surface. | `src/omnicoreagent/core/tools/tool_runtime_registry.py` |
-| **Structured observations** | Tool outputs are normalized, guarded, formatted, and returned to the model as structured observations. | `src/omnicoreagent/core/tools/tool_result_offloader.py` |
-| **Tool output offloading** | Large tool responses are written to workspace artifacts and replaced with a compact preview/reference. | `src/omnicoreagent/core/workspace/artifacts.py` |
-| **Artifact readback tools** | Agents read, tail, search, and list offloaded tool responses when full content is needed. | `src/omnicoreagent/core/workspace/artifact_tools.py` |
-| **Automatic context control** | Before each model call, active messages are checked and reduced when the configured context threshold is crossed. | `src/omnicoreagent/core/agents/llm_step.py`, `src/omnicoreagent/core/context_manager.py` |
-| **Loop detection** | Complete native tool rounds are compared using provider/server identity, arguments and results; repeated rounds/cycles disable tools. | `src/omnicoreagent/core/agents/loop_detection.py` |
-| **Workspace files** | Agents get file tools for notes, scratchpads, todos, task progress, generated work, and subagent output. | `src/omnicoreagent/core/workspace/tools.py` |
-| **Local/S3/R2 workspace storage** | The same workspace interface runs on local disk, S3, or R2. | `src/omnicoreagent/core/workspace/config.py`, `src/omnicoreagent/core/workspace/storage.py` |
-| **Dynamic subagents** | The lead agent spawns one or many focused workers; workers inherit model/tools/config and write output to workspace files. | `src/omnicoreagent/core/subagents.py` |
-| **MCP tools** | MCP servers are loaded as external tool providers over supported transports. | `src/omnicoreagent/mcp_clients_connection/client.py` |
-| **Guardrails** | User input and tool output are screened according to guardrail mode; full mode passes guardrails into the ReAct agent for output scrubbing. | `src/omnicoreagent/core/guardrails/`, `src/omnicoreagent/core/tools/tool_observation_guardrail.py` |
-| **Telemetry and metrics** | Runs and tool actions emit typed telemetry events and return request metrics. | `src/omnicoreagent/core/telemetry/`, `src/omnicoreagent/core/agents/llm_step.py` |
-| **OmniServe** | The same agent is exposed through REST/SSE with shared server state and lifecycle handling. | `src/omnicoreagent/serve/` |
-
----
+| Capability | What you get | Primary module |
+|---|---|---|
+| **Native tool-call contract** | Provider-native tool calls preserve IDs and typed JSON arguments; configured children register as native delegate tools. | `core/model_protocol.py` |
+| **Parallel batch execution** | Independent tools from one model step resolve and execute concurrently with per-tool timeouts. | `core/agents/native_tools.py` |
+| **Tool runtime registry** | Local, MCP, workspace, artifact, skill, code mode, sub-agent, and BM25 tools share one runtime surface. | `core/tools/tool_runtime_registry.py` |
+| **Monty code mode** | `run_code` executes sandboxed Python in Monty with policy-checked tool calls. | `core/tools/code_mode.py` |
+| **Structured observations & offload** | Outputs are normalized, guardrail-screened, and offloaded to workspace artifacts with compact previews. | `core/tools/tool_result_offloader.py`, `core/workspace/artifacts.py` |
+| **Artifact readback tools** | Agents read, tail, search, and list offloaded payloads on demand. | `core/workspace/artifact_tools.py` |
+| **Automatic context control** | Before each model call, active messages are truncated or summarized once the threshold is crossed. | `core/agents/llm_step.py`, `core/context_manager.py` |
+| **Loop detection** | Compares full tool rounds (provider/server, args, results) and disables tools when stuck in a cycle. | `core/agents/loop_detection.py` |
+| **Completion review** | Optionally challenges a draft final answer to prove every requirement with real checks before finishing. | `core/agents/review.py`, `core/agents/base.py` |
+| **Workspace files & cloud storage** | Uniform file tools over local disk, Amazon S3, or Cloudflare R2. | `core/workspace/tools.py`, `core/workspace/storage.py` |
+| **`AGENTS.md` & workspace memory** | Project instructions and governed `MEMORY.md` operational lessons with nightly reflection. | `core/project_instructions.py`, `core/workspace/memory.py` |
+| **Sub-agents & worker profiles** | Spawn focused parallel workers constrained by typed `WorkerProfile` rules and workspace file handoff. | `core/subagents.py`, `core/worker_profiles.py` |
+| **MCP tools** | External MCP servers over stdio, SSE, or Streamable HTTP. | `mcp_clients_connection/client.py` |
+| **Guardrails** | Prompt-injection screening on user input and tool observations (`full`, `input_only`, `off`). | `core/guardrails/`, `core/tools/tool_observation_guardrail.py` |
+| **Telemetry & OmniServe** | Typed run/tool events, trajectories, and REST/SSE serving. | `core/telemetry/`, `serve/` |
 
 ## The Harness Loop
 
-The core loop is a controlled runtime cycle:
+Every run executes a deterministic runtime cycle:
 
-```text
-1. Load session memory
-2. Assemble prompt and tool registry
-3. Check context before model call
-4. Call LiteLLM
-5. Normalize the provider turn, retaining text, calls, finish reason and usage
-6. Resolve tool or agent calls
-7. Execute tool batch in parallel
-8. Normalize, guard, and offload observations
-9. Detect repeated tool-call loops
-10. Continue or return final answer
+```mermaid
+flowchart TD
+    Start["1. Load session memory, AGENTS.md & workspace memory"] --> Prompt["2. Assemble prompt & tool registry"]
+    Prompt --> Ctx["3. Check context budget before model call"]
+    Ctx --> LLM["4. Call LiteLLM & normalize provider turn"]
+    LLM --> Branch{"Tool calls returned?"}
+    Branch -->|"Yes"| Resolve["5. Resolve tools & run parallel batch"]
+    Resolve --> Obs["6. Normalize, guard & offload observations"]
+    Obs --> LoopCheck{"7. Loop detected?"}
+    LoopCheck -->|"No"| Ctx
+    LoopCheck -->|"Yes"| Stuck["Disable tools & request best answer"] --> Ctx
+    Branch -->|"No (final text)"| Review{"8. completion_review remaining?"}
+    Review -->|"Yes (and not stuck)"| PromptReview["Inject review prompt (same trace)"] --> Ctx
+    Review -->|"No"| Done["9. Save history & return final answer"]
 ```
 
-This loop is why OmniCoreAgent supports simple assistants and deeper long-running
-agents through the same entry point.
+This loop handles both single-turn assistants and deep multi-step tasks through
+the same `OmniCoreAgent` entry point.
 
----
+## Completion review
 
-## Defaults Versus Harness Features
+A model saying "done" is a claim, not proof. When `completion_review` is set on
+`AgentConfig` (integer `0` to `3`, default `0` = off), the harness intercepts a
+non-empty final answer before ending the run and prompts the model to audit its
+own work against the task:
 
-The default agent includes the protections needed for reliable multi-step
-execution. Capabilities that change the tool surface or require external
-services remain opt-in.
+```python
+import asyncio
+from omnicoreagent import OmniCoreAgent
+
+async def main():
+    agent = OmniCoreAgent(
+        name="verifier",
+        system_instruction="Complete the task and verify every requirement before answering.",
+        model_config={"provider": "openai", "model": "gpt-5.4-mini"},
+        agent_config={
+            "completion_review": 1,  # 0 (off) to 3 review passes
+        },
+    )
+    result = await agent.run("Summarize the requirements and confirm each check.")
+    print(result["response"])
+    await agent.cleanup()
+
+asyncio.run(main())
+```
+
+How `completion_review` behaves at runtime:
+
+- **Evidence over reassurance:** The harness appends the draft answer to context
+  and injects a runtime review prompt (`kind="completion_review"` in telemetry)
+  asking the model to list every task requirement — including any referenced
+  specification — alongside the exact command or check executed in this run that
+  proves it holds, run any missing check, and fix failures before answering
+  again.
+- **Same run, same trace:** Review passes happen inside the active loop, share
+  the run's step cap and budgets, and appear in the same trace.
+- **Stuck-safe:** If loop detection has already marked the run `STUCK` and
+  disabled tools, completion review is skipped so the run terminates cleanly
+  with its best answer.
+
+## Defaults Versus Opt-In Features
+
+Protections required for reliable multi-step execution are enabled by default;
+features that expand the tool surface or require external services remain
+opt-in.
 
 | Capability | Default | Reason |
-|------------|---------|--------|
-| ReAct loop | On | This is the core agent runtime. |
-| Session memory | On | Agents need conversation continuity. |
-| Workspace files | On | Agents need a filesystem surface for notes and outputs. |
-| Guardrails | On in `full` mode | Input and tool-output safety should be available without extra wiring. |
-| Context management | On | Keeps active messages within the configured budget before each model call. |
-| Tool offload | On | Keeps large tool payloads in workspace artifacts and sends a preview to the model. |
-| BM25 tool retrieval | Off until enabled | Only needed when the tool list is too large for the prompt. |
-| Dynamic subagents | Off until enabled | Only needed for delegated work. |
-| Agent skills | Off until enabled | Only needed when packaged capabilities are installed. |
-| Redis/Postgres/MongoDB/S3/R2 | Optional extras | Install only the production backends you use. |
-
----
+|---|---|---|
+| ReAct loop | On | Core execution engine |
+| Session memory | On | Conversation continuity across turns |
+| Workspace files | On | Durable file surface for notes and outputs |
+| Guardrails | On (`full`) | Screens both user input and tool observations out of the box |
+| Context management | On | Enforces token budgets before every model call |
+| Tool offload | On | Moves oversized payloads to workspace artifacts with previews |
+| Completion review | Off (`0`) | Opt-in (`1`–`3`) when tasks require self-verification before finishing |
+| BM25 tool retrieval | Off | Opt-in for very large tool catalogs |
+| Dynamic sub-agents | Off | Opt-in via `enable_subagents: True` |
+| Agent skills & code mode | Off | Opt-in capabilities that add tools |
+| Workspace memory (`MEMORY.md`) | Off | Opt-in governed operational memory and reflection |
+| Redis / Postgres / MongoDB / S3 / R2 | Optional extras | Install only the production backends you deploy |
 
 ## Where the harness sits
 
-| | What it is |
-|-------|---------|
-| **The harness** (this page) | The loop around the model: tools, memory, context, workspace, guardrails, events, sub-agents. |
-| **OmniCoreAgent** | The agent runtime: the harness, plus control, durability and the record ([How it fits together](/docs/core-concepts/how-it-fits-together)). |
-| **OmniServe** | Part of OmniCoreAgent (`omniserve run`): the same agent over REST and SSE. |
+| Layer | Role |
+|---|---|
+| **The harness** (this page) | The loop around the model: tools, memory, context, workspace, completion review, guardrails, and sub-agents. |
+| **OmniCoreAgent** | The complete agent runtime: the harness plus control, durability, and the record ([How it fits together](/docs/core-concepts/how-it-fits-together)). |
+| **OmniServe** | Built-in HTTP/SSE serving layer (`omniserve run`) around the same `OmniCoreAgent`. |
 
----
+Control, durability, and telemetry live beside the harness rather than tangled
+inside the loop — keeping each boundary testable and composable.
 
-## Boundaries
+## Normal, deep, and background execution
 
-The harness stays focused on the loop around the model. That keeps it clean:
+`OmniCoreAgent` is the single public agent class for simple, multi-step, and
+delegated runs. Set `agent_config={"enable_subagents": True}` to register
+`spawn_subagents` (and optionally pass `worker_profiles`), or supply fixed
+children via `sub_agents=[...]`. Both `run()` and `stream()` support delegation
+— there is no separate `DeepAgent` class.
 
-- MCP brings external MCP server tools into the same runtime surface as local
-  tools, workspace tools, skills, and harness tools.
-- Context management works by acting before the model call against the configured
-  budget.
-- Cloud workspace storage is used when the S3 or R2 backend is installed and
-  configured.
-- HTTP/SSE serving is OmniServe's, in the same package.
-
-Control, durability and the record are layers of the runtime beside the
-harness, not inside the loop.
-
-## Normal, deep and background execution
-
-`OmniCoreAgent` is the public agent for both normal and deep runs. Enable
-`agent_config={"enable_subagents": True}` to register the native `spawn_subagents`
-tool and let the parent create focused workers with a shared workspace. Both
-`run()` and `stream()` support this mode. There is no separate `DeepAgent` class.
-Configured children can also be supplied through `sub_agents`.
-
-The facade builds this capability through `core/runtime/builder.py` and
-`core/runtime/harness_tools.py`; worker creation lives in `core/subagents.py`.
-Background execution is a separate scheduling and persistence layer around the
-same agent runtime, exposed through `BackgroundAgentManager`. It provides durable
-job lifecycle and retry handling. Retired router/sequential/parallel workflow
-classes are not required for native parallel tool calls or child batches.
+Background execution wraps the same runtime through `BackgroundAgentManager`,
+adding durable scheduling, leases, and retry handling.

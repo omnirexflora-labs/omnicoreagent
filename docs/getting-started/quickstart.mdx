@@ -1,190 +1,219 @@
 ---
 title: Quickstart
-description: 'Your first agent in five minutes: a tool, a memory, and the evidence of its run'
+description: 'Run your first governed, checkpointed agent in two minutes'
 icon: 'bolt'
 ---
 
 # Quickstart
 
-In five minutes you will have an agent that calls a Python function as a tool,
-remembers a conversation, and leaves a record of every step it took — which you
-will read back.
+In two minutes you will run an agent with a local tool, a pre-action human
+approval gate, a `$0.25` spend cap, checkpointed resume with an argument
+override, and a full run trajectory you can inspect right away.
 
-<Info>
-About five minutes, and a fraction of a cent of model usage. Every output on this
-page is what the code printed when it was run; the model's wording will differ on
-your run.
-</Info>
+<Note>
+**Requires Python 3.12–3.14** (`python --version`). On Python 3.10 or 3.11, the
+install stops cleanly and tells you. Every output below is from a real run; the
+model's exact wording will vary on yours.
+</Note>
 
 <Steps>
-  <Step title="Install">
-    ```bash
-    pip install omnicoreagent
-    ```
+  <Step title="Install and set your model key">
+    <CodeGroup>
+      ```bash uv
+      uv add omnicoreagent
+      export LLM_API_KEY=your_api_key_here
+      ```
 
-    Requires **Python 3.12–3.14**; check with `python --version`. On 3.10 or
-    3.11, the install stops and says so.
-
-    The core install is light. Databases, sandboxes, the server and the rest come
-    as [extras](/docs/getting-started/installation), when you need them.
-  </Step>
-
-  <Step title="Set your model key">
-    ```bash
-    export LLM_API_KEY=your_api_key_here
-    ```
+      ```bash pip
+      pip install omnicoreagent
+      export LLM_API_KEY=your_api_key_here
+      ```
+    </CodeGroup>
 
     <Tip>
-    `LLM_API_KEY` is the one key variable, whichever provider you use; the
-    provider is chosen in `model_config`. See [Models](/docs/how-to-guides/models)
-    for the providers and their names.
+    `LLM_API_KEY` is the only model key variable, regardless of provider. Choose
+    OpenAI, Anthropic, Gemini, Groq, DeepSeek, Ollama, and more in
+    `model_config` — see [Models](/docs/how-to-guides/models).
     </Tip>
   </Step>
 
-  <Step title="Your first agent">
-    Save this as `hello_agent.py` and run `python hello_agent.py`:
+  <Step title="Run a governed agent">
+    Save this as `governed_refund.py` and run `python governed_refund.py`. It
+    registers a Python tool, requires approval before issuing a refund, caps
+    model spend at `$0.25`, overrides the refund amount on approval, resumes
+    from its checkpoint, and prints the run's trajectory:
+
+    ```python
+    import asyncio
+    from omnicoreagent import OmniCoreAgent, ToolRegistry
+    from omnicoreagent.governance import PolicyEffect, PolicyRule, build_default_policy
+
+    tools = ToolRegistry()
+
+
+    @tools.register_tool("issue_refund")
+    def issue_refund(order_id: str, amount: float) -> dict:
+        """Refund an order in the billing store."""
+        return {"order_id": order_id, "refunded": amount}
+
+
+    policy = build_default_policy("interactive-dev")
+    policy.rules.ask.append(
+        PolicyRule(
+            rule_id="ask_before_refund",
+            effect=PolicyEffect.ASK,
+            capability="tool.local.call",
+            target={"tool_name": "issue_refund"},
+            reason="Refunds require human approval.",
+        )
+    )
+
+
+    async def main():
+        agent = OmniCoreAgent(
+            name="support",
+            system_instruction="You handle order refunds using the tools. Answer in plain text.",
+            model_config={"provider": "openai", "model": "gpt-5.4-mini"},
+            local_tools=tools,
+            agent_config={
+                "governance_config": {
+                    "enabled": True,
+                    "policy": policy,
+                    "budgets": {
+                        "request": [{"meter": "model_cost_usd", "limit": 0.25}]
+                    },
+                }
+            },
+        )
+
+        # 1. Runs under a pre-held $0.25 cap and pauses before calling issue_refund.
+        result = await agent.run("Refund order 1042 for $42.", session_id="customer-7")
+        approval = result["approvals"][0]
+        print("paused:", result["status"], approval["tool_name"], approval["arguments"])
+
+        # 2. A reviewer approves and overrides the refund amount to $30.
+        await agent.resolve_approval(
+            result["run_id"],
+            approval["approval_id"],
+            decision="approve",
+            approver="alice",
+            arguments={"order_id": "1042", "amount": 30.0},
+        )
+
+        # 3. Resume from the checkpoint — only the approved $30 refund runs.
+        resumed = await agent.resume(result["run_id"])
+        print("resumed:", resumed["status"], resumed["response"])
+
+        # 4. Inspect the recorded trajectory: every step, tool call, and dollar cost.
+        trajectory = await agent.get_trajectory(resumed["trace_id"])
+        for step in trajectory["steps"]:
+            for call in step["tool_calls"]:
+                print("step", step["step"], "->", call["tool_name"], call["arguments"], call["outcome"])
+        print(
+            "totals:",
+            {k: trajectory["totals"].get(k) for k in ("steps", "tokens", "estimated_cost_usd")},
+        )
+
+        await agent.cleanup()
+
+
+    asyncio.run(main())
+    ```
+
+    ```text
+    paused: awaiting_approval issue_refund {'order_id': '1042', 'amount': 42}
+    resumed: success Order 1042 has been refunded for $30.00.
+    step 1 -> issue_refund {'order_id': '1042', 'amount': 30.0} success
+    totals: {'steps': 2, 'tokens': {'input': 1842, 'output': 41, 'total': 1883, 'cached_input': 0, 'reasoning': 0}, 'estimated_cost_usd': 0.0008}
+    ```
+
+    Every `agent.run(...)` and `agent.resume(...)` returns a dictionary with a
+    predictable contract:
+
+    | Key | When | Meaning |
+    |---|---|---|
+    | `status` | always | `success`, `awaiting_approval`, `awaiting_budget`, `interrupted`, or `error` |
+    | `response` | always | Final answer, or `None` while paused for approval/budget |
+    | `run_id`, `session_id`, `trace_id` | always | Durable identifiers to resume, inspect, or attach outcomes |
+    | `approvals` | `awaiting_approval` | Pending calls waiting for `resolve_approval` |
+    | `budget_request` | `awaiting_budget` | Shortfall details waiting for a budget grant |
+    | `metric` | finished | Token and timing `Usage` for the run |
+    | `termination_reason` | finished | `stop`, `max_steps`, `safety_guard`, `provider_error`, `internal_error`, … |
+  </Step>
+
+  <Step title="Keep context across turns with session_id">
+    Runs sharing a `session_id` inherit conversation history automatically; a
+    different `session_id` starts isolated. Save as `sessions.py` and run
+    `python sessions.py`:
 
     ```python
     import asyncio
     from omnicoreagent import OmniCoreAgent
 
+
     async def main():
         agent = OmniCoreAgent(
-            name="my_agent",
-            system_instruction="You are a helpful assistant.",
-            model_config={"provider": "openai", "model": "gpt-5.6-terra"},
+            name="assistant",
+            system_instruction="Be concise and answer in plain text.",
+            model_config={"provider": "openai", "model": "gpt-5.4-mini"},
         )
-        result = await agent.run("Hello! In one sentence, what can you do?")
-        print(result["response"])
+
+        await agent.run("My name is Ada and I prefer one-line answers.", session_id="customer-7")
+        reply = await agent.run("What is my name?", session_id="customer-7")
+        print("same session:", reply["response"])
+
+        isolated = await agent.run("What is my name?", session_id="customer-8")
+        print("new session:", isolated["response"])
+
         await agent.cleanup()
+
 
     asyncio.run(main())
     ```
 
     ```text
-    I can answer questions, research and analyze information, create or edit workspace files, and help plan, write, troubleshoot, and complete tasks accurately.
+    same session: Ada.
+    new session: I don't know your name yet.
     ```
 
-    `result` is a dictionary; which keys it has depends on how the run ended:
-
-    | Key | When | What |
-    |---|---|---|
-    | `response` | always | the agent's answer, or why it stopped |
-    | `status` | always | `success`, `error` (a refusal by the guardrail too: `termination_reason` `safety_guard`), `awaiting_approval`, `awaiting_budget`, or `interrupted` |
-    | `run_id`, `session_id`, `trace_id` | always | where to find this run again |
-    | `agent_name` | always | the name of the agent that ran |
-    | `metric` | finished | token usage (a `Usage`: `requests`, `request_tokens`, `response_tokens`, `total_tokens`, `total_time`) |
-    | `termination_reason` | finished | why it stopped: `stop`, `max_steps`, `provider_error` (the model provider failed), `internal_error` (the runtime did), … |
-    | `approvals` | `awaiting_approval` | each call waiting for a person ([tour](/docs/getting-started/tour)) |
-    | `budget_request` | `awaiting_budget` | what the run needs to carry on |
-
-    The run's **cost in dollars** is in its trajectory, next step:
-    `trajectory["totals"]["estimated_cost_usd"]`.
-  </Step>
-
-  <Step title="Give it a tool">
-    A tool is a Python function with type hints and a docstring. The model
-    decides when to call it.
-
-    ```python
-    import asyncio
-    from omnicoreagent import OmniCoreAgent, ToolRegistry
-
-    tools = ToolRegistry()
-
-    @tools.register_tool("get_weather")
-    def get_weather(city: str) -> dict:
-        """Get current weather for a city."""
-        return {"city": city, "temp": "22C", "condition": "Sunny"}
-
-    async def main():
-        agent = OmniCoreAgent(
-            name="weather_agent",
-            system_instruction="Use tools when they help answer the user. Answer in plain text.",
-            model_config={"provider": "openai", "model": "gpt-5.6-terra"},
-            local_tools=tools,
-        )
-        result = await agent.run("What's the weather in Tokyo?")
-        print(result["response"])
-
-        trajectory = await agent.get_trajectory(result["trace_id"])
-        for step in trajectory["steps"]:
-            for call in step["tool_calls"]:
-                print("step", step["step"], "->", call["tool_name"], call["arguments"], call["outcome"])
-        print("totals:", {k: trajectory["totals"].get(k) for k in ("steps", "tokens", "estimated_cost_usd")})
-
-        await agent.cleanup()
-
-    asyncio.run(main())
-    ```
-
-    ```text
-    Tokyo is currently sunny, with a temperature of 22°C.
-    step 1 -> get_weather {'city': 'Tokyo'} success
-    totals: {'steps': 2, 'tokens': {'input': 3017, 'output': 35, 'total': 3052, 'cached_input': 1466, 'reasoning': 0}, 'estimated_cost_usd': 0.0045877}
-    ```
-
-    The last lines are the run's **trajectory**: every step, the tool the model
-    called, the arguments it chose, how the call ended, and what the run cost.
-    Every run keeps one. [Everything in a trajectory](/docs/how-to-guides/read-a-run)
-    — including exactly what the model was sent and what each tool returned —
-    is on the Observability page.
-  </Step>
-
-  <Step title="Remember a conversation">
-    Runs with the same `session_id` share their history. A different one starts
-    fresh.
-
-    ```python
-    await agent.run("My name is Ada and I like short answers.", session_id="user_123")
-    result = await agent.run("What is my name?", session_id="user_123")
-    print(result["response"])
-
-    other = await agent.run("What is my name?", session_id="someone_else")
-    print(other["response"])
-    ```
-
-    ```text
-    Ada.
-    I don’t know your name—you haven’t told me.
-    ```
-
-    History lives in memory by default. To keep it across restarts, use Redis,
-    Postgres or MongoDB ([Memory](/docs/core-concepts/memory)).
+    Session history is in memory by default. Switch to SQL, Redis, Postgres, or
+    MongoDB for durable cross-process sessions ([Memory](/docs/core-concepts/memory)),
+    or enable governed `MEMORY.md` operational memory across sessions
+    ([Workspace memory](/docs/core-concepts/workspace-memory)).
   </Step>
 </Steps>
 
-## What you just used
+## What ran under the hood
 
-Without asking for any of it, that agent ran the runtime's loop — the model
-calling tools, independent calls in one batch, results as structured
-observations — with session memory, a workspace for files, the prompt-injection
-guardrail, and a full record of the run.
+Even without extra setup, OmniCoreAgent gave your script four production
+safeguards out of the box:
 
-You will find a `workspace/` folder where you ran the script: the agent's files
-(`files/`), large tool results saved for the agent to read back (`artifacts/`),
-and the record of every run (`telemetry/`). To keep it elsewhere, set
-`agent_config={"workspace_config": {"workspace_dir": "/path/to/workspace"}}`. The agent is also
-governed already: the default policy (`permissive-dev`) allowed its tool, and
-would have refused raw secrets, shell commands on the host, unrestricted
-network and package installs ([the defaults](/docs/core-concepts/security-model#the-defaults)).
-Everything else you switch on when you want it: a stricter policy, a sandbox
-for commands, budgets, background runs, a server.
+- **Pre-action governance:** Every agent starts governed (`permissive-dev` by
+  default), refusing raw secret reads, host shell execution, unrestricted
+  network, and package installs unless your policy allows them
+  ([the defaults](/docs/core-concepts/security-model#the-defaults)).
+- **Pre-call budget holds:** Dollar and token caps are reserved *before* a model
+  call executes and pause cleanly instead of overspending.
+- **Workspace & local evidence:** Look in `./workspace/` after running — you
+  will find `files/` (agent workspace), `artifacts/` (offloaded large tool
+  outputs), and `telemetry/` (redacted run traces). Move it with
+  `agent_config={"workspace_config": {"workspace_dir": "/path/to/workspace"}}`.
+- **Guardrail & PII redaction:** Prompt-injection screening and PII/credential
+  redaction in telemetry are active on every run
+  ([Read a run](/docs/how-to-guides/read-a-run)).
 
-## When things go wrong
-
-These are the messages you will actually see.
+## Troubleshooting
 
 <AccordionGroup>
   <Accordion title="ValueError: LLM_API_KEY not found in environment variables">
-    The key is not set in the shell that runs the script:
+    Export the key in the shell running your script:
 
     ```bash
     export LLM_API_KEY=your_api_key_here
     ```
 
-    The runtime does not read `.env` files itself. If your key is in one, load it
-    at the top of your script:
+    OmniCoreAgent does not auto-load `.env` files. Load one explicitly if you
+    use it:
 
     ```python
     from dotenv import load_dotenv
@@ -194,40 +223,47 @@ These are the messages you will actually see.
   </Accordion>
 
   <Accordion title="ValueError: model_config.provider is required">
-    Name both the provider and the model:
+    Pass both `provider` and `model` in `model_config`:
 
     ```python
-    model_config = {"provider": "openai", "model": "gpt-5.6-terra"}
+    model_config = {"provider": "openai", "model": "gpt-5.4-mini"}
     ```
   </Accordion>
 
-  <Accordion title="The model call was refused: the provider does not serve the model … to this account">
-    The run ends with `status` `"error"` and this message when the model name is
-    wrong, or your account cannot use that model:
+  <Accordion title="The model call was refused: the provider does not serve the model …">
+    The run finishes with `status: "error"` when the model name is misspelled or
+    unavailable to your account:
 
     ```text
     The model call was refused: the provider does not serve the model `gpt-does-not-exist` to this account; check model_config's model name and provider. Retrying will not help.
     ```
 
-    Check the spelling against your provider's model list, and that
-    `model_config["provider"]` is the provider that serves it.
+    Verify both `model_config["provider"]` and `model_config["model"]` against
+    your provider's active model list.
   </Accordion>
 </AccordionGroup>
 
-## Next
+## Next steps
 
 <CardGroup cols={2}>
-  <Card title="Take the tour" icon="map" href="/docs/getting-started/tour">
-    Fifteen minutes: a policy that asks a person, a sandbox for commands, a
-    budget, and the evidence of it all.
+  <Card title="Take the 15-minute tour" icon="map" href="/docs/getting-started/tour">
+    Add sandboxed command execution, approval workflows, budgets, and trace
+    inspection step by step.
   </Card>
-  <Card title="Tools and MCP" icon="toolbox" href="/docs/core-concepts/local-tools">
-    Your functions, MCP servers, and code mode.
+  <Card title="Policies" icon="shield-check" href="/docs/core-concepts/policies">
+    Write allow, ask, and deny rules across local tools, MCP servers, shell
+    commands, and network access.
   </Card>
-  <Card title="Every run is evidence" icon="magnifying-glass-chart" href="/docs/how-to-guides/observability">
-    Trajectories, outcomes, training records, exporters.
+  <Card title="Durable runs" icon="rotate-right" href="/docs/core-concepts/durable-runs">
+    Survive crashes and restarts without silently repeating non-idempotent side
+    effects.
   </Card>
-  <Card title="Serve it" icon="server" href="/docs/how-to-guides/omniserve">
-    REST and SSE for runs, approvals and traces.
+  <Card title="Workspace memory" icon="brain" href="/docs/core-concepts/workspace-memory">
+    Governed MEMORY.md operational memory and automatic nightly reflection
+    behind developer approval.
+  </Card>
+  <Card title="Benchmarks" icon="chart-simple" href="/docs/benchmarks">
+    Reproducible zero-LLM-judge results on Terminal-Bench 2.0 and the Governed
+    Ops Suite.
   </Card>
 </CardGroup>

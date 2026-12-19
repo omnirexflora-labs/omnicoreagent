@@ -1,258 +1,238 @@
 ---
 title: Architecture
-description: 'How OmniCoreAgent is built: runtime, loop, tools, observations, memory, workspace, events, and serving'
+description: 'How OmniCoreAgent is built across its four layers: harness, control, durability, and evidence'
 icon: 'sitemap'
 ---
 
 # Architecture
 
-OmniCoreAgent is an agent runtime, and this page is how its code is laid out.
-For what each layer does for you, read
-[How it fits together](/docs/core-concepts/how-it-fits-together) first. The
-harness part of the code owns prompt assembly, the reasoning loop, tool
-resolution, parallel tool execution, observation formatting, loop detection,
-memory, workspace files, events, and serving integration; governance, durable
-runs and telemetry sit beside it.
+OmniCoreAgent is a modular Python agent runtime organized into four layers:
+**Harness**, **Control**, **Durability**, and **Evidence**. For the user-facing
+walkthrough of a single run, read
+[How it fits together](/docs/core-concepts/how-it-fits-together) first.
 
-The architecture is intentionally modular so each layer can be tested and changed
-without turning the root agent class into a dump of unrelated behavior.
+Keeping each layer behind explicit interfaces allows any storage backend,
+sandbox provider, policy profile, or telemetry exporter to be swapped and tested
+independently without bloating `OmniCoreAgent`.
 
----
-
-## High-Level Runtime
+## System Architecture
 
 ```mermaid
-graph TD
-    App["User application"] --> Agent["OmniCoreAgent facade"]
-    Agent --> Runtime["Agent runtime construction"]
-    Runtime --> Loop["ReAct loop"]
-    Runtime --> Tools["Tool runtime"]
-    Runtime --> State["State services"]
-    Runtime --> Harness["Harness capabilities"]
+flowchart TD
+    Entry["Python App / CLI / OmniServe / Event Triggers"] --> Facade["OmniCoreAgent Facade & Runtime Builder"]
 
-    Loop --> Model["LiteLLM model call"]
-    Loop --> Calls["Provider-native tool calls"]
-    Calls --> Batch["Parallel tool batch runner"]
-    Batch --> Observation["Observation pipeline"]
-    Observation --> Loop
+    subgraph Harness["1. Harness Layer"]
+        Loop["ReAct Loop & Completion Review"]
+        Context["Context Manager, AGENTS.md & Workspace Memory"]
+        Tools["Tools, MCP, Monty Code Mode & Skills"]
+        Workers["Sub-agents & Worker Profiles"]
+        Obs["Parallel Batch Runner & Observation Pipeline"]
+        Loop --> Context
+        Loop --> Tools
+        Tools --> Workers
+        Tools --> Obs
+        Obs --> Loop
+    end
 
-    Tools --> Local["Local ToolRegistry"]
-    Tools --> MCP["MCP tools"]
-    Tools --> WorkspaceTools["Workspace command tools"]
-    Tools --> SkillTools["Skill tools"]
-    Tools --> SubagentTools["Subagent tools"]
-    Tools --> Retrieval["BM25 tool retrieval"]
+    subgraph Control["2. Control Layer"]
+        Policy["Policies, Approvals & Budgets"]
+        Safety["Prompt Guardrails & Privacy Redaction"]
+        Sandbox["Sandboxes (Docker, E2B, Modal, Daytona, Vercel)"]
+    end
 
-    State --> Memory["Memory router"]
-    State --> Telemetry["Telemetry stream"]
-    State --> Workspace["Workspace storage"]
+    subgraph Durability["3. Durability & Serving Layer"]
+        WAL["Per-tool WAL Checkpoints & Leases"]
+        BG["Background Workers & Reflection"]
+        Streams["Redis Streams Events + DLQ"]
+        Serve["OmniServe (REST / SSE & Orphan Sweeper)"]
+    end
 
-    Harness --> Context["Context management"]
-    Harness --> Offload["Tool output offload"]
-    Harness --> Guardrails["Guardrails"]
-    Harness --> Serve["OmniServe"]
+    subgraph Evidence["4. Evidence Layer"]
+        Traces["Trajectories & Linked Trace Families"]
+        Outcomes["Outcomes & Training Records"]
+        Exporters["OTLP, LangSmith, Opik, JSONL & Harbor"]
+    end
+
+    Facade --> Loop
+    Facade --> Policy
+    Loop --> Safety
+    Obs --> Policy
+    Policy --> Sandbox
+    Loop --> WAL
+    BG --> Facade
+    Streams --> BG
+    Serve --> Facade
+    WAL --> Traces
+    Policy --> Traces
+    Traces --> Outcomes
+    Traces --> Exporters
 ```
-
----
 
 ## Request Flow
 
 <Steps>
-  <Step title="Application calls run()">
-    The user application calls `agent.run(query, session_id=...)`. The runtime
-    loads session state and prepares the prompt for the current request.
+  <Step title="Application enters the runtime">
+    Your app calls `agent.run(query, session_id=...)` directly, over HTTP via
+    OmniServe, from `omnicoreagent run`, or from a background worker. The
+    runtime opens a durable run record (`running`) with a heartbeat lease and
+    starts a trace.
   </Step>
-  <Step title="Prompt and tool context are assembled">
-    OmniCoreAgent builds the system prompt from the base instruction, harness
-    rules, available tools, workspace guidance, memory policy, subagent policy,
-    and BM25 tool retrieval results when enabled.
+  <Step title="Input guardrail and prompt assembly">
+    The prompt-injection guardrail screens user input (`guardrail_mode`: `full`
+    or `input_only`). The harness loads session history, `AGENTS.md`, and
+    workspace memory (`MEMORY.md`), prepares active tools (or BM25 retrieval),
+    and enforces context-management budgets before the model call.
   </Step>
-  <Step title="The model reasons">
-    Before every LLM call, the runtime checks whether context management should
-    trigger. If enabled and the configured threshold is crossed, it truncates or
-    summarizes the message history before LiteLLM sends the prompt to the
-    provider. The model returns either a final answer or one or more tool calls,
-    as the provider's own (native) tool calls.
+  <Step title="Budget check and model turn">
+    When budgets are active, the runtime reserves worst-case cost before
+    dispatching to LiteLLM. The model returns either text or structured
+    provider-native tool calls.
   </Step>
-  <Step title="Tool calls are resolved">
-    The tool calls come back as structured data from the provider; nothing is
-    parsed out of the model's text. The resolver maps each call to the right
-    executor: local Python tool, MCP tool, skill, workspace tool, or harness tool.
+  <Step title="Policy gate, WAL checkpoint, and batch execution">
+    Every tool call is converted into a typed capability request and evaluated
+    by the policy engine (`allow`, `ask`, or `deny`). Approved calls write a
+    WAL `started` checkpoint, run concurrently in the parallel batch runner
+    (local, MCP, Monty worker, or sandboxed `execute`), and write `completed`
+    afterward.
   </Step>
-  <Step title="Independent tools run as a batch">
-    The batch runner executes the resolved tools concurrently with a per-tool
-    timeout. Successes and failures are collected together.
+  <Step title="Observation pipeline and loop checks">
+    Raw tool results are normalized, screened by the output guardrail, and
+    offloaded to workspace artifacts with a compact preview when large. Loop
+    detection checks for repeated non-progressing tool rounds.
   </Step>
-  <Step title="Results become one observation">
-    The observation pipeline normalizes the batch result, applies guardrails,
-    offloads large payloads to the active workspace when configured, and creates the
-    observation text that returns to the model.
-  </Step>
-  <Step title="Loop detection checks progress">
-    Tool-call signatures are recorded so the runtime can detect repeated calls or
-    repeated tool interaction patterns beyond max step
-    limits.
-  </Step>
-  <Step title="The loop continues or answers">
-    The model receives the structured observation and either continues with more
-    tool work or returns the final response.
+  <Step title="Completion review and finalization">
+    When the model produces a final answer and `completion_review > 0`, the
+    harness asks for requirement-by-requirement verification inside the same
+    trace. Once accepted, the run record closes, budgets settle, and redacted
+    traces export.
   </Step>
 </Steps>
 
----
-
 ## Core Layers
 
-### 1. Public Facade
+### 1. Harness Layer
 
-`OmniCoreAgent` is the API application builders use. It owns the user-facing
-constructor, `run()`, MCP connection helpers, history helpers, runtime switching,
-metrics, and cleanup.
+The harness owns everything around the model call:
 
-The facade should stay thin. Construction and runtime behavior live in dedicated
-modules so the agent entry point remains easy to read.
+- **Public Facade & Runtime Construction** (`core/runtime/`): `OmniCoreAgent`
+  stays thin, delegating normalization and assembly of `AgentConfig`,
+  `ModelConfig`, MCP clients, workspaces, and governance to dedicated builders.
+- **ReAct Loop & Completion Review** (`core/agents/`): Runs the turn cycle,
+  enforces `max_steps` / token / request limits, detects stuck tool cycles, and
+  runs optional `completion_review` passes before accepting a final answer.
+- **Context, `AGENTS.md`, and Workspace Memory** (`core/context_manager.py`,
+  `core/project_instructions.py`, `core/workspace/memory.py`): Combines
+  session memory (`MemoryRouter`) with bounded project instructions
+  (`AGENTS.md`) and governed operational lessons (`MEMORY.md` + `memory/*.md`,
+  consolidated by `ReflectionWorker`).
+- **Unified Tool Runtime** (`core/tools/`, `mcp_clients_connection/`,
+  `core/skills/`): Exposes local `ToolRegistry` functions, MCP tools
+  (stdio / SSE / Streamable HTTP), workspace & artifact tools, packaged skills,
+  Monty code mode (`run_code`), and optional BM25 retrieval through one
+  provider-native schema surface.
+- **Sub-agents & Worker Profiles** (`core/subagents.py`,
+  `core/worker_profiles.py`): Supports fixed teams (`delegate_<name>`) and
+  parallel on-demand workers (`spawn_subagents`) constrained by typed
+  `WorkerProfile` definitions.
+- **Parallel Batch Runner & Observation Pipeline** (`core/agents/native_tools.py`,
+  `core/tools/tool_result_offloader.py`): Executes independent tool calls
+  concurrently with per-tool timeouts, then normalizes, screens, and offloads
+  oversized payloads into workspace artifacts.
 
-### 2. Runtime Construction
+### 2. Control Layer
 
-The runtime construction layer normalizes:
+Every capability an agent exercises passes through the control layer before
+execution:
 
-- model configuration
-- MCP tool configuration
-- agent configuration
-- memory routers and telemetry streams
-- workspace configuration
-- harness capability setup
+- **Policies & Approvals** (`governance/`): Evaluates every tool, file path,
+  delegation, and sandbox action against policy rules (`allow`, `ask`, `deny`).
+  An `ask` pauses the run durably as `awaiting_approval` until resolved.
+- **Budgets** (`core/budgets.py`, `governance/`): Enforces cost, token, model
+  call, and sub-agent run caps across request, session, agent, and app scopes —
+  sharing a single ledger between a lead and its spawned workers.
+- **Guardrails & Privacy** (`core/guardrails/`, `core/privacy.py`): Screens
+  incoming user prompts and tool outputs for prompt injection, and redacts PII
+  (credit cards, emails, phones, SSNs) per boundary (`redact_telemetry` is on
+  by default).
+- **Sandboxes & Workspace Bridge** (`sandbox/`): Opens one sandbox session per
+  run across Docker, E2B, Modal, Daytona, Vercel, HTTP, or `local`, bridging
+  workspace files in before each command and back after under the same file
+  policies.
 
-This is where defaults are resolved. For example, workspace files are enabled by
-default, context management (`context_management`) and tool output offload
-(`tool_offload`) are on by default, and enabling subagents forces workspace
-files on.
+### 3. Durability & Serving Layer
 
-### 3. ReAct Loop
+Durability turns a single-process loop into recoverable infrastructure:
 
-The loop controls the actual agent execution:
+- **Per-tool WAL Checkpoints & Optimistic Locking** (`core/runs.py`,
+  `core/memory_store/`): Writes versioned run records to SQLite, PostgreSQL,
+  Redis, or MongoDB before (`started`) and after (`completed`) each tool call,
+  with heartbeat leases so another process can safely resume crashed runs
+  without duplicating non-idempotent side effects.
+- **Background Workers & Reflection** (`background/`): Schedules and executes
+  durable recurring or queued runs (`BackgroundAgentManager`) — including
+  nightly `ReflectionWorker` consolidation — with worker leases and
+  side-effect-aware retries.
+- **Redis Streams Events + DLQ** (`events/`): Consumes external event topics
+  via Redis Streams consumer groups with automatic reclaim, bounded retries,
+  and dead-letter queue (`dlq`) routing for poison payloads.
+- **OmniServe** (`serve/`): Wraps an `OmniCoreAgent` in a production REST/SSE
+  server (`omniserve run`) with health/metrics endpoints, auth, rate limiting,
+  and an automatic orphan & decided-run sweeper.
 
-```text
-messages -> model -> tool calls -> batch execution -> observation -> model
-```
+### 4. Evidence Layer
 
-The loop is also where max steps, request limits, token limits, context
-management, memory updates, and final response handling are enforced. Context
-management runs before the model call, so a configured token budget reduces the
-prompt before the provider context window is hit.
+Every run emits structured, inspectable evidence by default:
 
-### 4. Tool Runtime
+- **Trajectories & Linked Trace Families** (`core/telemetry/`): Records typed
+  spans and events per run, linking paused/resumed segments via
+  `get_run_trajectory(run_id)` and nesting sub-agent runs via
+  `get_trace_family(...)`.
+- **Outcomes & Training Records** (`core/telemetry/`): Attaches ground-truth
+  outcomes to runs and exports redacted trajectories into SFT, DPO, and RL
+  training datasets.
+- **Exporters & Benchmarks** (`core/telemetry/`, `harbor/`): Ships traces to
+  OTLP, LangSmith, Opik, and JSONL files, and integrates natively with
+  Harbor / Terminal-Bench (`omnicoreagent harbor`) for reproducible evaluation.
 
-Tools come from several sources but are exposed to the model through one runtime
-view:
+## State Separation
 
-| Source | Purpose |
-|--------|---------|
-| Local tools | Application-owned Python functions registered with `ToolRegistry`. |
-| MCP tools | External tool servers over stdio, SSE, or Streamable HTTP. |
-| Workspace command tools | File operations for notes, scratchpads, task progress, and generated files. |
-| Artifact tools | Read, tail, search, and list offloaded tool-result artifacts. |
-| Skills | Packaged capabilities implemented in Python, Bash, or Node.js. |
-| Subagent tools | Harness tools that let the lead agent spawn focused workers. |
-| BM25 retrieval | Optional tool filtering when the full tool set is too large for the prompt. |
+State is intentionally split by responsibility so you can scale each backend
+independently:
 
-The model should not need to know where a tool came from. The resolver maps tool
-names to the right executor.
-
-### 5. Parallel Batch Runner
-
-The batch runner is responsible for executing all tool calls from a model step
-together:
-
-- assigns stable tool call IDs
-- emits start/result/error events
-- runs calls concurrently
-- applies the configured timeout
-- preserves individual success and failure results
-- passes the combined result into the observation pipeline
-
-This layer is one of the core differences between OmniCoreAgent and a basic
-sequential tool loop.
-
-### 6. Observation Pipeline
-
-The observation pipeline protects the next reasoning step from raw, noisy tool
-output.
-
-```text
-raw tool results
-  -> normalized tool result objects
-  -> guardrail screening
-  -> workspace offload when configured
-  -> compact observation text
-```
-
-The model gets enough information to continue the task and a workspace reference
-when a large payload was offloaded.
-
-### 7. State Services
-
-State is split by responsibility:
-
-| Service | Responsibility |
-|---------|----------------|
-| Memory router | Conversation/session history, and every run's durable record (step, tool calls, approvals, budgets) and the budget ledger. |
-| Telemetry stream | Typed run, tool, background, and service events for live streaming and replay. |
-| Workspace storage | Files used by agents, subagents, tools, artifacts, scratchpads, and offloaded payloads. |
-| Governance engine | The policy, its evaluator, the approval resolver, the sandbox runtime and manifest: every capability a run uses passes through it ([security model](/docs/core-concepts/security-model)). |
-| Sandbox execution | One sandbox session per run, opened by the first command and closed with the run; the workspace bridged in before each command and back after ([execution](/docs/core-concepts/execution)). |
-
-Workspace storage is separate from memory storage. Memory stores conversation
-state. Workspace stores files. A project can use Redis for memory and local disk,
-S3, or R2 for workspace files.
-
-### 8. Serving Layer
-
-OmniServe wraps an OmniCoreAgent instance with production HTTP/SSE boundaries:
-
-- app lifecycle
-- request serialization
-- streaming route helpers
-- health and metrics routes
-- CORS and error middleware
-- shared server state
-
-The dependency points one way: OmniServe wraps the agent runtime, while the agent
-runtime stays independent of the serving package.
-
----
+| Store / Service | Holds | Supported Backends |
+|---|---|---|
+| **Memory router** | Conversation history, durable run records, approvals, and budget ledgers | In-memory, SQLite/PostgreSQL, Redis, MongoDB |
+| **Workspace storage** | Agent files, `MEMORY.md`, scratchpads, sub-agent outputs, and offloaded artifacts | Local disk, Amazon S3, Cloudflare R2 |
+| **Telemetry store** | Traces, trajectories, offloaded telemetry payloads, and outcome records | Local workspace archive, shared archive, OTLP/LangSmith/Opik/JSONL |
+| **Background & event stores** | Scheduled tasks, queued runs, and Redis Streams + DLQ consumer state | SQL, Redis, MongoDB (tasks); Redis Streams (event triggers) |
 
 ## Design Invariants
 
-These rules keep the architecture clean:
+- **Complete mediation:** Every tool, sandbox command, bridge transfer, and
+  delegation passes through the Control layer when governance is enabled.
+- **Write-ahead durability:** Non-idempotent tool calls are recorded before
+  dispatch and never silently re-executed after a crash.
+- **Observation boundary:** Raw tool outputs never enter model context directly;
+  they pass through guardrail screening and artifact offloading first.
+- **Workspace vs. memory separation:** Conversation/run records live in the
+  memory router; files, artifacts, `MEMORY.md`, and worker outputs live in
+  workspace storage.
+- **One-way serving dependency:** OmniServe and background managers wrap the
+  agent runtime; the core runtime stays independent of HTTP serving.
 
-- MCP connects external MCP server tools into OmniCoreAgent's tool runtime.
-  Those MCP tools are resolved and executed beside local tools, workspace tools,
-  skills, and harness tools.
-- Workspace storage is the only filesystem surface for harness files: notes,
-  scratchpads, artifacts, subagent output, and tool offloads.
-- Memory storage and workspace storage are different concepts and should not
-  share naming that makes users confuse them.
-- Tool output should not go straight to the model. It must pass through the
-  observation pipeline.
-- Subagents must write useful output into the workspace so the lead agent can
-  inspect it later.
-- Optional production backends belong behind routers or storage interfaces, not
-  inside the root agent class.
-- Public docs should separate default behavior from opt-in capability.
+## Next
 
----
-
-## Runtime Boundaries
-
-OmniCoreAgent is the agent runtime; its code runs in your process. Beyond it:
-
-- Use **OmniServe** (part of this package, `omniserve run`) when you need
-  REST/SSE access to an agent.
-- Use **background runs** when the agent should work on a schedule or without
-  a caller waiting ([Background agents](/docs/core-concepts/background-agents)).
-- Use your own application infrastructure when you only need a direct script or a
-  direct function call around one model request.
-
-This keeps the runtime focused on running one agent's work well, and lets the
-deployment choose how it is reached.
+<CardGroup cols={2}>
+  <Card title="Agent harness" icon="layer-group" href="/docs/core-concepts/agent-harness">
+    Inside the ReAct loop, tool runtime, and completion review.
+  </Card>
+  <Card title="Security model" icon="shield-halved" href="/docs/core-concepts/security-model">
+    How policies, approvals, budgets, and sandboxes mediate actions.
+  </Card>
+  <Card title="Durable runs" icon="rotate" href="/docs/core-concepts/durable-runs">
+    Per-tool WAL checkpoints, leases, and crash recovery semantics.
+  </Card>
+  <Card title="Observability" icon="magnifying-glass-chart" href="/docs/how-to-guides/observability">
+    Trajectories, trace families, and OTLP / LangSmith / Opik exporters.
+  </Card>
+</CardGroup>

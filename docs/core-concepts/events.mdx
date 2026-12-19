@@ -1,22 +1,22 @@
 ---
 title: Streaming and Events
-description: 'Show the answer as the model writes it, and follow every step of a run as typed telemetry events — live or afterwards'
+description: 'Stream model output live, follow typed telemetry events, and trigger durable background runs from external event streams'
 icon: 'signal-stream'
 ---
 
 # Streaming and Events
 
-A run gives you two streams. By the end of this page you will have printed an
-answer **as the model writes it**, and followed the run's **telemetry events** —
-the model calls, tool calls and results, the final answer — while it ran and
-after it ended.
+OmniCoreAgent exposes three event surfaces: **text deltas** as the model writes
+an answer, **typed telemetry events** recording every step of a run, and
+**event-driven background triggers** that wake durable runs from Redis Streams
+or any external broker.
 
-| | Text deltas | Telemetry events |
-|---|---|---|
-| What | the model's text, piece by piece | every step of the run, typed: `model_call`, `tool_result`, `final_answer`, … |
-| How | `run(..., on_event=...)` or `agent.stream(...)` | `get_telemetry_events_after`, `stream_telemetry_after`, traces |
-| Kept | no — only the finished answer is stored | yes — in the run's trace |
-| For | a chat UI | a progress view, debugging, auditing |
+| | Text deltas | Telemetry events | Event-driven triggers |
+|---|---|---|---|
+| What | the model's text, piece by piece | every step of the run: `model_call`, `tool_result`, `final_answer`, … | external events (`EventEnvelope`) dispatched into durable background runs |
+| How | `run(..., on_event=...)` or `agent.stream(...)` | `get_telemetry_events_after`, `stream_telemetry_after`, traces | `RedisStreamTrigger` + `EventRunBridge`, or `manager.enqueue_event_run(...)` |
+| Kept | no — only the finished answer is stored | yes — in the run's trace | yes — deduplicated durable run + dead-letter stream on failure |
+| For | a chat UI | progress views, debugging, auditing | webhook, queue, and alert-driven background automation |
 
 <Info>
 Every output on this page is what the code printed when it was run with
@@ -284,6 +284,214 @@ workspace policy allows.
 | `background_run_timeout` | The run exceeded its timeout. |
 | `background_run_cancelled` | The run was cancelled. |
 | `background_run_skipped` | The overlap policy skipped a scheduled run. |
+
+## Event-driven background triggers (`omnicoreagent[events]`)
+
+Besides schedules and `run_now`, [background tasks](/docs/core-concepts/background-agents)
+can wake up from external events. Pass an `EventEnvelope` directly to
+`BackgroundAgentManager.enqueue_event_run(...)` from any broker (Kafka, SQS,
+Temporal, or HTTP webhooks — zero extra dependencies), or consume Redis Streams
+with consumer groups, pending-entry reclaims, and dead-letter queues via
+`RedisStreamTrigger` and `EventRunBridge`:
+
+```bash
+pip install "omnicoreagent[events]"
+```
+
+```mermaid
+flowchart LR
+    S["Redis Stream (omnicoreagent:events:topic)"] --> CG["Consumer Group (XREADGROUP + XPENDING/XCLAIM)"]
+    CG --> B["EventRunBridge (dedupe on task_id + event_id)"]
+    B -->|"enqueue_event_run + XACK"| M["Durable BackgroundAgentManager Run"]
+    CG -->|"malformed payload / PermanentEventError / max_retries exceeded"| DLQ["DLQ Stream (omnicoreagent:events:dlq:group)"]
+    B -->|"TaskNotFoundError / GovernanceError / query_builder error"| DLQ
+```
+
+### Wire a Redis Stream to a background task
+
+`EventRunBridge` acknowledges (`XACK`) each stream entry as soon as the durable
+run is persisted in the task store. From that point on, `BackgroundAgentManager`
+owns checkpoints, retries, and pauses — so runs waiting in `awaiting_approval`
+or `awaiting_budget` never trigger spurious Redis pending reclaims.
+
+```python
+import asyncio
+from omnicoreagent import BackgroundAgentManager, OmniCoreAgent
+from omnicoreagent.events import (
+    EventEnvelope,
+    EventRunBridge,
+    PermanentEventError,
+    RedisStreamTrigger,
+    TriggerConfig,
+)
+
+
+def build_triage_query(event: EventEnvelope) -> str:
+    if not isinstance(event.payload, dict) or "service" not in event.payload:
+        raise PermanentEventError("Alert payload must include 'service'")
+    service = event.payload["service"]
+    severity = event.payload.get("severity", "unknown")
+    return f"Investigate {severity} incident on {service} (correlation={event.correlation_id})."
+
+
+async def main():
+    agent = OmniCoreAgent(
+        name="incident-steward",
+        system_instruction="Triage production incidents concisely. Answer in plain text.",
+        model_config={"provider": "openai", "model": "gpt-5.4-mini"},
+    )
+    manager = BackgroundAgentManager()
+    await manager.start()
+    await manager.register_agent("incident-steward", agent)
+    await manager.register_task(
+        task_id="incident-triage",
+        agent_id="incident-steward",
+        query="Triage incoming alert.",
+        schedule={"type": "manual"},
+        overlap_policy="allow_parallel",
+    )
+
+    # Reads REDIS_URL when redis_url is omitted (falls back to redis://localhost:6379)
+    async with RedisStreamTrigger() as trigger:
+        bridge = EventRunBridge(trigger=trigger, manager=manager)
+        handle = await bridge.bind(
+            topic="incident.created",
+            task_id="incident-triage",
+            config=TriggerConfig(
+                consumer_count=2,
+                max_in_flight=16,
+                max_retries=3,
+                reclaim_idle_ms=60_000,
+            ),
+            query_builder=build_triage_query,
+        )
+
+        await trigger.publish(
+            EventEnvelope(
+                topic="incident.created",
+                payload={"service": "payments", "severity": "sev1"},
+                correlation_id="inc-42",
+                causation_id="alert-99",
+                tenant_id="acme",
+                source="pagerduty",
+            )
+        )
+
+        # Inspect dead-lettered records for this consumer group at any time
+        dead_letters = await trigger.read_dlq(handle.group, count=20)
+        print("dead letters:", len(dead_letters))
+
+    await manager.shutdown()
+
+
+asyncio.run(main())
+```
+
+<Tip>
+Every event is deduplicated on `(task_id, f"event:{event.id}")` across all four
+background task stores (`in_memory`, `sql`, `redis`, `mongodb`), so Redis
+redeliveries never launch a duplicate governed run.
+</Tip>
+
+### Trigger and bridge reference
+
+<Tabs>
+  <Tab title="EventEnvelope">
+    Zero-dependency Pydantic model (`extra="forbid"`) whose tracing and tenancy
+    fields are propagated into `BackgroundRun.metadata["event"]` and telemetry
+    provenance.
+
+    | Field | Type | Default | Description |
+    |---|---|---|---|
+    | `id` | `str` | random UUID4 hex | Stable non-empty event ID used to deduplicate durable runs. |
+    | `topic` | `str` | required | Logical topic (e.g. `"incident.created"`); cannot contain reserved `dlq` markers. |
+    | `payload` | `Any` | required | Event body (string, JSON object, or list). |
+    | `correlation_id` | `str \| None` | `None` | End-to-end correlation ID across services. |
+    | `causation_id` | `str \| None` | `None` | Upstream event or command ID that caused this event. |
+    | `tenant_id` | `str \| None` | `None` | Tenant ID for multi-tenant attribution and isolation. |
+    | `source` | `str \| None` | `None` | Originating service or producer name. |
+    | `created_at` | `datetime` | current UTC time | Event creation timestamp. |
+    | `delivery_attempts` | `int` | `1` (`>= 1`) | Observed delivery count; incremented automatically on reclaimed retries. |
+
+    Helper methods: `default_query()` renders a prompt when no `query_builder`
+    is supplied, and `metadata_dict(stream_entry_id=...)` returns the compact
+    metadata dict stored on the run.
+  </Tab>
+  <Tab title="TriggerConfig">
+    Per-subscription delivery, concurrency, reclaim, and retry settings
+    (`extra="forbid"`).
+
+    | Field | Default | Description |
+    |---|---|---|
+    | `consumer_count` | `1` | Concurrent `XREADGROUP` consumer loops in this process (`>= 1`). |
+    | `max_in_flight` | `16` | Maximum concurrent event dispatches per group in this process (`>= 1`). |
+    | `batch_size` | `10` | Maximum stream entries fetched per `XREADGROUP` call (`>= 1`). |
+    | `block_ms` | `1000` | Blocking wait in milliseconds per `XREADGROUP` call (`>= 10`). |
+    | `reclaim_interval_seconds` | `15.0` | Seconds between pending-entry (`XPENDING` / `XCLAIM`) reclaim sweeps (`> 0`). |
+    | `reclaim_idle_ms` | `60000` | Minimum idle time (ms) before a pending entry is reclaimed for retry (`>= 1`). |
+    | `max_retries` | `3` | Transient retries after the initial attempt before routing to DLQ (`>= 0`). |
+    | `retry_ttl_seconds` | `86400` | TTL (seconds, `>= 60`) on the Redis hash tracking per-entry retry counts. |
+    | `start_id` | `"$"` | Initial stream offset when creating a new consumer group (`"$"` for new entries, `"0"` to replay from start). |
+  </Tab>
+  <Tab title="RedisStreamTrigger">
+    Async Redis Streams producer and consumer-group runner.
+
+    | Constructor option | Default | Description |
+    |---|---|---|
+    | `redis_url` | `REDIS_URL` env var, else `"redis://localhost:6379"` | Redis connection URL. |
+    | `client` | `None` | Optional pre-built async Redis client (skips the `omnicoreagent[events]` import). |
+    | `stream_prefix` | `"omnicoreagent:events"` | Topic stream name prefix (`{stream_prefix}:{topic}`). |
+    | `dlq_prefix` | `"omnicoreagent:events:dlq"` | Dead-letter stream prefix (`{dlq_prefix}:{group}`). |
+    | `group_prefix` | `"omnicoreagent:group"` | Consumer group prefix (`{group_prefix}:{topic}`). |
+    | `retry_prefix` | `"omnicoreagent:events:retries"` | Redis retry-counter hash prefix (`{retry_prefix}:{group}`). |
+    | `default_maxlen` | `10000` | Approximate `MAXLEN` trim applied to topic and DLQ streams. |
+
+    | Method | Purpose |
+    |---|---|
+    | `await trigger.publish(event, *, maxlen=None) -> str` | Validate and `XADD` an `EventEnvelope` (or dict) to its topic stream; returns the entry ID. |
+    | `await trigger.subscribe(topic, handler, *, group=None, consumer=None, config=None) -> SubscriptionHandle` | Create the consumer group if missing and start consumer + reclaim loops. |
+    | `await trigger.read_dlq(group, *, count=100) -> list[DeadLetterRecord]` | Read dead-letter records for `group` in arrival order. |
+    | `await trigger.close()` | Stop consumer/reclaim loops, cancel in-flight tasks, and close owned Redis clients (also runs via `async with`). |
+  </Tab>
+  <Tab title="EventRunBridge.bind">
+    Connects a `RedisStreamTrigger` subscription to `BackgroundAgentManager.enqueue_event_run(...)`.
+
+    | Parameter | Default | Description |
+    |---|---|---|
+    | `topic` | required | Stream topic to subscribe to. |
+    | `task_id` | required | Registered background task ID to enqueue runs against. |
+    | `group` | `"{group_prefix}:{topic}:{task_id}"` | Consumer group name. |
+    | `consumer` | random `consumer-<hex>` | Base consumer name prefix for worker loops. |
+    | `config` | `TriggerConfig()` | Per-subscription concurrency, reclaim, and retry limits. |
+    | `query_builder` | `None` | Optional `Callable[[EventEnvelope], str]` to turn an event into the run query; falls back to `event.default_query()`. |
+
+    `EventRunBridge` converts `KeyError`, `TypeError`, `ValueError` from
+    `query_builder`, plus `TaskNotFoundError` and `GovernanceError` from
+    `enqueue_event_run`, into `PermanentEventError` so non-retryable failures
+    move directly to the DLQ.
+  </Tab>
+  <Tab title="DLQ and PermanentEventError">
+    Raise `PermanentEventError` inside a handler or `query_builder` whenever an
+    event cannot succeed on retry. Missing `data` fields, invalid
+    `EventEnvelope` JSON, and `PermanentEventError` route immediately to
+    `{dlq_prefix}:{group}` and `XACK` the entry. Any other exception leaves the
+    entry pending in the PEL for reclaim and retry up to `max_retries` before
+    writing a `DeadLetterRecord` and acknowledging it.
+
+    | `DeadLetterRecord` field | Type | Description |
+    |---|---|---|
+    | `topic` | `str` | Source event topic. |
+    | `group` | `str` | Consumer group that dead-lettered the entry. |
+    | `stream` | `str` | Full Redis stream key. |
+    | `entry_id` | `str` | Redis stream entry ID. |
+    | `error` | `str` | Error message explaining why dispatch failed. |
+    | `retry_count` | `int` | Number of retries attempted before dead-lettering (`0` for immediate permanent failures). |
+    | `permanent` | `bool` | `True` for poison payloads or `PermanentEventError`; `False` when `max_retries` was exhausted. |
+    | `event` | `dict \| None` | Parsed `EventEnvelope` dict when JSON validation succeeded. |
+    | `raw_payload` | `str \| None` | Raw stream `data` field for debugging malformed payloads. |
+    | `failed_at` | `datetime` | UTC timestamp when the record was written to the DLQ. |
+  </Tab>
+</Tabs>
 
 ## Options
 

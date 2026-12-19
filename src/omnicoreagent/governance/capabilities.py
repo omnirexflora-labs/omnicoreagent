@@ -62,7 +62,7 @@ CAPABILITIES: dict[str, str] = {
     "secret.read": "Read a secret's value.",
     "secret.use": "Use a secret without reading it: brokered into a command, never shown to the model.",
     "package.install": "Install a package. Target: resource (the package), host (the index).",
-    "subagent.spawn": "Start a sub-agent: delegate_<name> to an agent in sub_agents, or spawn_subagents. Target: resource (the agent's name).",
+    "subagent.spawn": "Start a sub-agent: delegate_<name> to an agent in sub_agents, or spawn_subagents. Target: resource (the worker profile name when worker_profiles are configured, or the agent/worker name otherwise), path (output_path when specified).",
     **{f"network.http.{method}": f"Make an HTTP {method.upper()} request. Target: host." for method in sorted(HTTP_METHODS)},
     **{f"filesystem.{action}": f"{action.capitalize()} a file on the host, outside the workspace. Target: path." for action in sorted(FILESYSTEM_ACTIONS)},
     **{f"background.task.{action}": f"{action.capitalize()} a background task." for action in sorted(BACKGROUND_TASK_ACTIONS)},

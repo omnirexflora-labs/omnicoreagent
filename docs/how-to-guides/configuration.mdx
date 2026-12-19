@@ -137,8 +137,13 @@ is chosen in code; its connection string comes from the environment.
 |---|---|---|---|
 | In process (default) | `MemoryRouter("in_memory")` | none | none |
 | Redis | `MemoryRouter("redis")` | `REDIS_URL`, e.g. `redis://localhost:6379/0` | `omnicoreagent[redis]` |
-| SQL (SQLite, PostgreSQL, or another SQLAlchemy database) | `MemoryRouter("sql")` | `DATABASE_URL`, e.g. `postgresql://user:pass@localhost:5432/db` | `omnicoreagent[postgres]`, for SQLite too: it ships SQLAlchemy, which every SQL store uses |
+| SQL (SQLite, PostgreSQL, or another SQLAlchemy database) | `MemoryRouter("sql")` | `DATABASE_URL`, e.g. `postgresql://user:pass@localhost:5432/db`; optional pool tuning `OMNICOREAGENT_SQL_POOL_SIZE` (default `10`), `OMNICOREAGENT_SQL_MAX_OVERFLOW` (default `22`) | `omnicoreagent[postgres]`, for SQLite too: it ships SQLAlchemy, which every SQL store uses |
 | MongoDB | `MemoryRouter("mongodb")` | `MONGODB_URI`, e.g. `mongodb://localhost:27017`; optional `MONGODB_DB_NAME` (default `omnicoreagent`), `MONGODB_COLLECTION` (default `messages`) | `omnicoreagent[mongodb]` |
+
+For SQL memory stores under concurrent load, `OMNICOREAGENT_SQL_POOL_SIZE`
+(default `10`) sets the open connections kept per pool (reads keep a separate
+pool of the same size) and `OMNICOREAGENT_SQL_MAX_OVERFLOW` (default `22`) sets
+how many extra connections may open temporarily under load.
 
 ```python
 from omnicoreagent import MemoryRouter, OmniCoreAgent
@@ -214,6 +219,16 @@ agent = OmniCoreAgent(
 sent after the run; it is never in the run's way
 ([Observability](/docs/how-to-guides/observability)).
 
+### Code mode snapshot signing
+
+When [Code mode](/docs/core-concepts/code-mode) (`run_code`) pauses for human
+approval, its Monty interpreter snapshot is HMAC-signed and saved on the
+durable run record.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `OMNICOREAGENT_CODE_SNAPSHOT_KEY` | random per-process key | Shared secret signing paused `run_code` snapshots (overridden by `code_mode["snapshot_key"]` in code). Set the same key across workers so any process can resume a paused program. |
+
 ### OmniServe and background runs
 
 You need none of these to start: the server binds `0.0.0.0:8000`, exposes the
@@ -240,14 +255,17 @@ overrides the same value passed to `OmniServeConfig` in code.
     | `OMNICOREAGENT_SERVE_REQUEST_LOGGING` | `true` | Log requests. |
     | `OMNICOREAGENT_SERVE_LOG_LEVEL` | `INFO` | `CRITICAL`, `ERROR`, `WARNING`, `INFO`, `DEBUG` or `TRACE`. |
     | `OMNICOREAGENT_SERVE_REQUEST_TIMEOUT` | `300` | Seconds; `0` turns the timeout off. |
-    | `OMNICOREAGENT_SQL_POOL_SIZE` | `10` | Connections the SQL memory store keeps open (reads have their own pool of the same size). |
-    | `OMNICOREAGENT_SQL_MAX_OVERFLOW` | `22` | Extra SQL memory-store connections allowed under load. |
     | `OMNICOREAGENT_SERVE_MAX_CONCURRENT_RUNS` | `24` | Concurrent runs per process; `0` or `none` is unlimited. |
     | `OMNICOREAGENT_SERVE_RUN_ADMISSION_WAIT` | `5` | Seconds a request waits for a run slot before `503`. |
     | `OMNICOREAGENT_SERVE_RATE_LIMIT_ENABLED` | `false` | In-process rate limiting. |
     | `OMNICOREAGENT_SERVE_RATE_LIMIT_REQUESTS` | `100` | Requests per window, at least `1`. |
     | `OMNICOREAGENT_SERVE_RATE_LIMIT_WINDOW` | `60` | Window in seconds, at least `1`. |
     | `OMNICOREAGENT_SERVE_TRUSTED_PROXIES` | none | Comma-separated proxy addresses; the client IP is read from `X-Forwarded-For` only on requests from these. |
+    | `OMNICOREAGENT_SERVE_ORPHAN_SWEEP_ENABLED` | `true` | Automatically resume this agent's runs whose process died (lapsed lease) or whose decision was never resumed. |
+    | `OMNICOREAGENT_SERVE_ORPHAN_SWEEP_INTERVAL_SECONDS` | `30.0` | Seconds between orphan-recovery sweeps (`> 0`, jittered up to 25%). |
+    | `OMNICOREAGENT_SERVE_ORPHAN_SWEEP_DECIDED_GRACE_SECONDS` | `30.0` | Seconds a run waits after an approval or budget decision before the sweep resumes it (`>= 0`). |
+    | `OMNICOREAGENT_SERVE_ORPHAN_SWEEP_MAX_CONCURRENT` | `2` | Maximum recovered runs this server resumes at once (`>= 1`). |
+    | `OMNICOREAGENT_SERVE_ORPHAN_SWEEP_MAX_RECOVERIES` | `3` | Maximum automatic recoveries of one run before marking it failed (`>= 1`). |
   </Accordion>
   <Accordion title="Background task store variables">
     | Variable | Default | Purpose |
@@ -308,19 +326,28 @@ you do not need.
 
 | Setting | Default | What it does |
 |---|---|---|
+| `agent_version` | `None` (harness hash) | Version label recorded on every trace; defaults to a content hash of the prompt, tools, model, and settings. |
 | `max_steps` | `50` | Most turns of the agent loop per run (1 to 1000); a turn is a model call and the tools it asked for. A run that reaches it ends with `status` `error`, `termination_reason` `max_steps` and the response `Agent reached its step limit.` |
 | `request_limit`, `total_tokens_limit` | `0` (no limit) | Most model calls, or tokens, per run; then `resource_limit`. See [which limit to use](#which-limit-to-use). |
 | `tool_call_timeout` | `180` | Seconds one tool call may take (2 to 1000). |
+| `subagent_timeout` | `None` | Seconds a `spawn_subagents` delegation may take (`2` to `86400`); `None` lets workers run under their own step cap and run deadline. |
 | `workspace_config` | `./workspace` on disk | `{"workspace_dir": ...}`, or S3 / R2 settings. |
 | `enable_workspace_files` | `True` | The file tools over the workspace. |
+| `workspace_memory` | `{}` (off) | Governed workspace-native operational memory (`MEMORY.md`, `memory/*.md`) and automatic midnight `ReflectionWorker` ([Workspace memory](/docs/core-concepts/workspace-memory)). |
+| `agents_md` | `{}` (off) | Trusted project instruction files (`paths`, `max_files`, `max_bytes`) injected as guidance only, never permissions ([AGENTS.md](/docs/core-concepts/agents-md)). |
 | `memory_config` | last 10,000 messages (the whole history, in practice) | How much of the session's earlier history a run starts from: `{"mode": "sliding_window" or "token_budget", "value": ..., "summary": {...}}` ([Memory](/docs/core-concepts/memory)). |
 | `context_management` | on, 100,000 tokens, at 75% | Truncates or summarizes older messages before a call would overflow ([Context engineering](/docs/core-concepts/context-engineering)). |
 | `tool_offload` | on, over 500 tokens or 2,000 bytes | Saves a large tool result to the workspace and gives the model a preview. |
 | `guardrail_mode` | `"full"` | `full` (input and tool results), `input_only`, or `off` ([Guardrails](/docs/core-concepts/guardrails)). |
+| `privacy_config` | telemetry only (`credit_card`, `email`, `phone`, `ssn`) | Per-boundary PII redaction across telemetry, memory, workspace, stream, model I/O, and public outputs ([Privacy](/docs/core-concepts/privacy)). |
 | `governance_config` | on, profile `permissive-dev` | Policy, budgets, sandbox; `{"enabled": False}` turns it off ([Security model](/docs/core-concepts/security-model), [Policy](/docs/reference/policy), [Budgets](/docs/reference/budgets)). |
+| `enable_advanced_tool_use` | `False` | Exposes `tools_retriever` so the model dynamically discovers relevant tools from large catalogs ([Advanced tools](/docs/how-to-guides/advanced-tools)). |
 | `enable_subagents` | `False` | The `spawn_subagents` tool; turns the workspace, context management and offload on. |
+| `worker_profiles` | `[]` | Named specialist worker definitions (model, reasoning effort, tools, steps, policy rules) for `spawn_subagents`; requires `enable_subagents=True` ([Sub-agents](/docs/core-concepts/sub-agents)). |
 | `enable_agent_skills`, `skills_dir` | `False`, `./.agents/skills` | Skills the agent may load ([Skills](/docs/core-concepts/skills)). |
+| `completion_review` | `0` (off; `0`–`3`) | Self-review passes checking every requirement before accepting a final answer, recorded in the same trace. |
 | `code_mode` | off | A `run_code` tool ([Code mode](/docs/core-concepts/code-mode)). |
+| `run_lease_seconds` | `60` | Heartbeat lease duration (seconds, `>= 1`) for durable runs; another process can recover a run after its lease lapses ([Durable runs](/docs/core-concepts/durable-runs)). |
 | `run_retention_days` | `30` | Days a finished run's record (status, approvals, usage) is kept; `None` keeps them. Its traces have their own window, `telemetry_config["retention_days"]` (7) ([what is kept](/docs/core-concepts/durable-runs#how-long-a-runs-evidence-is-kept)). |
 
 The other settings, and every nested default, are in the

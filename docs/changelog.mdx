@@ -6,12 +6,10 @@ icon: 'clock-rotate-left'
 
 # Changelog
 
-Every release, with its notes, is also on
+Every release and its full release notes are also published on
 [GitHub Releases](https://github.com/omnirexflora-labs/omnicoreagent/releases).
 
-## 0.7.0
-
-*December 2026 · Python 3.12+*
+<Update label="0.7.0" description="December 2026 · Python 3.12+">
 
 Native event-driven triggers, reproducible public benchmarks, a flagship breach-containment reference
 app, dependency upgrades (including Daytona SDK v2), and four production runtime fixes surfaced on
@@ -49,14 +47,14 @@ official `terminal-bench@2.0` tasks.
 - **Harbor adapter reliability and cost efficiency.** Raised Harbor trial `tool_offload` thresholds
   (`8,000` tokens / `32 KB`) to eliminate redundant `read_artifact` turns, and added automatic
   Python 3.12 venv provisioning via standalone `uv` when a benchmark task container ships
-  Python <3.12.
+  Python `<3.12`.
 - **Daytona SDK v2 compatibility.** Migrated `DaytonaSandboxRuntime` to `daytona>=2.0.0,<3`
   (`client.v2.create`/`delete`, `sandbox.exec`, `sandbox.fs.write_bytes`/`read_bytes`) and upgraded
   the locked dependency stack (`litellm`, `openai`, `harbor`, `redis`, `fastapi`, `pydantic-monty`).
 
-## 0.6.0
+</Update>
 
-*October 2026 · Python 3.12+*
+<Update label="0.6.0" description="October 2026 · Python 3.12+">
 
 Proved under load and failure, no new features. A support desk app ran at 100 concurrent users on a
 2-core container, soaked for 30 minutes, and was hurt in 11 ways; everything it broke is fixed below
@@ -377,7 +375,7 @@ Most code runs unchanged. What now behaves differently:
   nothing off glibc.
 
 
-### Known issues
+## Known issues
 
 None breaks a core promise. Each is measured, and none is planned to change in a patch.
 
@@ -396,9 +394,9 @@ None breaks a core promise. Each is measured, and none is planned to change in a
   (for example `issue_refund`, `success`), so the failure is explainable from the record alone. A
   failed run cannot be resumed; the caller starts a new one.
 
-## 0.5.1
+</Update>
 
-*October 2026 · Python 3.12+*
+<Update label="0.5.1" description="October 2026 · Python 3.12+">
 
 Fixes only, no new features: the known issues from 0.5.0, and three more found running the steward on 0.5.0. Most code runs unchanged. What now behaves differently: a custom strict policy no longer blocks the sandbox's own file sync; `local` refuses network-off and `image` when the agent is built; two agents sharing one telemetry store must agree on `retention_days`; under `capture="full"`, credentials in command text are redacted.
 
@@ -481,9 +479,9 @@ Fixes only, no new features: the known issues from 0.5.0, and three more found r
   time asked again at each. That default is unchanged (a grant never gives more than was asked),
   and the budget docs now say to name an `amount` for the work still to do.
 
-## 0.5.0
+</Update>
 
-*September 2026 · Python 3.12+*
+<Update label="0.5.0" description="September 2026 · Python 3.12+">
 
 **Give your agent real work. Keep control.** Every action checked before it
 runs. Every run survives a crash without silently redoing anything. Every step
@@ -587,7 +585,9 @@ list is under [0.6.0](#known-issues).
   whose name starts with the skill's own name (`../my-skill-extra/file` from `my-skill`) is not
   refused. Paths outside the skills folder are. Fixed in 0.5.1.
 
-## 0.4.4
+</Update>
+
+<Update label="0.4.4" description="Unpublished · Fixes shipped in 0.5.0">
 
 *Not published: tagged and tested, never uploaded. Its fixes ship in 0.5.0,
 and its command rules were replaced there by prefix rules.*
@@ -626,9 +626,9 @@ This release closes them.
 - **New dependencies:** `tree-sitter` and `tree-sitter-bash` (MIT, binary
   wheels), to parse commands.
 
-## 0.4.3
+</Update>
 
-*September 2026 · Python 3.12+*
+<Update label="0.4.3" description="September 2026 · Python 3.12+">
 
 An outside review read these docs and asked the question every durable
 runtime must answer exactly: what happens when the process dies halfway
@@ -668,9 +668,9 @@ the answer was wrong, and fixed it.
   instead of returning 404.
 - **One tagline:** *The governed runtime for Python agents you can let act.*
 
-## 0.4.2
+</Update>
 
-*September 2026 · Python 3.12+*
+<Update label="0.4.2" description="September 2026 · Python 3.12+">
 
 Every section of these docs was rewritten by running its examples, and then
 tested by agents that had only the docs and a build of this release: they
@@ -773,9 +773,9 @@ and scale, Read a run, and Outcomes and training records; a
 [comparison](/docs/comparison) with other agent frameworks; and the
 generated reference now shows each method's whole description.
 
-## 0.4.1
+</Update>
 
-*September 2026 · Python 3.12+*
+<Update label="0.4.1" description="September 2026 · Python 3.12+">
 
 ### Changed: finished run records are removed after 30 days
 
@@ -835,9 +835,9 @@ record is not, `get_run_trajectory` now says so (`trace_kept: False`,
 - [How long a run's evidence is kept](/docs/core-concepts/durable-runs#how-long-a-runs-evidence-is-kept):
   traces (7 days) and run records (30 days), side by side.
 
-## 0.4.0
+</Update>
 
-*September 2026 · Python 3.12+*
+<Update label="0.4.0" description="September 2026 · Python 3.12+">
 
 0.4 rebuilds OmniCoreAgent as a runtime for agents that **act**: an agent
 that can run commands, spend money and change things needs a policy over what
@@ -934,6 +934,10 @@ the release:
   `OmniCoreAgent(...)` failed on import. A test now fails if any source file
   of the package is left out of the wheel.
 
-## 0.3.x and earlier
+</Update>
+
+<Update label="0.3.x and earlier" description="Earlier releases">
 
 See [GitHub Releases](https://github.com/omnirexflora-labs/omnicoreagent/releases).
+
+</Update>

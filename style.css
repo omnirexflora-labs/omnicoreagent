@@ -1,0 +1,229 @@
+/* OmniCoreAgent Mintlify visual polish — Stripe / Claude Docs / Linear aesthetic */
+
+:root {
+  --oca-violet: #8A45E6;
+  --oca-violet-light: #A673F5;
+  --oca-cyan: #4FE0D6;
+  --oca-ink: #0F172A;
+}
+
+/* Crisp heading tracking and visual hierarchy */
+h1, h2, h3 {
+  letter-spacing: -0.02em;
+}
+
+/* Subtle glassmorphic navbar polish */
+#navbar {
+  backdrop-filter: saturate(180%) blur(12px);
+  -webkit-backdrop-filter: saturate(180%) blur(12px);
+}
+
+/* Refined card borders and brand-tinted hover elevation */
+.card,
+[class*="card"] {
+  transition: border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
+}
+
+a.card:hover,
+a[class*="card"]:hover {
+  border-color: rgba(138, 69, 230, 0.45);
+  box-shadow: 0 8px 24px -12px rgba(138, 69, 230, 0.25);
+}
+
+.dark a.card:hover,
+.dark a[class*="card"]:hover {
+  border-color: rgba(166, 115, 245, 0.55);
+  box-shadow: 0 10px 28px -12px rgba(138, 69, 230, 0.38);
+}
+
+/* Cleaner tables with tighter scannability */
+table {
+  font-size: 0.92rem;
+}
+
+thead th {
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+/* Custom landing hero helpers */
+.oca-hero-shell {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 2.75rem 1.5rem 4rem;
+}
+
+.oca-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.3rem 0.85rem;
+  border-radius: 9999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  border: 1px solid rgba(138, 69, 230, 0.28);
+  background: rgba(138, 69, 230, 0.08);
+  color: #6D28D9;
+}
+
+.dark .oca-eyebrow {
+  border-color: rgba(166, 115, 245, 0.35);
+  background: rgba(138, 69, 230, 0.16);
+  color: #D8B4FE;
+}
+
+.oca-gradient-text {
+  background: linear-gradient(135deg, #8A45E6 0%, #5B6EE1 55%, #14B8A6 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+
+.dark .oca-gradient-text {
+  background: linear-gradient(135deg, #C084FC 0%, #818CF8 55%, #4FE0D6 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+
+.oca-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 1rem;
+  margin: 2rem 0 2.5rem;
+}
+
+.oca-kpi-card {
+  border-radius: 14px;
+  padding: 1.15rem 1.25rem;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(255, 255, 255, 0.82);
+}
+
+.dark .oca-kpi-card {
+  border-color: rgba(148, 163, 184, 0.16);
+  background: rgba(15, 23, 42, 0.65);
+}
+
+.oca-kpi-value {
+  font-size: 1.65rem;
+  font-weight: 750;
+  letter-spacing: -0.03em;
+  line-height: 1.15;
+  color: #0F172A;
+}
+
+.dark .oca-kpi-value {
+  color: #F8FAFC;
+}
+
+.oca-kpi-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #7C3AED;
+  margin-bottom: 0.35rem;
+}
+
+.dark .oca-kpi-label {
+  color: #4FE0D6;
+}
+
+.oca-kpi-sub {
+  font-size: 0.84rem;
+  color: #475569;
+  margin-top: 0.35rem;
+  line-height: 1.4;
+}
+
+.dark .oca-kpi-sub {
+  color: #94A3B8;
+}
+
+.oca-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.68rem 1.25rem;
+  border-radius: 10px;
+  font-weight: 600;
+  font-size: 0.92rem;
+  background: linear-gradient(135deg, #8A45E6 0%, #6D28D9 100%);
+  color: #FFFFFF !important;
+  text-decoration: none !important;
+  box-shadow: 0 6px 18px -6px rgba(138, 69, 230, 0.55);
+}
+
+.oca-btn-primary:hover {
+  filter: brightness(1.06);
+}
+
+.oca-btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.68rem 1.2rem;
+  border-radius: 10px;
+  font-weight: 600;
+  font-size: 0.92rem;
+  border: 1px solid rgba(148, 163, 184, 0.38);
+  color: inherit !important;
+  text-decoration: none !important;
+}
+
+.oca-btn-secondary:hover {
+  border-color: rgba(138, 69, 230, 0.55);
+}
+
+/* Scoped typography inside mode="custom" landing hero (where Mintlify strips .prose) */
+.oca-hero-shell h2 {
+  font-size: 1.65rem;
+  font-weight: 750;
+  line-height: 1.25;
+  letter-spacing: -0.025em;
+  color: #0F172A;
+  margin: 0 0 0.65rem;
+}
+
+.dark .oca-hero-shell h2 {
+  color: #F8FAFC;
+}
+
+.oca-hero-shell .oca-section-lead {
+  font-size: 1.02rem;
+  line-height: 1.65;
+  color: #475569;
+  margin: 0 0 1.25rem;
+  max-width: 760px;
+}
+
+.dark .oca-hero-shell .oca-section-lead {
+  color: #CBD5E1;
+}
+
+.oca-hero-shell .oca-section-lead a {
+  color: #7C3AED;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.dark .oca-hero-shell .oca-section-lead a {
+  color: #A673F5;
+}
+
+.oca-hero-shell :not(pre) > code {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85em;
+  padding: 0.14rem 0.42rem;
+  border-radius: 6px;
+  background: rgba(138, 69, 230, 0.09);
+  color: #5B21B6;
+}
+
+.dark .oca-hero-shell :not(pre) > code {
+  background: rgba(166, 115, 245, 0.16);
+  color: #E9D5FF;
+}

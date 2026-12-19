@@ -152,10 +152,10 @@ class OmniCoreAgent:
                 prompt, before the runtime's own instructions.
             model_config: The model: ``{"provider": "openai", "model": "..."}``,
                 with optional ``temperature``, ``max_tokens``, ``top_p``,
-                ``reasoning_effort``, ``logprobs`` and ``api_key``, and
-                ``azure_*`` or ``ollama_host`` for those providers (see
-                Models). The key comes from ``LLM_API_KEY`` unless
-                ``api_key`` is given.
+                ``reasoning_effort``, ``logprobs``, ``top_logprobs``,
+                ``base_url`` and ``api_key``, and ``azure_*`` or
+                ``ollama_host`` for those providers (see Models). The key
+                comes from ``LLM_API_KEY`` unless ``api_key`` is given.
             mcp_tools: MCP servers whose tools the agent may use: a list of
                 dicts with ``name``, ``transport_type`` (``stdio``, ``sse`` or
                 ``streamable_http``), and ``command``/``args`` or ``url``.

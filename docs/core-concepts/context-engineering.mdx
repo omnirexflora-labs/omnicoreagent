@@ -23,11 +23,11 @@ There are three layers. The first is covered on the [Memory](/docs/core-concepts
 
 ```mermaid
 flowchart LR
-    A["Session memory<br/>(memory_config)"] -->|history loaded at the start of a run| B["The run's messages"]
-    C["Tool result"] -->|over the thresholds| D["workspace/artifacts/<br/>(tool_offload)"]
+    A["Session memory (memory_config)"] -->|history loaded at the start of a run| B["The run's messages"]
+    C["Tool result"] -->|over the thresholds| D["workspace/artifacts/ (tool_offload)"]
     D -->|preview + artifact id| B
     C -->|small| B
-    B -->|before every model call| E["Context check<br/>(context_management)"]
+    B -->|before every model call| E["Context check (context_management)"]
     E -->|over the budget: truncate or summarize| B
     E --> F["Model call"]
 ```
@@ -110,9 +110,9 @@ Original size: 9201 tokens → Preview: 163 tokens (saved 9038 tokens)
 
 The model was sent 163 tokens instead of 9,201, found the two errors with
 `search_artifact`, and the full log stayed on disk. Without the instruction
-to search, the model on another run called `read_artifact` and loaded the
-whole log back into its context — say in the system instruction how you want
-large results handled.
+to search, the model may call `read_artifact` to pull up to 32,000 characters
+at a time into context — tell it in the system instruction to prefer
+`search_artifact` or `tail_artifact` for large outputs.
 
 ## A long run, trimmed before each model call
 
@@ -174,10 +174,12 @@ step 7: context reduced from 8 to 6 messages
 ```
 
 The total is right although the early prices had left the context: before
-each of steps 4 to 7, the older messages were replaced by one summary, keeping
-the system prompt and the 4 most recent messages (8 → system prompt + summary
-+ 4). With `"strategy": "truncate"` they would simply be dropped. Each
-reduction is in the trajectory, with digests of the messages before and after.
+each of steps 4 to 7, the older tool turns were replaced by one summary,
+keeping the system prompt, the active user instruction, and the 4 most recent
+messages. With `"strategy": "truncate"`, those older intermediate turns are
+dropped while the active user instruction stays pinned so the model never
+loses sight of the task. Each reduction is recorded in the trajectory, with
+digests of the messages before and after.
 
 ## How it works
 
@@ -191,19 +193,27 @@ four tools to reach the rest:
 
 | Tool | Does |
 |---|---|
-| `read_artifact(artifact_id)` | returns the whole result |
-| `tail_artifact(artifact_id, lines=50)` | the last lines — for logs |
-| `search_artifact(artifact_id, query)` | the matching lines |
-| `list_artifacts()` | what has been offloaded |
+| `read_artifact(artifact_id, offset=0, max_chars=32000)` | Reads a bounded slice (default 32,000 chars, hard ceiling 64,000 chars). Paginate larger artifacts with `offset`. |
+| `tail_artifact(artifact_id, lines=50)` | Returns the last `lines` lines — ideal for logs. |
+| `search_artifact(artifact_id, query)` | Returns case-insensitive matching lines with surrounding context. |
+| `list_artifacts()` | Lists offloaded artifacts in the current session and tokens saved. |
 
-**Context management.** Before every model call, the run's messages are
-measured: in `token_budget` mode, tokens against `threshold_percent` of
-`value`; in `sliding_window` mode, the number of messages (not counting the
-system prompt) against `value`. Over it, the messages between the system prompt
-and the `preserve_recent` latest are dropped (`truncate`), or summarized by
-one extra model call into a single message (`summarize_and_truncate`). A
-tool call and its results are kept or dropped together. If the summary call
-fails, the run truncates instead and carries on.
+**Context management.** Before every model call, `AgentLoopContextManager`
+measures the run's messages: in `token_budget` mode, tokens against
+`threshold_percent` of `value`; in `sliding_window` mode, non-system message
+count against `value`. Over the threshold, the runtime always preserves:
+
+1. The system prompt.
+2. The **active user instruction** — when `preserve_recent` holds only tool
+   turns during a long loop, the latest real user message is pinned ahead of
+   the recent window so the agent never forgets what it was asked to do.
+3. The `preserve_recent` latest messages.
+
+Only the older messages between the pinned user instruction and
+`preserve_recent` are dropped (`truncate`) or compressed by one extra model
+call into a `[CONTEXT SUMMARY]` message (`summarize_and_truncate`). A tool call
+and its results are always kept or dropped together. If the summary call fails,
+the run falls back to truncation and carries on.
 
 Set `value` below your model's real context window: the check happens before
 the call, so the provider never sees an oversized prompt.
@@ -221,6 +231,7 @@ the call, so the provider never sees an oversized prompt.
 | `tool_offload.enabled` | `True` | Save large tool results to the workspace. |
 | `tool_offload.threshold_bytes` / `threshold_tokens` | `2000` / `500` | Over either one, the result is offloaded. |
 | `tool_offload.max_preview_lines` / `max_preview_tokens` | `10` / `150` | The size of the preview the model gets. |
+| `tool_offload.retention_days` | `7` | Days offloaded artifacts in `workspace/artifacts/` are kept before cleanup (`>= 0`). |
 | `memory_config.mode` / `value` | `"sliding_window"` / `10000` | History a run starts with: the latest `value` messages, or (`token_budget`) up to `value` tokens. See [Memory](/docs/core-concepts/memory). |
 
 ```python
@@ -233,7 +244,11 @@ agent_config = {
         "strategy": "summarize_and_truncate",
         "preserve_recent": 6,
     },
-    "tool_offload": {"threshold_tokens": 1000, "threshold_bytes": 4000},
+    "tool_offload": {
+        "threshold_tokens": 1000,
+        "threshold_bytes": 4000,
+        "retention_days": 14,
+    },
 }
 ```
 
@@ -261,11 +276,13 @@ keeping your other values. Every setting is in the
     `memory_config.mode` is checked when the agent starts — on its first
     `run()`, not when it is built. Use `sliding_window` or `token_budget`.
   </Accordion>
-  <Accordion title="The model reads the whole artifact back">
-    An offloaded result is only saved if the model does not load all of it
-    again. Tell it how to use large results ("search the artifact instead of
-    reading all of it"), or raise `threshold_bytes` and `threshold_tokens` for
-    results the model does need whole.
+  <Accordion title="The model pulls large chunks of an artifact back into context">
+    `read_artifact` is capped at 32,000 characters by default (64,000 hard max)
+    with `offset` pagination, so a single call can never blow up context on a
+    multi-megabyte file. Even so, tell the model in its system instruction to
+    prefer `search_artifact` or `tail_artifact` for large logs, or raise
+    `threshold_bytes` and `threshold_tokens` for results the model always needs
+    inline.
   </Accordion>
   <Accordion title="The agent forgets something from early in a long run">
     With `truncate`, what falls out of the window is gone for that run. Use
