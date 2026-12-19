@@ -265,113 +265,6 @@ reads; which records and which fields to keep for a given trainer is yours to
 choose. To score a batch, an evaluator reads `request`, the last step's
 `response`, and `outcomes`.
 
-## CLI: export SFT, DPO, and eval datasets
-
-Instead of writing a custom script, use `omnicoreagent export-training` directly
-against your telemetry file (or `--agent` for database-backed stores). Every
-exported record passes through credential scrubbing and PII redaction before
-being written to disk.
-
-```bash
-# Export SFT chat trajectories for runs with positive outcomes
-omnicoreagent export-training \
-  --telemetry-path ./workspace/telemetry/traces.jsonl \
-  --format sft \
-  --outcome-only \
-  --min-reward 0.5 \
-  --output ./datasets/sft.jsonl \
-  --manifest-out ./datasets/sft.manifest.json
-
-# Export DPO preference pairs (TRL or OpenAI format)
-omnicoreagent export-training \
-  --format dpo \
-  --dpo-schema trl \
-  --pair-by request \
-  --min-reward-margin 0.2 \
-  --output ./datasets/dpo.jsonl
-
-# Export a deterministic eval dataset (Inspect AI / OmniCoreAgent eval gate)
-omnicoreagent export-training \
-  --format eval \
-  --outcome-only \
-  --output ./datasets/eval.jsonl
-```
-
-### Attach outcomes from CI or GitHub Actions
-
-Use `omnicoreagent record-outcome` from any CI job or webhook (against a local
-trace file, an `--agent` file, or a running OmniServe `--server`):
-
-```bash
-omnicoreagent record-outcome \
-  --run-id run_9b7577546c1942f2aff919e196f547f8 \
-  --source github-actions \
-  --reward 1.0 \
-  --label merged \
-  --detail '{"pull_request": 252}' \
-  --server https://omniserve.internal
-```
-
-See the ready-to-copy workflow template in
-[`cookbook/training/github_action_record_outcome.yml`](https://github.com/omnirexflora-labs/omnicoreagent/blob/main/cookbook/training/github_action_record_outcome.yml).
-
-## Deterministic Eval Gate (`omnicoreagent eval`)
-
-Before promoting a prompt edit, a consolidated `MEMORY.md` update, or a policy
-change, run your exported eval dataset against the agent and compare against a
-baseline report:
-
-```bash
-# 1. Capture a baseline report
-omnicoreagent eval \
-  --agent agent.py \
-  --dataset ./datasets/eval.jsonl \
-  --output ./evals/baseline.json
-
-# 2. Gate a candidate change against the baseline (exits non-zero on regression,
-#    policy violations, secret leaks, or exceeding --max-cost-ratio)
-omnicoreagent eval \
-  --agent agent.py \
-  --dataset ./datasets/eval.jsonl \
-  --baseline-report ./evals/baseline.json \
-  --max-cost-ratio 1.25 \
-  --output ./evals/candidate.json
-```
-
-In Python, call `evaluate_agent` and `compare_eval_reports` directly:
-
-```python
-import asyncio
-from omnicoreagent import (
-    EvalCase,
-    OmniCoreAgent,
-    compare_eval_reports,
-    evaluate_agent,
-)
-
-async def main():
-    agent = OmniCoreAgent(
-        name="support",
-        system_instruction="Answer concisely in plain text.",
-        model_config={"provider": "openai", "model": "gpt-5.4-mini"},
-    )
-    cases = [
-        EvalCase(
-            id="policy-check",
-            input="Summarize the refund policy.",
-            expected_substrings=["refund"],
-            max_cost_usd=0.05,
-        )
-    ]
-    baseline = await evaluate_agent(agent, cases)
-    candidate = await evaluate_agent(agent, cases)
-    comparison = compare_eval_reports(baseline, candidate)
-    print("gate_passed:", comparison.gate_passed, "delta:", comparison.pass_rate_delta)
-    await agent.cleanup()
-
-asyncio.run(main())
-```
-
 ## Token details
 
 A trainer that reuses a run (rather than only imitating it) needs the tokens
@@ -530,12 +423,6 @@ The methods are in the [OmniCoreAgent reference](/docs/reference/omnicoreagent).
   </Card>
   <Card title="Observability" icon="chart-line" href="/docs/how-to-guides/observability">
     Traces, stores and exporters.
-  </Card>
-  <Card title="Workspace memory and reflection" icon="brain" href="/docs/core-concepts/workspace-memory">
-    Consolidate verified lessons from traces and outcomes into MEMORY.md behind human approval.
-  </Card>
-  <Card title="Benchmarks" icon="chart-simple" href="/docs/benchmarks">
-    Reproducible, zero-LLM-judge benchmarks on Terminal-Bench 2.0 and the Governed Ops Suite.
   </Card>
   <Card title="Headless runs in CI" icon="terminal" href="/docs/how-to-guides/headless-runs">
     Run the agent in a CI job, then record whether the tests passed.

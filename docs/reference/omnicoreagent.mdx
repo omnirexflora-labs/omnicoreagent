@@ -345,7 +345,7 @@ A run's own result is not its outcome: a pull request is merged an hour later, a
 ### `reflect`
 
 ```python
-async def reflect(*, query: str | None = None, config: Any = None, model_config: Any = None, eval_cases: Any = None, eval_agent_factory: Any = None, baseline_eval_report: Any = None, session_id: str | None = None) -> Dict[str, Any]: ...
+async def reflect(*, query: str | None = None, config: Any = None, model_config: Any = None, session_id: str | None = None) -> Dict[str, Any]: ...
 ```
 
 Run one offline reflection cycle against this agent's recent traces.

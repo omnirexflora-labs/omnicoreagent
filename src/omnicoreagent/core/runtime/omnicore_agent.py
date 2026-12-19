@@ -1880,9 +1880,6 @@ class OmniCoreAgent:
         query: str | None = None,
         config: Any = None,
         model_config: Any = None,
-        eval_cases: Any = None,
-        eval_agent_factory: Any = None,
-        baseline_eval_report: Any = None,
         session_id: str | None = None,
     ) -> Dict[str, Any]:
         """Run one offline reflection cycle against this agent's recent traces.
@@ -1915,9 +1912,6 @@ class OmniCoreAgent:
             model_config=refl_model,
             config=refl_cfg,
             name=f"{self.name}__reflection",
-            eval_cases=eval_cases,
-            eval_agent_factory=eval_agent_factory,
-            baseline_eval_report=baseline_eval_report,
         )
         await worker.initialize()
         try:

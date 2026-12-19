@@ -41,7 +41,6 @@
                             "docs/getting-started/installation",
                             "docs/getting-started/quickstart",
                             "docs/getting-started/tour",
-                            "docs/benchmarks",
                             "docs/comparison",
                             "docs/getting-started/use-docs-with-ai-tools"
                         ]
@@ -190,10 +189,6 @@
         {
             "source": "/comparison",
             "destination": "/docs/comparison"
-        },
-        {
-            "source": "/benchmarks",
-            "destination": "/docs/benchmarks"
         },
         {
             "source": "/workspace-memory",

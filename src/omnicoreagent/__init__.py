@@ -187,18 +187,9 @@ __all__ = [
     "SandboxUnsupportedError",
     "SandboxSessionNotFoundError",
     "build_sandbox_runtime",
-    # Workspace memory, training export, evals, and offline reflection
+    # Workspace operational memory and offline reflection
     "WorkspaceMemoryConfig",
     "WorkspaceMemory",
-    "ExportFilter",
-    "ExportSummary",
-    "export_training_dataset",
-    "EvalCase",
-    "EvalCaseResult",
-    "EvalReport",
-    "EvalComparison",
-    "evaluate_agent",
-    "compare_eval_reports",
     "ReflectionConfig",
     "ReflectionCandidate",
     "MemoryPatchProposal",
@@ -470,27 +461,12 @@ _EXPORTS = {
         "SandboxSessionNotFoundError",
     ),
     "build_sandbox_runtime": ("omnicoreagent.sandbox", "build_sandbox_runtime"),
-    # Workspace memory, training export, evals, and offline reflection
+    # Workspace operational memory and offline reflection
     "WorkspaceMemoryConfig": (
         "omnicoreagent.core.workspace.memory",
         "WorkspaceMemoryConfig",
     ),
     "WorkspaceMemory": ("omnicoreagent.core.workspace.memory", "WorkspaceMemory"),
-    "ExportFilter": ("omnicoreagent.core.telemetry.training_export", "ExportFilter"),
-    "ExportSummary": (
-        "omnicoreagent.core.telemetry.training_export",
-        "ExportSummary",
-    ),
-    "export_training_dataset": (
-        "omnicoreagent.core.telemetry.training_export",
-        "export_training_dataset",
-    ),
-    "EvalCase": ("omnicoreagent.core.evals", "EvalCase"),
-    "EvalCaseResult": ("omnicoreagent.core.evals", "EvalCaseResult"),
-    "EvalReport": ("omnicoreagent.core.evals", "EvalReport"),
-    "EvalComparison": ("omnicoreagent.core.evals", "EvalComparison"),
-    "evaluate_agent": ("omnicoreagent.core.evals", "evaluate_agent"),
-    "compare_eval_reports": ("omnicoreagent.core.evals", "compare_eval_reports"),
     "ReflectionConfig": ("omnicoreagent.reflection", "ReflectionConfig"),
     "ReflectionCandidate": ("omnicoreagent.reflection", "ReflectionCandidate"),
     "MemoryPatchProposal": ("omnicoreagent.reflection", "MemoryPatchProposal"),

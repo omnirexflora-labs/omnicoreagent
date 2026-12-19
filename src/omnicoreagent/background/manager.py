@@ -181,16 +181,13 @@ class BackgroundAgentManager:
         schedule: ScheduleSpec | dict[str, Any] | str | None = None,
         query: str | None = None,
         enabled: bool = True,
-        eval_cases: Any = None,
-        eval_agent_factory: Any = None,
-        baseline_eval_report: Any = None,
         replace: bool = True,
     ) -> BackgroundTaskSpec:
         """Create or update the scheduled ``ReflectionWorker`` for ``agent_id``.
 
         Replaces the auto-registered nightly reflection worker in place when one
         already exists (for example, to swap to a different model, adjust
-        ``ReflectionConfig``, change the cron schedule, or attach an Eval Gate).
+        ``ReflectionConfig``, or change the cron schedule).
         """
         source_agent = self._agents.get(agent_id)
         if source_agent is None:
@@ -248,9 +245,6 @@ class BackgroundAgentManager:
             model_config=refl_model,
             config=refl_cfg,
             name=refl_id,
-            eval_cases=eval_cases,
-            eval_agent_factory=eval_agent_factory,
-            baseline_eval_report=baseline_eval_report,
         )
         await self.register_agent(refl_id, refl_agent, replace=replace)
         return await self.register_task(
@@ -272,9 +266,6 @@ class BackgroundAgentManager:
         model_config: dict[str, Any] | None = None,
         config: Any = None,
         schedule: ScheduleSpec | dict[str, Any] | str | None = None,
-        eval_cases: Any = None,
-        eval_agent_factory: Any = None,
-        baseline_eval_report: Any = None,
         update_scheduled: bool = False,
         wait: bool = False,
         timeout_seconds: float | None = None,
@@ -282,11 +273,11 @@ class BackgroundAgentManager:
         """Fire a reflection cycle immediately for ``agent_id``.
 
         - With no overrides, queues the existing scheduled ``<agent_id>__reflection``
-          task immediately via :meth:`run_now`.
+          task immediately via ``run_now``.
         - With ``update_scheduled=True``, updates the scheduled reflection worker
           in place with the supplied ``model_config`` / ``config`` / ``schedule``
-          / eval settings first, then queues it immediately.
-        - With ``model_config``, ``config``, or eval overrides and
+          first, then queues it immediately.
+        - With ``model_config`` or ``config`` overrides and
           ``update_scheduled=False`` (default), launches a durable **one-off**
           manual reflection run using those overrides without modifying the
           already-scheduled nightly reflection worker.
@@ -298,15 +289,7 @@ class BackgroundAgentManager:
             )
 
         has_overrides = any(
-            v is not None
-            for v in (
-                model_config,
-                config,
-                schedule,
-                eval_cases,
-                eval_agent_factory,
-                baseline_eval_report,
-            )
+            v is not None for v in (model_config, config, schedule)
         )
         refl_id = f"{agent_id}__reflection"
 
@@ -317,9 +300,6 @@ class BackgroundAgentManager:
                 config=config,
                 schedule=schedule,
                 query=query,
-                eval_cases=eval_cases,
-                eval_agent_factory=eval_agent_factory,
-                baseline_eval_report=baseline_eval_report,
                 replace=True,
             )
             return await self.run_now(
@@ -374,9 +354,6 @@ class BackgroundAgentManager:
             model_config=refl_model,
             config=refl_cfg,
             name=oneshot_id,
-            eval_cases=eval_cases,
-            eval_agent_factory=eval_agent_factory,
-            baseline_eval_report=baseline_eval_report,
         )
         await self.register_agent(oneshot_id, oneshot_agent, replace=True)
         await self.register_task(

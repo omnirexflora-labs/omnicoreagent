@@ -11,44 +11,6 @@ icon: 'terminal'
 Two commands are installed: `omnicoreagent` (headless runs, and Harbor) and
 `omniserve` (the server, with `omnicoreagent[serve]`).
 
-## `omnicoreagent eval`
-
-Run deterministic evaluation cases against an agent and check for regressions.
-
-| Option | Takes | Default | What it does |
-|---|---|---|---|
-| `--agent, -a` | text | required | Python file defining 'agent' or 'create_agent()'. |
-| `--dataset, -d` | text | required | Path to eval JSONL dataset (e.g. from `omnicoreagent export-training --format eval`). |
-| `--baseline-report` | text |  | Optional baseline EvalReport JSON to run regression gating against. |
-| `--max-cost-ratio` | float |  | Optional maximum candidate/baseline cost ratio allowed by the gate. |
-| `--output, -o` | text |  | Write the EvalReport JSON to PATH. |
-
-## `omnicoreagent export-training`
-
-Export finished runs into redacted SFT, DPO, Eval, or Raw JSONL datasets.
-
-| Option | Takes | Default | What it does |
-|---|---|---|---|
-| `--telemetry-path` | text |  | Path to traces.jsonl (default: ./workspace/telemetry/traces.jsonl when --agent is omitted). |
-| `--agent, -a` | text |  | Python file defining 'agent' or 'create_agent()' (for DB-backed stores). |
-| `--format` | sft \| dpo \| eval \| raw | `sft` | Output dataset format. |
-| `--dpo-schema` | trl \| openai | `trl` | Preference schema when --format dpo. |
-| `--pair-by` | request \| session \| agent | `request` | Grouping key for DPO pairs. |
-| `--min-reward-margin` | float | `0.1` | Minimum reward gap between chosen and rejected DPO runs. |
-| `--outcome-only` | flag |  | Export only runs that have at least one recorded outcome. |
-| `--min-reward` | float |  | Minimum aggregated reward. |
-| `--max-reward` | float |  | Maximum aggregated reward. |
-| `--label` | text |  | Keep only runs with an outcome matching this label. |
-| `--status` | text |  | Filter by terminal run status (e.g. completed). |
-| `--agent-name` | text |  | Filter by agent name. |
-| `--since` | text |  | ISO-8601 lower bound on run start timestamp. |
-| `--run-id` | text |  | Export a single run_id. |
-| `--session-id` | text |  | Filter by session_id. |
-| `--limit` | integer |  | Maximum number of input runs to export. |
-| `--reward-strategy` | latest \| mean \| min \| max | `latest` | How to reduce multiple outcomes on one run into a scalar reward. |
-| `--output, -o` | text |  | Write JSONL output to PATH instead of stdout. |
-| `--manifest-out` | text |  | Write a sidecar JSON manifest with run_ids, rewards, and policy versions. |
-
 ## `omnicoreagent harbor`
 
 Harbor's CLI with this runtime as the default agent (see `harbor --help`).
@@ -78,22 +40,6 @@ Summarize a Harbor job directory, or every job in a jobs directory.
 |---|---|---|---|
 | `PATH` | argument | required |  |
 | `--json` | flag |  | Print the summary as JSON. |
-
-## `omnicoreagent record-outcome`
-
-Attach a delayed real-world outcome to a finished run.
-
-| Option | Takes | Default | What it does |
-|---|---|---|---|
-| `--run-id` | text | required | The finished run_id to attach the outcome to. |
-| `--source` | text | required | Who reports this outcome (e.g. github, reviewer, ci). |
-| `--reward` | float |  | Numeric reward signal (e.g. 1.0 or 0.0). |
-| `--label` | text |  | Short outcome label (e.g. merged, closed_unmerged). |
-| `--detail` | text | `{}` | JSON object of structured metadata. |
-| `--telemetry-path` | text |  | Append outcome directly to a traces.jsonl store. |
-| `--agent, -a` | text |  | Agent file to call agent.record_outcome(). |
-| `--server` | text |  | OmniServe base URL (POST /runs/\{run_id\}/outcome). |
-| `--api-key` | text |  | Bearer token for --server (falls back to OMNICOREAGENT_SERVE_API_KEY env var). |
 
 ## `omnicoreagent run`
 

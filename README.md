@@ -193,10 +193,6 @@ rest, readable end to end, for every run:
   record — what the model was sent, what it produced, what the tools answered,
   the policy that served it, the totals and its outcomes — for an evaluator
   or a trainer.
-- **Training export & eval gates.** `omnicoreagent export-training` turns
-  finished runs into redacted SFT, DPO, or eval JSONL datasets, and
-  `omnicoreagent eval` gates prompt, memory, or policy updates against
-  deterministic regression checks.
 - **Its own store, and yours.** The runtime keeps the evidence itself and
   exports it to OTLP, LangSmith, Opik or JSONL. The credentials it holds are
   never handed to the model or written into a record.

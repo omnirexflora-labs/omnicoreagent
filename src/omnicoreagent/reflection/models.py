@@ -21,7 +21,6 @@ class ReflectionConfig:
     max_memory_bytes: int = 24 * 1024
     allow_policy_proposals: bool = True
     allow_skill_proposals: bool = True
-    eval_max_cost_ratio: float | None = None
     watermark_filename: str = "state.json"
 
     def __post_init__(self) -> None:
@@ -31,8 +30,6 @@ class ReflectionConfig:
             raise ValueError("max_cost_usd must be positive")
         if self.max_memory_lines < 1 or self.max_memory_bytes < 1:
             raise ValueError("memory limits must be positive integers")
-        if self.eval_max_cost_ratio is not None and self.eval_max_cost_ratio <= 0:
-            raise ValueError("eval_max_cost_ratio must be positive when set")
 
 
 @dataclass

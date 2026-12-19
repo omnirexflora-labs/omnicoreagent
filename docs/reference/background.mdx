@@ -62,12 +62,12 @@ Cancel a queued, running or waiting run.
 ### `configure_reflection`
 
 ```python
-async def configure_reflection(agent_id: str, *, model_config: dict[str, Any] | None = None, config: Any = None, schedule: ScheduleSpec | dict[str, Any] | str | None = None, query: str | None = None, enabled: bool = True, eval_cases: Any = None, eval_agent_factory: Any = None, baseline_eval_report: Any = None, replace: bool = True) -> BackgroundTaskSpec: ...
+async def configure_reflection(agent_id: str, *, model_config: dict[str, Any] | None = None, config: Any = None, schedule: ScheduleSpec | dict[str, Any] | str | None = None, query: str | None = None, enabled: bool = True, replace: bool = True) -> BackgroundTaskSpec: ...
 ```
 
 Create or update the scheduled `ReflectionWorker` for `agent_id`.
 
-Replaces the auto-registered nightly reflection worker in place when one already exists (for example, to swap to a different model, adjust `ReflectionConfig`, change the cron schedule, or attach an Eval Gate).
+Replaces the auto-registered nightly reflection worker in place when one already exists (for example, to swap to a different model, adjust `ReflectionConfig`, or change the cron schedule).
 
 ### `delete_task`
 
@@ -250,17 +250,17 @@ Queue one run of a task now, optionally with another `query`. With `wait`, retur
 ### `run_reflection`
 
 ```python
-async def run_reflection(agent_id: str, *, query: str | None = None, model_config: dict[str, Any] | None = None, config: Any = None, schedule: ScheduleSpec | dict[str, Any] | str | None = None, eval_cases: Any = None, eval_agent_factory: Any = None, baseline_eval_report: Any = None, update_scheduled: bool = False, wait: bool = False, timeout_seconds: float | None = None) -> BackgroundRun: ...
+async def run_reflection(agent_id: str, *, query: str | None = None, model_config: dict[str, Any] | None = None, config: Any = None, schedule: ScheduleSpec | dict[str, Any] | str | None = None, update_scheduled: bool = False, wait: bool = False, timeout_seconds: float | None = None) -> BackgroundRun: ...
 ```
 
 Fire a reflection cycle immediately for `agent_id`.
 
 - With no overrides, queues the existing scheduled `<agent_id>__reflection`
-task immediately via :meth:`run_now`.
+task immediately via `run_now`.
 - With `update_scheduled=True`, updates the scheduled reflection worker
 in place with the supplied `model_config` / `config` / `schedule`
-/ eval settings first, then queues it immediately.
-- With `model_config`, `config`, or eval overrides and
+first, then queues it immediately.
+- With `model_config` or `config` overrides and
 `update_scheduled=False` (default), launches a durable **one-off**
 manual reflection run using those overrides without modifying the
 already-scheduled nightly reflection worker.

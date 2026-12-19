@@ -10,6 +10,13 @@ Runs with the same `session_id` share a conversation. By the end of this page
 that conversation survives a restart, lives in the database you choose, and
 stays small however long it grows.
 
+<Info>
+This page covers **session memory** (conversation history within a `session_id`).
+For durable **operational lessons learned across runs** (`MEMORY.md`,
+`memory/*.md`, and automatic nightly consolidation via `ReflectionWorker`), see
+[Workspace memory and reflection](/docs/core-concepts/workspace-memory).
+</Info>
+
 ## A conversation the agent remembers
 
 Every agent has memory; with no `memory_router`, it is kept in the process:
