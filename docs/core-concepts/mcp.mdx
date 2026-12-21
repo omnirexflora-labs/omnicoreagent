@@ -207,6 +207,24 @@ ending in `/sse`), and optionally `sse_read_timeout`.
 | `streamable_http` | A server on the network | `headers` (a bearer token), or OAuth |
 | `sse` | An older server that speaks Server-Sent Events | `headers`, or OAuth |
 
+### Keyless public endpoints
+
+To verify a live remote Streamable HTTP server without managing credentials, you can connect to a keyless public endpoint such as [Health Vietnam](https://github.com/healthvietnam/healthvietnam.com) (`12` read-only, Zero-PHI medical reference, nutrition, and clinical calculator tools). Pass an explicit `User-Agent` header so strict upstream WAF rules do not reject default HTTP client signatures:
+
+```python
+mcp_tools = [
+    {
+        "name": "healthvietnam",
+        "transport_type": "streamable_http",
+        "url": "https://healthvietnam.com/mcp",
+        "headers": {"User-Agent": "omnicoreagent/1.0"},
+        "call_timeout": 20,
+    }
+]
+```
+
+If you also use OmniCoreAgent's Agent Skills support, the same repository provides five compatible `SKILL.md` skills covering clinical Q&A, lab reference ranges, nutrition planning, maternal/family wellness, and 15-language SEA care navigation.
+
 ### OAuth
 
 With `"auth": {"method": "oauth"}` on an HTTP server, the MCP SDK runs the
