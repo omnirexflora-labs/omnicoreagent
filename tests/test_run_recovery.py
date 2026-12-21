@@ -352,6 +352,54 @@ def test_tools_declare_whether_they_are_idempotent():
     assert idempotent["get_doc"] and idempotent["put_doc"] and not idempotent["post_msg"]
 
 
+def test_real_mcp_v2_tool_annotations_set_idempotent_flag():
+    # Real mcp 2.x ToolAnnotations exposes snake_case attributes
+    # (read_only_hint, idempotent_hint), not camelCase (readOnlyHint,
+    # idempotentHint). Unit stubs using SimpleNamespace(readOnlyHint=True)
+    # hid that real MCP 2.x tools were always treated as non-idempotent.
+    from mcp import types
+
+    from omnicoreagent.core.tools.native_catalog import NativeToolCatalog
+
+    mcp_tools = {
+        "ops": [
+            types.Tool(
+                name="check_ledger",
+                description="Read-only lookup",
+                input_schema={"type": "object", "properties": {}},
+                annotations=types.ToolAnnotations(readOnlyHint=True),
+            ),
+            types.Tool(
+                name="upsert_note",
+                description="Idempotent write",
+                input_schema={"type": "object", "properties": {}},
+                annotations=types.ToolAnnotations(idempotentHint=True),
+            ),
+            types.Tool(
+                name="post_payout",
+                description="Non-idempotent write",
+                input_schema={"type": "object", "properties": {}},
+                annotations=types.ToolAnnotations(readOnlyHint=False, idempotentHint=False),
+            ),
+            types.Tool(
+                name="unannotated_write",
+                description="Default non-idempotent",
+                input_schema={"type": "object", "properties": {}},
+            ),
+        ]
+    }
+
+    catalog = NativeToolCatalog(mcp_tools=mcp_tools)
+    idempotent = {b.name: b.idempotent for b in catalog.bindings.values()}
+
+    assert idempotent == {
+        "check_ledger": True,
+        "upsert_note": True,
+        "post_payout": False,
+        "unannotated_write": False,
+    }
+
+
 # --- the proof: a real process killed mid-run --------------------------------
 
 _WORKER = textwrap.dedent(
