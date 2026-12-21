@@ -216,6 +216,7 @@ async def execute_native_turn(
                 guardrail=agent.guardrail,
                 telemetry_recorder=telemetry_recorder,
                 tool_call_id=call_id,
+                idempotent=bool(getattr(binding, "idempotent", False)),
             )
         elif binding.provider == "code":
 

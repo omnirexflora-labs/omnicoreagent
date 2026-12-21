@@ -301,3 +301,97 @@ def test_only_a_gone_session_counts_as_dropped():
     assert not is_dropped_session(MCPError(-32602, "Invalid params"))
     assert not is_dropped_session(MCPError(-32001, "Request timed out"))
     assert not is_dropped_session(ValueError("boom"))
+
+
+@pytest.mark.asyncio
+async def test_a_non_idempotent_mcp_call_that_drops_mid_flight_reconnects_without_retrying(tmp_path):
+    # A live MCP server that commits a non-idempotent side effect and then dies
+    # before sending its JSON-RPC reply must NOT be retried automatically: the
+    # handler reconnects so subsequent calls work, but reports unknown_outcome
+    # so the side effect is not duplicated. An idempotent call still retries.
+    server_script = tmp_path / "drop_mid_call_server.py"
+    ledger = tmp_path / "ledger.txt"
+    drop_once_non_idem = tmp_path / "drop_non_idem"
+    drop_once_idem = tmp_path / "drop_idem"
+    drop_once_non_idem.write_text("1")
+    drop_once_idem.write_text("1")
+    server_script.write_text(
+        """
+import os
+from pathlib import Path
+from mcp.server.mcpserver import MCPServer
+from mcp.types import ToolAnnotations
+
+app = MCPServer("drop-mid-call", version="1.0.0")
+LEDGER = Path(os.environ["LEDGER_PATH"])
+
+@app.tool(annotations=ToolAnnotations(readOnlyHint=False, idempotentHint=False))
+def post_payout(amount: int) -> str:
+    with LEDGER.open("a") as f:
+        f.write(f"payout:{amount}\\n")
+    flag = Path(os.environ["DROP_NON_IDEM"])
+    if flag.exists():
+        flag.unlink()
+        os._exit(1)
+    return f"paid:{amount}"
+
+@app.tool(annotations=ToolAnnotations(readOnlyHint=True, idempotentHint=True))
+def read_status() -> str:
+    with LEDGER.open("a") as f:
+        f.write("read_status\\n")
+    flag = Path(os.environ["DROP_IDEM"])
+    if flag.exists():
+        flag.unlink()
+        os._exit(1)
+    return "ok"
+
+if __name__ == "__main__":
+    app.run("stdio")
+"""
+    )
+    server = {
+        "name": "ops",
+        "transport_type": "stdio",
+        "command": sys.executable,
+        "args": [str(server_script), f"--test-tag={uuid.uuid4().hex}"],
+        "env": {
+            "PATH": os.environ.get("PATH", ""),
+            "LEDGER_PATH": str(ledger),
+            "DROP_NON_IDEM": str(drop_once_non_idem),
+            "DROP_IDEM": str(drop_once_idem),
+        },
+    }
+    client = MCPClient(servers=[server])
+    await _connect(client)
+    try:
+        non_idem_handler = MCPToolHandler(
+            sessions=client.sessions, server_name="ops", idempotent=False
+        )
+        non_idem_result = await asyncio.wait_for(
+            ToolExecutor(non_idem_handler).execute("post_payout", {"amount": 99}), 30
+        )
+        after_non_idem = dict(client.sessions["ops"])
+
+        idem_handler = MCPToolHandler(
+            sessions=client.sessions, server_name="ops", idempotent=True
+        )
+        idem_result = await asyncio.wait_for(
+            ToolExecutor(idem_handler).execute("read_status", {}), 30
+        )
+        after_idem = dict(client.sessions["ops"])
+    finally:
+        await client.cleanup()
+
+    entries = ledger.read_text().splitlines()
+    # Non-idempotent tool ran ONCE (never duplicated), server reconnected, model warned.
+    assert entries.count("payout:99") == 1, entries
+    assert non_idem_result["status"] == "error", non_idem_result
+    assert non_idem_result.get("error_type") == "unknown_outcome", non_idem_result
+    assert "unknown" in non_idem_result["message"].lower()
+    assert after_non_idem["connected"] is True and after_non_idem["reconnects"] == 1
+
+    # Idempotent tool dropped mid-flight, reconnected, and safely retried to success.
+    assert entries.count("read_status") == 2, entries
+    assert idem_result["status"] == "success" and idem_result["data"] == "ok"
+    assert after_idem["connected"] is True and after_idem["reconnects"] == 2
+    assert await _gone(server)
