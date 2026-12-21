@@ -176,6 +176,61 @@ async def test_a_finished_call_whose_result_was_not_saved_is_not_run_again(tmp_p
 
 
 @pytest.mark.asyncio
+async def test_a_completed_error_call_whose_result_was_lost_does_not_claim_it_took_effect(tmp_path):
+    # Reported on PR #340: if a non-idempotent call finishes with outcome="error"
+    # while a sibling call is still running and the process dies before the batch
+    # results are saved, recovery must not tell the model "It has taken effect".
+    from omnicoreagent.core.runs import current_run
+
+    ledger = tmp_path / "ledger"
+    tools = ToolRegistry()
+    crashed_once = {"yes": False}
+
+    @tools.register_tool("charge", description="Charges the card (not idempotent).")
+    def charge(amount: int) -> dict:
+        with ledger.open("a") as f:
+            f.write(f"charge {amount}\n")
+        raise RuntimeError("gateway error after request")
+
+    @tools.register_tool("report", description="Builds a report.")
+    async def report() -> dict:
+        if not crashed_once["yes"]:
+            crashed_once["yes"] = True
+            for _ in range(500):
+                calls = current_run().record["tool_calls"]
+                if any(
+                    c["tool_call_id"] == "c1"
+                    and c["state"] == "completed"
+                    and c["outcome"] == "error"
+                    for c in calls
+                ):
+                    break
+                await asyncio.sleep(0.01)
+            raise ProcessDied()
+        return {"status": "success", "data": {"report": "ready"}}
+
+    model = RecordingModel([("c1", "charge", '{"amount": 5}'), ("r1", "report", "{}")], "recovered")
+    agent = await _agent(model, tools)
+    crashed = await _crash(agent)
+    c1 = next(c for c in crashed["tool_calls"] if c["tool_call_id"] == "c1")
+    assert c1["state"] == "completed" and c1["outcome"] == "error"
+    await asyncio.sleep(1.2)
+
+    result = await agent.resume("run_crash")
+
+    assert result["response"] == "recovered"
+    assert ledger.read_text().splitlines().count("charge 5") == 1, "completed error call is not re-run"
+    told = next(m for m in model.calls[-1] if m.get("tool_call_id") == "c1")
+    payload = json.loads(told["content"])
+    assert payload["error_type"] == "unknown_outcome"
+    assert "It has taken effect" not in payload["message"], payload["message"]
+    assert "ended with an error" in payload["message"] and "unknown" in payload["message"], payload["message"]
+    story = await agent.get_run_trajectory("run_crash")
+    by_outcome = story["segments"][-1]["trajectory"]["totals"]["tool_calls"]["by_outcome"]
+    assert (by_outcome["error"], by_outcome["cancelled"]) == (1, 1), by_outcome
+
+
+@pytest.mark.asyncio
 async def test_a_tool_made_idempotent_after_the_crash_does_not_rerun_an_old_call(tmp_path):
     # Whether an interrupted call may run again was read from the tool
     # catalog at resume only. A deploy between the crash and the resume that

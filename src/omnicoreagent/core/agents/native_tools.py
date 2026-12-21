@@ -450,9 +450,20 @@ async def execute_native_turn(
                     f"This call was refused ({finished['outcome']}) and did not run; "
                     "the reason was lost when the process running it stopped."
                 )
+            elif finished is not None and finished["outcome"] == "error":
+                # It ended with an error before the process stopped, so its
+                # details were lost (reported on PR #340): do not claim it
+                # took effect, because an error may have happened before or
+                # after a partial side effect.
+                message = (
+                    "This call ended with an error, and its details were lost "
+                    "when the process running it stopped. Whether it took effect "
+                    "is unknown: check before calling it again."
+                )
             elif finished is not None:
-                # It ran to the end; only its result was lost with the process.
-                # Its recorded outcome stands, and it is not run again.
+                # It ran to the end and reported success; only its result was
+                # lost with the process. Its recorded outcome stands, and it is
+                # not run again.
                 message = (
                     f"This call finished (it reported {finished['outcome']}), but its "
                     "result was lost when the process running it stopped. It has "
