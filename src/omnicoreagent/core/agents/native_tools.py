@@ -476,6 +476,32 @@ async def execute_native_turn(
                     "running it stopped), so its outcome is unknown: it may or "
                     "may not have taken effect. Check before calling it again."
                 )
+            children = [
+                call
+                for call in (run.record["tool_calls"] if run is not None else [])
+                if call.get("parent_tool_call_id") == request.id
+            ]
+            if children:
+                # A run_code program records each inner tool call in the WAL
+                # under parent_tool_call_id. Surface those factual states (no
+                # arguments) so the model knows which inner calls finished and
+                # which got cut off, and close any dangling started children.
+                child_notes = []
+                for child in children:
+                    c_name = child.get("tool_name") or "unknown_tool"
+                    c_state = child.get("state")
+                    c_outcome = child.get("outcome")
+                    if c_state == "completed":
+                        child_notes.append(f"{c_name} (completed: {c_outcome})")
+                    elif c_state == "awaiting_approval":
+                        child_notes.append(f"{c_name} (awaiting_approval)")
+                    else:
+                        child_notes.append(f"{c_name} (interrupted before finishing)")
+                message += (
+                    " Before stopping, calls recorded inside it were: "
+                    + ", ".join(child_notes)
+                    + "."
+                )
             result = {
                 "tool_name": request.name,
                 # As every tool result: a governed agent's never carries
@@ -487,8 +513,14 @@ async def execute_native_turn(
                 "message": message,
                 "error_type": "unknown_outcome",
             }
-            if run is not None and finished is None:
-                await run.tool_finished(tool_call_id=request.id, outcome="unknown")
+            if run is not None:
+                if finished is None:
+                    await run.tool_finished(tool_call_id=request.id, outcome="unknown")
+                for child in children:
+                    if child.get("state") == "started":
+                        await run.tool_finished(
+                            tool_call_id=child["tool_call_id"], outcome="unknown"
+                        )
         except asyncio.CancelledError:
             result = {
                 "tool_name": request.name,

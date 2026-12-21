@@ -526,3 +526,70 @@ async def test_an_ungoverned_agent_is_told_the_call_with_its_arguments(tmp_path)
 
     told = next(m for m in model.calls[-1] if m.get("tool_call_id") == "c1")
     assert '"args": {"amount": 5}' in told["content"], told["content"]
+
+
+@pytest.mark.asyncio
+async def test_code_mode_crash_recovery_closes_started_children_and_reports_child_wal_summary(tmp_path):
+    # When a process dies mid-run_code (Monty), the WAL already recorded which
+    # child calls completed and which child call was interrupted. Recovery must:
+    # 1) summarize those child WAL states in run_code's unknown_outcome message
+    #    so the model knows what already ran without guessing;
+    # 2) close orphaned state="started" child WAL entries (outcome="unknown")
+    #    instead of leaving state="started" on a completed run; and
+    # 3) preserve tool provider/server in the trajectory for interrupted and
+    #    recovered calls (falling back to tool_requested resolution output).
+    ledger = tmp_path / "ledger"
+    tools = ToolRegistry()
+
+    @tools.register_tool("charge", description="Charges the card (not idempotent).")
+    def charge(amount: int) -> dict:
+        with ledger.open("a") as f:
+            f.write(f"charge {amount}\n")
+        return {"status": "success", "data": {"charged": amount}}
+
+    @tools.register_tool("report", description="Builds a report.", idempotent=True)
+    def report() -> dict:
+        raise ProcessDied()
+
+    script = "charge(amount=5)\nreport()\n"
+    model = RecordingModel(
+        [("code_1", "run_code", json.dumps({"code": script}))],
+        "recovered after code_mode crash",
+    )
+    agent = await _agent(model, tools, code_mode={"enabled": True})
+    crashed = await _crash(agent)
+    by_id_crashed = {c["tool_call_id"]: c for c in crashed["tool_calls"]}
+    assert by_id_crashed["code_1"]["state"] == "started"
+    assert by_id_crashed["code_1.1"]["state"] == "completed" and by_id_crashed["code_1.1"]["outcome"] == "success"
+    assert by_id_crashed["code_1.2"]["state"] == "started" and by_id_crashed["code_1.2"]["outcome"] is None
+
+    await asyncio.sleep(1.2)
+    result = await agent.resume("run_crash")
+
+    assert result["response"] == "recovered after code_mode crash"
+    assert ledger.read_text().splitlines() == ["charge 5"], "child side effect never repeated"
+
+    # Model receives child WAL summary in run_code's unknown_outcome message.
+    told = next(m for m in model.calls[-1] if m.get("tool_call_id") == "code_1")
+    payload = json.loads(told["content"])
+    assert payload["error_type"] == "unknown_outcome"
+    assert "charge (completed: success)" in payload["message"], payload["message"]
+    assert "report (interrupted before finishing)" in payload["message"], payload["message"]
+
+    # No child call left dangling in state="started" after the run completes.
+    final_run = await agent.get_run("run_crash")
+    assert final_run["status"] == "completed"
+    by_id_final = {c["tool_call_id"]: c for c in final_run["tool_calls"]}
+    assert by_id_final["code_1.2"]["state"] == "completed", by_id_final["code_1.2"]
+    assert by_id_final["code_1.2"]["outcome"] == "unknown", by_id_final["code_1.2"]
+
+    # Trajectory preserves provider="code" on both interrupted and resumed segments.
+    story = await agent.get_run_trajectory("run_crash")
+    for seg in story["segments"]:
+        code_calls = [
+            c
+            for step in seg["trajectory"]["steps"]
+            for c in step["tool_calls"]
+            if c["tool_call_id"] == "code_1"
+        ]
+        assert code_calls and code_calls[0]["provider"] == "code", seg
