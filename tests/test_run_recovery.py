@@ -176,6 +176,61 @@ async def test_a_finished_call_whose_result_was_not_saved_is_not_run_again(tmp_p
 
 
 @pytest.mark.asyncio
+async def test_a_completed_error_call_whose_result_was_lost_does_not_claim_it_took_effect(tmp_path):
+    # Reported on PR #340: if a non-idempotent call finishes with outcome="error"
+    # while a sibling call is still running and the process dies before the batch
+    # results are saved, recovery must not tell the model "It has taken effect".
+    from omnicoreagent.core.runs import current_run
+
+    ledger = tmp_path / "ledger"
+    tools = ToolRegistry()
+    crashed_once = {"yes": False}
+
+    @tools.register_tool("charge", description="Charges the card (not idempotent).")
+    def charge(amount: int) -> dict:
+        with ledger.open("a") as f:
+            f.write(f"charge {amount}\n")
+        raise RuntimeError("gateway error after request")
+
+    @tools.register_tool("report", description="Builds a report.")
+    async def report() -> dict:
+        if not crashed_once["yes"]:
+            crashed_once["yes"] = True
+            for _ in range(500):
+                calls = current_run().record["tool_calls"]
+                if any(
+                    c["tool_call_id"] == "c1"
+                    and c["state"] == "completed"
+                    and c["outcome"] == "error"
+                    for c in calls
+                ):
+                    break
+                await asyncio.sleep(0.01)
+            raise ProcessDied()
+        return {"status": "success", "data": {"report": "ready"}}
+
+    model = RecordingModel([("c1", "charge", '{"amount": 5}'), ("r1", "report", "{}")], "recovered")
+    agent = await _agent(model, tools)
+    crashed = await _crash(agent)
+    c1 = next(c for c in crashed["tool_calls"] if c["tool_call_id"] == "c1")
+    assert c1["state"] == "completed" and c1["outcome"] == "error"
+    await asyncio.sleep(1.2)
+
+    result = await agent.resume("run_crash")
+
+    assert result["response"] == "recovered"
+    assert ledger.read_text().splitlines().count("charge 5") == 1, "completed error call is not re-run"
+    told = next(m for m in model.calls[-1] if m.get("tool_call_id") == "c1")
+    payload = json.loads(told["content"])
+    assert payload["error_type"] == "unknown_outcome"
+    assert "It has taken effect" not in payload["message"], payload["message"]
+    assert "ended with an error" in payload["message"] and "unknown" in payload["message"], payload["message"]
+    story = await agent.get_run_trajectory("run_crash")
+    by_outcome = story["segments"][-1]["trajectory"]["totals"]["tool_calls"]["by_outcome"]
+    assert (by_outcome["error"], by_outcome["cancelled"]) == (1, 1), by_outcome
+
+
+@pytest.mark.asyncio
 async def test_a_tool_made_idempotent_after_the_crash_does_not_rerun_an_old_call(tmp_path):
     # Whether an interrupted call may run again was read from the tool
     # catalog at resume only. A deploy between the crash and the resume that
@@ -295,6 +350,54 @@ def test_tools_declare_whether_they_are_idempotent():
     assert idempotent["lookup"] and not idempotent["send"]
     assert idempotent["read_file"] and idempotent["ls"] and not idempotent["write_file"]
     assert idempotent["get_doc"] and idempotent["put_doc"] and not idempotent["post_msg"]
+
+
+def test_real_mcp_v2_tool_annotations_set_idempotent_flag():
+    # Real mcp 2.x ToolAnnotations exposes snake_case attributes
+    # (read_only_hint, idempotent_hint), not camelCase (readOnlyHint,
+    # idempotentHint). Unit stubs using SimpleNamespace(readOnlyHint=True)
+    # hid that real MCP 2.x tools were always treated as non-idempotent.
+    from mcp import types
+
+    from omnicoreagent.core.tools.native_catalog import NativeToolCatalog
+
+    mcp_tools = {
+        "ops": [
+            types.Tool(
+                name="check_ledger",
+                description="Read-only lookup",
+                input_schema={"type": "object", "properties": {}},
+                annotations=types.ToolAnnotations(readOnlyHint=True),
+            ),
+            types.Tool(
+                name="upsert_note",
+                description="Idempotent write",
+                input_schema={"type": "object", "properties": {}},
+                annotations=types.ToolAnnotations(idempotentHint=True),
+            ),
+            types.Tool(
+                name="post_payout",
+                description="Non-idempotent write",
+                input_schema={"type": "object", "properties": {}},
+                annotations=types.ToolAnnotations(readOnlyHint=False, idempotentHint=False),
+            ),
+            types.Tool(
+                name="unannotated_write",
+                description="Default non-idempotent",
+                input_schema={"type": "object", "properties": {}},
+            ),
+        ]
+    }
+
+    catalog = NativeToolCatalog(mcp_tools=mcp_tools)
+    idempotent = {b.name: b.idempotent for b in catalog.bindings.values()}
+
+    assert idempotent == {
+        "check_ledger": True,
+        "upsert_note": True,
+        "post_payout": False,
+        "unannotated_write": False,
+    }
 
 
 # --- the proof: a real process killed mid-run --------------------------------
@@ -423,3 +526,70 @@ async def test_an_ungoverned_agent_is_told_the_call_with_its_arguments(tmp_path)
 
     told = next(m for m in model.calls[-1] if m.get("tool_call_id") == "c1")
     assert '"args": {"amount": 5}' in told["content"], told["content"]
+
+
+@pytest.mark.asyncio
+async def test_code_mode_crash_recovery_closes_started_children_and_reports_child_wal_summary(tmp_path):
+    # When a process dies mid-run_code (Monty), the WAL already recorded which
+    # child calls completed and which child call was interrupted. Recovery must:
+    # 1) summarize those child WAL states in run_code's unknown_outcome message
+    #    so the model knows what already ran without guessing;
+    # 2) close orphaned state="started" child WAL entries (outcome="unknown")
+    #    instead of leaving state="started" on a completed run; and
+    # 3) preserve tool provider/server in the trajectory for interrupted and
+    #    recovered calls (falling back to tool_requested resolution output).
+    ledger = tmp_path / "ledger"
+    tools = ToolRegistry()
+
+    @tools.register_tool("charge", description="Charges the card (not idempotent).")
+    def charge(amount: int) -> dict:
+        with ledger.open("a") as f:
+            f.write(f"charge {amount}\n")
+        return {"status": "success", "data": {"charged": amount}}
+
+    @tools.register_tool("report", description="Builds a report.", idempotent=True)
+    def report() -> dict:
+        raise ProcessDied()
+
+    script = "charge(amount=5)\nreport()\n"
+    model = RecordingModel(
+        [("code_1", "run_code", json.dumps({"code": script}))],
+        "recovered after code_mode crash",
+    )
+    agent = await _agent(model, tools, code_mode={"enabled": True})
+    crashed = await _crash(agent)
+    by_id_crashed = {c["tool_call_id"]: c for c in crashed["tool_calls"]}
+    assert by_id_crashed["code_1"]["state"] == "started"
+    assert by_id_crashed["code_1.1"]["state"] == "completed" and by_id_crashed["code_1.1"]["outcome"] == "success"
+    assert by_id_crashed["code_1.2"]["state"] == "started" and by_id_crashed["code_1.2"]["outcome"] is None
+
+    await asyncio.sleep(1.2)
+    result = await agent.resume("run_crash")
+
+    assert result["response"] == "recovered after code_mode crash"
+    assert ledger.read_text().splitlines() == ["charge 5"], "child side effect never repeated"
+
+    # Model receives child WAL summary in run_code's unknown_outcome message.
+    told = next(m for m in model.calls[-1] if m.get("tool_call_id") == "code_1")
+    payload = json.loads(told["content"])
+    assert payload["error_type"] == "unknown_outcome"
+    assert "charge (completed: success)" in payload["message"], payload["message"]
+    assert "report (interrupted before finishing)" in payload["message"], payload["message"]
+
+    # No child call left dangling in state="started" after the run completes.
+    final_run = await agent.get_run("run_crash")
+    assert final_run["status"] == "completed"
+    by_id_final = {c["tool_call_id"]: c for c in final_run["tool_calls"]}
+    assert by_id_final["code_1.2"]["state"] == "completed", by_id_final["code_1.2"]
+    assert by_id_final["code_1.2"]["outcome"] == "unknown", by_id_final["code_1.2"]
+
+    # Trajectory preserves provider="code" on both interrupted and resumed segments.
+    story = await agent.get_run_trajectory("run_crash")
+    for seg in story["segments"]:
+        code_calls = [
+            c
+            for step in seg["trajectory"]["steps"]
+            for c in step["tool_calls"]
+            if c["tool_call_id"] == "code_1"
+        ]
+        assert code_calls and code_calls[0]["provider"] == "code", seg

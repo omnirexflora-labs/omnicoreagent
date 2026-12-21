@@ -56,6 +56,33 @@ def mcp_error_result(
     }
 
 
+def _session_already_closed(info: dict[str, Any]) -> bool:
+    """Whether the transport was already dead before this call was sent."""
+    if not info.get("connected", True):
+        return True
+    for key in ("read_stream", "write_stream"):
+        stream = info.get(key)
+        state = getattr(stream, "_state", None)
+        if state is not None and (
+            getattr(state, "open_send_channels", 1) == 0
+            or getattr(state, "open_receive_channels", 1) == 0
+        ):
+            return True
+        if getattr(stream, "_closed", False):
+            return True
+    return False
+
+
+def _rejected_before_execution(error: BaseException) -> bool:
+    """Whether the server rejected a stale HTTP session before running the tool."""
+    from mcp import MCPError
+
+    if isinstance(error, MCPError) and error.code == -32600:
+        message = error.message.lower()
+        return "session" in message and ("terminated" in message or "not found" in message)
+    return False
+
+
 class MCPToolHandler(BaseToolHandler):
     """Execute tools from one resolved MCP server session."""
 
@@ -66,12 +93,14 @@ class MCPToolHandler(BaseToolHandler):
         guardrail: PromptInjectionGuard | None = None,
         telemetry_recorder: Any = None,
         tool_call_id: str | None = None,
+        idempotent: bool = False,
     ):
         self.sessions = sessions
         self.server_name = server_name
         self.guardrail = guardrail
         self.telemetry_recorder = telemetry_recorder
         self.tool_call_id = tool_call_id
+        self.idempotent = bool(idempotent)
 
     async def call(self, tool_name: str, tool_args: dict[str, Any]) -> Any:
         try:
@@ -81,18 +110,39 @@ class MCPToolHandler(BaseToolHandler):
                 f"MCP server '{self.server_name}' is not connected."
             ) from exc
 
+        was_dead_before_call = _session_already_closed(info)
         try:
             result = await self._call_once(info, tool_name, tool_args)
         except Exception as exc:
             if not is_dropped_session(exc) or info.get("reconnect") is None:
                 return mcp_error_result(exc)
-            # A dropped session is reconnected once and the call retried.
+            # Reconnect the session so subsequent calls work, but only retry
+            # automatically if the call is safe to repeat or never reached a
+            # live server; retrying a non-idempotent call after a mid-flight
+            # drop can duplicate a side effect that already committed.
+            safe_to_retry = (
+                self.idempotent or was_dead_before_call or _rejected_before_execution(exc)
+            )
             try:
                 await info["reconnect"]()
             except Exception as reconnect_error:
                 await self._record_reconnect(exc, info, error=reconnect_error)
                 return mcp_error_result(exc, reconnect_error=reconnect_error)
             await self._record_reconnect(exc, info)
+            if not safe_to_retry:
+                dropped = mcp_error_result(exc)
+                return {
+                    "status": "error",
+                    "error_type": "unknown_outcome",
+                    "data": dropped["data"],
+                    "message": (
+                        f"{dropped['message']}. The MCP connection dropped while this "
+                        "non-idempotent call was in flight (the server has been "
+                        "reconnected for subsequent calls). Its outcome is unknown: "
+                        "it may already have taken effect on the server. Check before "
+                        "calling it again."
+                    ),
+                }
             try:
                 result = await self._call_once(info, tool_name, tool_args)
             except Exception as retry_error:

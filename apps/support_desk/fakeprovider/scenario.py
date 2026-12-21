@@ -93,6 +93,54 @@ def decide(messages: list[dict], tool_names: set[str]) -> Step:
     return Step(text=_answer(order_id, order, results, wants_refund))
 
 
+_REFUND_SUCCESS_STATUSES = {"success", "succeeded", "ok", "issued", "refunded"}
+_REFUND_DENIED_STATUSES = {"denied", "rejected"}
+
+
+def _refund_outcome(raw: str) -> str:
+    """Classify an ``issue_refund`` tool result fail-closed.
+
+    Only explicit confirmation produces ``"issued"``. Explicit refusals and
+    ``issued: false`` produce ``"not_issued"``; everything else (``failed``,
+    ``pending``, ``unknown``, errors, or unparseable payloads) produces
+    ``"unconfirmed"`` so the fake provider never claims a refund succeeded
+    when the tool did not confirm one (issue #345).
+    """
+    lowered = raw.lower()
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        parsed = None
+
+    if isinstance(parsed, dict):
+        status = str(parsed.get("status", "")).lower()
+        data = parsed.get("data") if isinstance(parsed.get("data"), dict) else parsed
+        inner_status = str(data.get("status", "")).lower() if data is not parsed else ""
+
+        if (
+            status in _REFUND_DENIED_STATUSES
+            or inner_status in _REFUND_DENIED_STATUSES
+            or data.get("issued") is False
+            or "denied" in lowered
+            or "not approved" in lowered
+        ):
+            return "not_issued"
+        if status and status not in _REFUND_SUCCESS_STATUSES:
+            return "unconfirmed"
+        if inner_status and inner_status not in _REFUND_SUCCESS_STATUSES:
+            return "unconfirmed"
+        refunded = data.get("refunded")
+        if data.get("issued") is True or (refunded is not None and refunded is not False):
+            return "issued"
+        if status in _REFUND_SUCCESS_STATUSES:
+            return "issued"
+        return "unconfirmed"
+
+    if "denied" in lowered or "not approved" in lowered:
+        return "not_issued"
+    return "unconfirmed"
+
+
 def _answer(order_id, order, results, wants_refund) -> str:
     parts = []
     if "lookup_order" in results:
@@ -102,11 +150,13 @@ def _answer(order_id, order, results, wants_refund) -> str:
         else:
             parts.append(f"I could not find order {order_id}.")
     if "issue_refund" in results:
-        lowered = results["issue_refund"].lower()
-        if "denied" in lowered or "not approved" in lowered or "error" in lowered:
+        outcome = _refund_outcome(results["issue_refund"])
+        if outcome == "issued":
+            parts.append("I have issued the refund.")
+        elif outcome == "not_issued":
             parts.append("The refund was not issued.")
         else:
-            parts.append("I have issued the refund.")
+            parts.append("The refund could not be confirmed.")
     if "search_kb" in results and not wants_refund:
         parts.append("Our help article says orders ship within two business days.")
     return " ".join(parts) or "How can I help you today?"

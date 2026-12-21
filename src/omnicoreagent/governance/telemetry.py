@@ -175,7 +175,7 @@ def _recorded_approval(recorder: Any, request: ApprovalRequest) -> dict[str, Any
 
     plain = to_plain(request)
     command = ((plain.get("metadata") or {}).get("command") or {}) if isinstance(plain, dict) else {}
-    if not command.get("summary"):
+    if not isinstance(command, dict) or not command.get("summary"):
         return plain
     if redacts_governed_arguments(recorder, True):
         summary = [f"[REDACTED] ({len(command['summary'])} command(s))"]

@@ -257,14 +257,28 @@ def _local_idempotent(local_tools: Any, name: str, provider: str) -> bool:
 
 
 def _mcp_idempotent(tool: Any) -> bool:
-    """An MCP tool declares it with the spec's readOnlyHint or idempotentHint."""
+    """An MCP tool declares it with the spec's readOnlyHint or idempotentHint.
+
+    The mcp 2.x SDK exposes these as snake_case attributes (``read_only_hint``,
+    ``idempotent_hint``) on ``ToolAnnotations``, while raw wire dicts use
+    camelCase (``readOnlyHint``, ``idempotentHint``). Check both so real MCP
+    2.x servers are not all treated as non-idempotent.
+    """
     annotations = getattr(tool, "annotations", None)
     if annotations is None and isinstance(tool, dict):
         annotations = tool.get("annotations")
     if annotations is None:
         return False
     if isinstance(annotations, dict):
-        return bool(annotations.get("readOnlyHint") or annotations.get("idempotentHint"))
+        return bool(
+            annotations.get("readOnlyHint")
+            or annotations.get("idempotentHint")
+            or annotations.get("read_only_hint")
+            or annotations.get("idempotent_hint")
+        )
     return bool(
-        getattr(annotations, "readOnlyHint", False) or getattr(annotations, "idempotentHint", False)
+        getattr(annotations, "readOnlyHint", False)
+        or getattr(annotations, "idempotentHint", False)
+        or getattr(annotations, "read_only_hint", False)
+        or getattr(annotations, "idempotent_hint", False)
     )

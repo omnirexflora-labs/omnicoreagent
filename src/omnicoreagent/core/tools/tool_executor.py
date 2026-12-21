@@ -11,7 +11,7 @@ from omnicoreagent.core.tools.mcp_results import (
 from omnicoreagent.governance.errors import GovernanceError
 
 RESULT_ENVELOPE_STATUSES = {"success", "partial", "error"}
-RESULT_ENVELOPE_KEYS = {"status", "data", "message", "error"}
+RESULT_ENVELOPE_KEYS = {"status", "data", "message", "error", "error_type"}
 
 
 class ToolExecutor:
@@ -51,6 +51,7 @@ class ToolExecutor:
     def _normalize_result(
         self, tool_name: str, tool_args: dict[str, Any], result: Any
     ) -> dict[str, Any]:
+        error_type = None
         if isinstance(result, dict):
             is_result_envelope = self._is_result_envelope(result)
             if not is_result_envelope:
@@ -61,6 +62,7 @@ class ToolExecutor:
                 status = result.get("status", "success")
                 data = result.get("data")
                 message = result.get("message")
+                error_type = result.get("error_type")
 
                 if "error" in result and "status" not in result:
                     status = "error"
@@ -86,13 +88,16 @@ class ToolExecutor:
             status = "success"
             message = None
 
-        return {
+        normalized = {
             "tool_name": tool_name,
             "args": tool_args,
             "status": status,
             "data": data,
             "message": message,
         }
+        if error_type is not None:
+            normalized["error_type"] = error_type
+        return normalized
 
     @staticmethod
     def _is_result_envelope(result: dict[str, Any]) -> bool:

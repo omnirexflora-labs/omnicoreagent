@@ -32,6 +32,24 @@ def test_the_approval_summary_follows_the_capture_policy_in_the_trace():
     assert "secret-xyz" not in str(private)
 
 
+def test_recorded_approval_accepts_string_command_from_mcp_server_start():
+    # mcp_server_authority_request puts the stdio executable string in
+    # metadata["command"]; _recorded_approval assumed it was always a dict
+    # with a "summary" list and crashed with AttributeError on mcp.server.start.
+    from omnicoreagent.governance.models import ApprovalRequest
+    from omnicoreagent.governance.telemetry import _recorded_approval
+
+    request = ApprovalRequest(
+        request_id="authreq_mcp",
+        decision_id="decision_mcp",
+        capability="mcp.server.start",
+        actor="agent",
+        metadata={"server_name": "ops_ledger", "transport_type": "stdio", "command": "/usr/bin/python3"},
+    )
+    recorded = _recorded_approval(_recorder("default"), request)
+    assert recorded["metadata"]["command"] == "/usr/bin/python3"
+
+
 def test_a_sandbox_commands_text_follows_the_capture_policy_in_the_trace():
     from types import SimpleNamespace
 
