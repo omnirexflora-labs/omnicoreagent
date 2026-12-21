@@ -25,7 +25,7 @@ APPS = Path(__file__).resolve().parent.parent / "apps" / "support_desk"
 if str(APPS) not in sys.path:
     sys.path.insert(0, str(APPS))
 
-from fakeprovider.scenario import decide  # noqa: E402
+from fakeprovider.scenario import _answer, decide  # noqa: E402
 from fakeprovider.server import create_app  # noqa: E402
 
 from omnicoreagent.core.runtime.omnicore_agent import OmniCoreAgent  # noqa: E402
@@ -152,6 +152,33 @@ def test_an_earlier_turn_of_the_session_does_not_decide_this_one():
     ]
     step = decide(messages, names)
     assert (step.tool_name, step.arguments) == ("lookup_order", {"order_id": "2001"})
+
+
+@pytest.mark.parametrize(
+    ("raw_result", "expected_phrase"),
+    [
+        # Issue #345: non-success statuses must never claim the refund was issued.
+        ('{"status":"failed"}', "could not be confirmed"),
+        ('{"status":"pending"}', "could not be confirmed"),
+        ('{"status":"unknown"}', "could not be confirmed"),
+        ('{"status":"success","data":{"status":"failed"}}', "could not be confirmed"),
+        ('{"status":"error","error_type":"unknown_outcome"}', "could not be confirmed"),
+        ("{}", "could not be confirmed"),
+        ("not-json", "could not be confirmed"),
+        ('{"status":"denied","message":"policy refused"}', "not issued"),
+        ('{"status":"error","message":"Tool call was not approved."}', "not issued"),
+        ('{"status":"success","data":{"issued":false,"reason":"exceeds total"}}', "not issued"),
+        ('{"status":"success","data":{"issued":true,"refund_id":1}}', "I have issued the refund."),
+        ('{"status":"success","data":{"order_id":"1042","refunded":12.5}}', "I have issued the refund."),
+        ('{"order_id":"1042","refunded":12.5}', "I have issued the refund."),
+        ('{"status":"succeeded"}', "I have issued the refund."),
+    ],
+)
+def test_issue_refund_answer_is_fail_closed(raw_result, expected_phrase):
+    reply = _answer("1234", {}, {"issue_refund": raw_result}, True)
+    assert expected_phrase in reply, (raw_result, reply)
+    if expected_phrase != "I have issued the refund.":
+        assert "I have issued the refund." not in reply, (raw_result, reply)
 
 
 # --- the HTTP surface ------------------------------------------------------------
