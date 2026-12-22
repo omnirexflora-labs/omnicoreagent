@@ -46,6 +46,14 @@ def test_the_pattern_reading_is_right():
     assert not _included("src/omnicoreagent/a/b.json", ["/src/omnicoreagent/**/*.py"])
 
 
+def test_project_classifier_describes_it_as_production_ready():
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    classifiers = data["project"]["classifiers"]
+
+    assert "Development Status :: 5 - Production/Stable" in classifiers
+    assert not any("Development Status :: 4 - Beta" in item for item in classifiers)
+
+
 def test_every_file_in_the_package_is_in_the_sdist():
     tracked = subprocess.run(
         ["git", "ls-files", "src/omnicoreagent"], cwd=ROOT, capture_output=True, text=True, check=True
