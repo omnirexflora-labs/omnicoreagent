@@ -265,6 +265,33 @@ reads; which records and which fields to keep for a given trainer is yours to
 choose. To score a batch, an evaluator reads `request`, the last step's
 `response`, and `outcomes`.
 
+## Exporting to ATIF v2.0 (Harbor, Google Agent Command Center & RL)
+
+In addition to `training_records()`, OmniCoreAgent exports durable multi-segment
+runs (joined with WAL tool calls, approvals, subagents, `code_mode` child calls,
+compaction metadata, token IDs/logprobs, and delayed outcomes) directly to
+**ATIF v2.0** (`.atif-e.jsonl` and `.atif.jsonl`):
+
+```python
+import asyncio
+from omnicoreagent import OmniCoreAgent
+
+async def main(agent: OmniCoreAgent, run_id: str):
+    doc = await agent.export_run_atif(
+        run_id,
+        events_path="exports/run.atif-e.jsonl",
+        trajectory_path="exports/run.atif.jsonl",
+        blob_dir="exports/blobs",
+    )
+    print(doc.meta.schema_version, "trajectories:", len(doc.trajectories))
+```
+
+When an `AtifTelemetryExporter` (`{"destination": "atif", "output_dir": "..."}`)
+is configured on the agent, every subsequent `await agent.record_outcome(...)`
+call appends a `com.omnicoreagent.outcome` ATIF v2.0 `ExtensionRecord` to the
+exported files (and optional Redis Stream) without mutating the original
+trajectory bytes.
+
 ## Token details
 
 A trainer that reuses a run (rather than only imitating it) needs the tokens

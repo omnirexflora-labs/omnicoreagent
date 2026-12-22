@@ -69,15 +69,44 @@ from omnicoreagent.core.telemetry.store import (
 )
 from omnicoreagent.core.telemetry.stream import TelemetryStream
 
+# Lazy-load ATIF v2.0 symbols so importing core telemetry (and initializing an
+# agent) does not eagerly pull in `atif` / `pydantic` until ATIF is used.
+_ATIF_EXPORTS = frozenset(
+    {
+        "AtifEventStreamSink",
+        "AtifTelemetryExporter",
+        "LocalAtifBlobStore",
+        "OmniCoreAgentActionNormalizer",
+        "OmniCoreAgentAtifAdapter",
+        "RedisAtifStreamPublisher",
+        "append_outcome_extension",
+        "build_outcome_extension_record",
+        "consolidate_to_atif_v2",
+        "trajectory_to_atif_events",
+        "write_atif_v2_bundle",
+    }
+)
+
+
+def __getattr__(name: str):
+    if name in _ATIF_EXPORTS:
+        from omnicoreagent.core.telemetry import atif as _atif_mod
+
+        return getattr(_atif_mod, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 __all__ = [
     "AbstractTelemetryStore",
     "ActorType",
+    "AtifEventStreamSink",
+    "AtifTelemetryExporter",
     "CaptureState",
     "FOUNDATION_EVENT_TYPES",
     "FOUNDATION_SPAN_KINDS",
     "InMemoryTelemetryStore",
     "InMemoryTelemetryExporter",
     "JsonlTelemetryStore",
+    "LocalAtifBlobStore",
     "LocalTelemetryPayloadStore",
     "JsonlTelemetryExporter",
     "LangSmithTelemetryExporter",
@@ -85,7 +114,10 @@ __all__ = [
     "OTelSpanRecord",
     "OTelTraceMapper",
     "OTLPHttpTelemetryExporter",
+    "OmniCoreAgentActionNormalizer",
+    "OmniCoreAgentAtifAdapter",
     "OpikTelemetryExporter",
+    "RedisAtifStreamPublisher",
     "SpanStatus",
     "TelemetryActor",
     "TelemetryCapture",
@@ -120,10 +152,15 @@ __all__ = [
     "TraceEvidenceStatus",
     "TraceStatus",
     "WorkspaceTelemetryPayloadStore",
+    "append_outcome_extension",
+    "build_outcome_extension_record",
     "build_telemetry_exporter",
+    "consolidate_to_atif_v2",
     "current_telemetry_context",
     "export_trace_to_many",
     "reset_telemetry_context",
     "redact_payload",
     "set_telemetry_context",
+    "trajectory_to_atif_events",
+    "write_atif_v2_bundle",
 ]

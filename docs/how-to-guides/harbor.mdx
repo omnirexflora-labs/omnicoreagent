@@ -234,9 +234,10 @@ jobs/2026-09-28__06-36-29/
     result.json                              Harbor's verdict: reward, tokens, cost, the run's status
     trial.log
     verifier/reward.txt, test-stdout.txt     what the verifier wrote
-    agent/trajectory.json                    the trajectory, in Harbor's format (ATIF)
+    agent/trajectory.atif-e.jsonl            the live ATIF v2.0 event stream
+    agent/trajectory.atif.jsonl              the consolidated ATIF v2.0 trajectory
     agent/omnicoreagent/result.json          the run's own result (omnicoreagent run)
-    agent/omnicoreagent/trajectory.json      the run's own trajectory
+    agent/omnicoreagent/trajectory.json      the run's own native trajectory
     agent/omnicoreagent/omnicoreagent.txt    what the run printed
 ```
 
@@ -256,42 +257,52 @@ In the trial's `result.json`, `agent_result` holds the tokens, the cost
 its last answer), and `omnicoreagent_mcp_failed` when an MCP server was
 unusable.
 
-### The trajectory
+### The trajectory (native ATIF v2.0)
 
-`agent/trajectory.json` is in Harbor's trajectory format (`ATIF-v1.8`), so a
-trial of this agent reads like a trial of any other, and
-`omnicoreagent harbor view jobs` shows it. Step 1 is the instruction; then one
-step per model call, with what the model said, the tools it called with their
-arguments, what they returned, and what the call cost. Each command's result
-also says how it ran (abridged):
+`agent/trajectory.atif-e.jsonl` (append-only event stream) and
+`agent/trajectory.atif.jsonl` (consolidated trajectory document) are written
+natively in **ATIF v2.0** (`ATIF-v2.0`) using the official `atif` SDK.
+OmniCoreAgent also registers an `atif.adapters` plugin entry point
+(`omnicoreagent`) and exposes `remote_session_logs_dir`, so Harbor 0.31+
+supports native ATIF v2.0 discovery (`--atif-version 2`), `omnicoreagent harbor view jobs`,
+`atif validate`, `atif inspect`, and Google Agent Command Center (`agents-cli ui`)
+out of the box.
+
+Each step merges its tool call, arguments, output, timing, exit code,
+approval decision (`ApprovalInfo`), canonical overlay (`shell_command`,
+`script_exec`, `file_read`, `file_write`, `mcp_tool`, `subagent`), and
+WAL / governance extensions (`com.omnicoreagent.wal`, `com.omnicoreagent.governance`)
+into a single unified ATIF v2.0 `Action` (abridged):
 
 ```text
-{
+{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"trajectories"}}
+{"type":"step","session_id":"...","trajectory_id":"...","step":{
   "step_id": 6,
   "source": "agent",
-  "message": "",
-  "model_name": "openai/gpt-5.4-mini",
-  "tool_calls": [
-    {"function_name": "execute",
-     "arguments": {"command": "sed -n '1,200p' /app/stats.py", "timeout": 30}}
-  ],
-  "observation": {"results": [{
-    "content": "{... \"stdout\": \"def average(values):\\n    return sum(values) / (len(values) - 1)\\n\" ...}",
-    "extra": {"outcome": "success", "exit_code": 0, "sandbox_provider": "local",
-              "matched_rule_ids": ["allow_host_commands"]}
-  }]},
-  "metrics": {"prompt_tokens": 2291, "completion_tokens": 34, "cached_tokens": 2048,
-              "cost_usd": 0.00048885,
-              "extra": {"provider_model": "gpt-5.4-mini", "finish_reason": "tool_calls",
-                        "cost_source": "provider_response", "latency_ms": 1064.425}}
-}
+  "model": {"name": "openai/gpt-5.4-mini", "version": "gpt-5.4-mini"},
+  "actions": [{
+    "action_id": "call_1",
+    "type": "tool",
+    "name": "execute",
+    "arguments": {"command": "sed -n '1,200p' /app/stats.py", "timeout": 30},
+    "canonical": {"type": "shell_command", "shell_command": {"command": "sed -n '1,200p' /app/stats.py", "exit_code": 0}},
+    "output": [{"type": "text", "text": "..."}],
+    "extensions": {"com.omnicoreagent.governance": {"sandbox_provider": "local", "matched_rule_ids": ["allow_host_commands"]}}
+  }],
+  "metrics": {"input_tokens": 2291, "output_tokens": 34, "cache_read_tokens": 2048, "cost_usd": 0.00048885}
+}}
 ```
 
-The document's `extra` names the run (`run_id`, `trace_ids`), whether
-anything was left out of the record (`evidence_status`), each MCP server's
-state, and security warnings. Both trials here showed `host_execution_not_contained`:
-commands run directly in the task container, which is the boundary (see
-[How it works](#how-it-works)).
+Large tool outputs over 16 KiB keep a UTF-8 head preview inline and store
+the full payload content-addressed under `agent/blobs/` referenced by a
+`urn:sha256:` `BlobReference`. Resumed segments are linked as sibling
+trajectories (`parent_reason="continuation"`), and subagent calls are
+flattened as sibling trajectories (`parent_reason="subagent"`).
+
+The trajectory's `com.omnicoreagent.wal` and `com.omnicoreagent.governance`
+extensions carry `run_id`, `evidence_status`, MCP server connection states,
+and security warnings (such as `host_execution_not_contained` when commands
+run directly in the task container; see [How it works](#how-it-works)).
 
 The run's own record, in `agent/omnicoreagent/`, is the same as any headless
 run's ([Headless runs](/docs/how-to-guides/headless-runs),

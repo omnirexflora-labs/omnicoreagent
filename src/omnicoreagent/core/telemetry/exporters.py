@@ -460,6 +460,10 @@ def build_telemetry_exporter(
         return LangSmithTelemetryExporter(**kwargs)
     if destination in {"opik", "comet-opik", "comet"}:
         return OpikTelemetryExporter(**kwargs)
+    if destination in {"atif", "atif-v2", "atif2"}:
+        from omnicoreagent.core.telemetry.atif.exporter import AtifTelemetryExporter
+
+        return AtifTelemetryExporter(**kwargs)
     raise ValueError(f"Unknown telemetry exporter destination: {destination}")
 
 

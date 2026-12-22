@@ -112,6 +112,14 @@ async def deny_budget(run_id: str, *, approver: str, note: Optional[str] = None,
 
 Refuse a waiting run's budget: `resume(run_id)` ends it cleanly.
 
+### `export_run_atif`
+
+```python
+async def export_run_atif(run_id: str, *, events_path: str | Path | None = None, trajectory_path: str | Path | None = None, blob_dir: str | Path | None = None, normalize: bool = True) -> Any: ...
+```
+
+Export a durable run (multi-segment trajectory + WAL state) as native ATIF v2.0.
+
 ### `export_trace`
 
 ```python

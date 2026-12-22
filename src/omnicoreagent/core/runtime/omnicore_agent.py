@@ -4,6 +4,7 @@ import asyncio
 import inspect
 import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 import uuid
 
@@ -1872,7 +1873,57 @@ class OmniCoreAgent:
         trace_ids = record.get("trace_ids") or []
         if trace_ids:
             await self._record_outcome_event(trace_ids[-1], run_id, outcome)
+            # Propagate delayed outcomes as append-only ATIF v2.0 ExtensionRecords
+            # on any configured exporter that supports outcome appending (e.g. AtifTelemetryExporter).
+            for exporter in self.telemetry_exporters:
+                append_fn = getattr(exporter, "append_outcome", None)
+                if callable(append_fn):
+                    try:
+                        await append_fn(
+                            trace_ids[-1],
+                            outcome,
+                            session_id=record.get("session_id"),
+                            run_id=run_id,
+                        )
+                    except Exception as exc:  # noqa: BLE001 - durable run outcome already persisted
+                        runtime_logger().warning(
+                            "Failed to append outcome %s to exporter %s: %s",
+                            outcome["outcome_id"],
+                            getattr(exporter, "name", exporter.__class__.__name__),
+                            exc,
+                        )
         return outcome
+
+    async def export_run_atif(
+        self,
+        run_id: str,
+        *,
+        events_path: str | Path | None = None,
+        trajectory_path: str | Path | None = None,
+        blob_dir: str | Path | None = None,
+        normalize: bool = True,
+    ) -> Any:
+        """Export a durable run (multi-segment trajectory + WAL state) as native ATIF v2.0."""
+        from omnicoreagent.core.telemetry.atif import (
+            LocalAtifBlobStore,
+            write_atif_v2_bundle,
+        )
+
+        run_trajectory = await self.get_run_trajectory(run_id)
+        if run_trajectory is None:
+            raise LookupError(f"No trajectory found for run {run_id}")
+        wal_record = await self._run_record(run_id)
+        blob_store = LocalAtifBlobStore(blob_dir) if blob_dir is not None else None
+        return await asyncio.to_thread(
+            write_atif_v2_bundle,
+            run_trajectory,
+            events_path=events_path,
+            trajectory_path=trajectory_path,
+            wal_record=wal_record,
+            blob_store=blob_store,
+            agent_name=self.name,
+            normalize=normalize,
+        )
 
     async def reflect(
         self,
@@ -2699,6 +2750,7 @@ class OmniCoreAgent:
                 destination = (
                     config.pop("destination", None)
                     or config.pop("type", None)
+                    or config.pop("kind", None)
                     or config.pop("name", None)
                 )
                 if destination is None:

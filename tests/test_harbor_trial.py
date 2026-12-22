@@ -421,7 +421,7 @@ def run_trajectory() -> dict:
     )
 
 
-def _atif(trajectory: dict | None = None) -> dict:
+def _atif(trajectory: dict | None = None):
     return atif_trajectory(
         trajectory if trajectory is not None else run_trajectory(),
         agent_name="omnicoreagent",
@@ -431,16 +431,20 @@ def _atif(trajectory: dict | None = None) -> dict:
     )
 
 
-def test_the_steps_of_a_run_are_found_where_the_run_puts_them():
-    """Under ``segments[*].trajectory.steps``, not at the top level."""
-    document = _atif()
+def _doc_steps(doc) -> list:
+    return [step for traj in doc.trajectories for step in traj.steps]
 
-    assert document["schema_version"] == ATIF_SCHEMA_VERSION
-    assert document["session_id"] == "session_9"
-    assert document["trajectory_id"] == "run_2baa258c9eab4061ad09fc773fd0cb0e"
-    # Sequential from 1, which Harbor's own model enforces.
-    assert [step["step_id"] for step in document["steps"]] == [1, 2, 3, 4]
-    assert [step["source"] for step in document["steps"]] == [
+
+def test_the_steps_of_a_run_are_found_where_the_run_puts_them():
+    """Under ``segments[*].trajectory.steps``, emitted as consolidated ATIF v2.0."""
+    doc = _atif()
+
+    assert doc.meta.schema_version == ATIF_SCHEMA_VERSION == "ATIF-v2.0"
+    assert doc.sessions[0].session_id == "session_9"
+    assert doc.trajectories[0].trajectory_id == "trace_b5564e0c0d2944d79fa5a5e3ac5a815d"
+    steps = _doc_steps(doc)
+    assert [step.step_id for step in steps] == [1, 2, 3, 4]
+    assert [step.source for step in steps] == [
         "user",
         "agent",
         "agent",
@@ -449,155 +453,155 @@ def test_the_steps_of_a_run_are_found_where_the_run_puts_them():
 
 
 def test_the_first_step_is_what_the_agent_was_asked():
-    step = _atif()["steps"][0]
+    step = _doc_steps(_atif())[0]
 
-    assert "The tests in `/app` fail" in step["message"]
-    assert "tool_calls" not in step
+    assert "The tests in `/app` fail" in (step.content[0].text or "")
+    assert not step.actions
 
 
 def test_an_agent_step_says_what_the_model_said_and_nothing_else():
-    """A step whose model only called a tool has an empty message. Falling back
-    to the last message *sent* would write the user's prompt into the agent's
-    mouth, and a trainer reading this would learn it."""
-    document = _atif()
+    """A step whose model only called a tool has no text part duplicating the prompt."""
+    steps = _doc_steps(_atif())
 
-    assert document["steps"][1]["message"] == ""
-    assert document["steps"][3]["message"].startswith("Fixed `/app/receipts.py`")
-    instruction = document["steps"][0]["message"]
-    assert not any(step["message"] == instruction for step in document["steps"][1:])
+    step1_texts = [p.text for p in steps[1].content if p.type == "text"]
+    step3_texts = [p.text for p in steps[3].content if p.type == "text"]
+    assert step1_texts == []
+    assert step3_texts[0].startswith("Fixed `/app/receipts.py`")
+    instruction = steps[0].content[0].text
+    assert not any(
+        any(p.text == instruction for p in step.content if p.type == "text")
+        for step in steps[1:]
+    )
 
 
 def test_a_step_names_the_model_twice_over():
-    """Once as the harness names it, because that is how Harbor keys the usage it
-    computes from this file, and once as the provider named what answered — which
-    the run records under ``provider_model``, not ``model``."""
-    document = _atif()
+    """Harness model name on ``model.name`` and provider snapshot on ``model.version``."""
+    steps = _doc_steps(_atif())
 
-    assert all(step.get("model_name") for step in document["steps"][1:])
-    assert document["steps"][1]["model_name"] == "openai/gpt-5.6-terra"
-    assert document["steps"][1]["metrics"]["extra"]["provider_model"] == "gpt-5.6-terra"
+    assert all(step.model and step.model.name for step in steps[1:])
+    assert steps[1].model.name == "openai/gpt-5.6-terra"
+    assert steps[1].model.version == "gpt-5.6-terra"
     facts = run_trajectory()["segments"][0]["trajectory"]["steps"][0]["model_calls"][0]
     assert "model" not in facts["facts"], "the key this once read"
 
 
 def test_without_a_name_from_the_harness_the_providers_name_is_used():
-    document = atif_trajectory(
+    doc = atif_trajectory(
         run_trajectory(), agent_name="omnicoreagent", agent_version="1.2.3"
     )
 
-    assert document["steps"][1]["model_name"] == "gpt-5.6-terra"
+    assert _doc_steps(doc)[1].model.name == "gpt-5.6-terra"
 
 
 def test_a_step_carries_its_tool_calls_and_what_they_answered():
-    step = _atif()["steps"][2]
+    step = _doc_steps(_atif())[2]
 
-    assert step["tool_calls"] == [
-        {
-            "tool_call_id": "call_u5dLdKspQj1AqpjHdYT5SAGx",
-            "function_name": "execute",
-            "arguments": {"command": "cd /app && ls -la && pytest -q", "timeout": 300},
-        }
-    ]
-    result = step["observation"]["results"][0]
-    assert result["source_call_id"] == "call_u5dLdKspQj1AqpjHdYT5SAGx"
-    assert "pytest: not found" in result["content"]
+    assert len(step.actions) == 1
+    action = step.actions[0]
+    assert action.action_id == "call_u5dLdKspQj1AqpjHdYT5SAGx"
+    assert action.name == "execute"
+    assert action.arguments == {"command": "cd /app && ls -la && pytest -q", "timeout": 300}
+    assert action.canonical is not None
+    assert action.canonical.type == "shell_command"
+    assert action.canonical.shell_command.exit_code == 127
+    assert "pytest: not found" in (action.output[0].text or "")
 
 
 def test_an_observation_says_how_the_command_ran():
-    """What a reviewer of an evaluation wants to know without opening our own
-    trace: it failed, with which exit code, on which surface, under which rule."""
-    result = _atif()["steps"][2]["observation"]["results"][0]
+    """ATIF v2.0 unified Action carries error status, exit code, sandbox, and policy rules."""
+    from omnicoreagent.core.telemetry.atif import GOVERNANCE_EXTENSION_NAMESPACE
 
-    assert result["extra"] == {
-        "outcome": "error",
-        "exit_code": 127,
-        "sandbox_provider": "local",
-        "matched_rule_ids": ["allow_host_commands"],
-    }
+    action = _doc_steps(_atif())[2].actions[0]
+    assert action.errored is True
+    assert action.canonical.shell_command.exit_code == 127
+    gov = (action.extensions or {})[GOVERNANCE_EXTENSION_NAMESPACE]
+    assert gov["sandbox_provider"] == "local"
+    assert gov["matched_rule_ids"] == ["allow_host_commands"]
 
 
 def test_an_observation_of_a_tool_that_ran_no_command_claims_nothing():
-    result = _atif()["steps"][1]["observation"]["results"][0]
+    from omnicoreagent.core.telemetry.atif import GOVERNANCE_EXTENSION_NAMESPACE
 
-    assert result["extra"] == {"outcome": "success"}
+    action = _doc_steps(_atif())[1].actions[0]
+    assert action.errored is False
+    gov = (action.extensions or {}).get(GOVERNANCE_EXTENSION_NAMESPACE) or {}
+    assert "sandbox_provider" not in gov
+    assert action.canonical is not None and action.canonical.type == "file_list"
 
 
 def test_a_step_carries_what_the_call_cost():
-    metrics = _atif()["steps"][1]["metrics"]
+    step = _doc_steps(_atif())[1]
+    metrics = step.metrics
 
-    assert metrics["prompt_tokens"] == 1664
-    assert metrics["completion_tokens"] == 24
-    assert metrics["cached_tokens"] == 1598
-    assert metrics["cost_usd"] == 0.0007711
-    # And how the call went, which ATIF has no column of its own for.
-    assert metrics["extra"]["finish_reason"] == "tool_calls"
-    assert metrics["extra"]["reasoning_tokens"] == 8
-    assert metrics["extra"]["cost_source"] == "provider_response"
-    assert metrics["extra"]["latency_ms"] > 0
+    assert metrics.input_tokens == 1664
+    assert metrics.output_tokens == 24
+    assert metrics.cache_read_tokens == 1598
+    assert metrics.reasoning_tokens == 8
+    assert metrics.cost_usd == 0.0007711
+    assert step.stop_reason == "tools"
+    assert metrics.duration_ms > 0
 
 
 def test_the_logprobs_are_carried_when_the_run_recorded_them():
-    """ATIF has a place for the tokens the model chose; a trainer wants them."""
+    """ATIF v2.0 has native logprobs on StepMetrics; a trainer wants them."""
     trajectory = run_trajectory()
     call = trajectory["segments"][0]["trajectory"]["steps"][0]["model_calls"][0]
     call["response"]["token_details"] = {
         "content": [{"token": "I", "logprob": -0.01}, {"token": " will", "logprob": -0.2}]
     }
 
-    assert _atif(trajectory)["steps"][1]["metrics"]["logprobs"] == [-0.01, -0.2]
+    assert _doc_steps(_atif(trajectory))[1].metrics.logprobs == [-0.01, -0.2]
 
 
 def test_the_totals_are_the_runs_own_and_include_the_cost():
-    document = _atif()
+    doc = _atif()
+    fm = doc.trajectories[0].trajectory.final_metrics
 
-    assert document["final_metrics"] == {
-        "total_prompt_tokens": 13335,
-        "total_completion_tokens": 576,
-        "total_cached_tokens": 11961,
-        "total_cost_usd": 0.0127302,
-        "total_steps": 4,
-    }
+    assert fm.total_input_tokens == 13335
+    assert fm.total_output_tokens == 576
+    assert fm.total_cache_read_tokens == 11961
+    assert fm.total_cost_usd == 0.0127302
 
 
 def test_what_a_reader_would_otherwise_have_to_guess_is_kept():
-    document = _atif()
+    from omnicoreagent.core.telemetry.atif import WAL_EXTENSION_NAMESPACE
 
-    extra = document["extra"]
-    assert extra["run_id"] == "run_2baa258c9eab4061ad09fc773fd0cb0e"
-    assert extra["status"] == "completed"
-    # Including whether the recording was complete: this run's was not, because
-    # a capture gap is not a reason to distrust the whole trajectory silently.
-    assert extra["evidence_status"] == "partial"
-    assert extra["trace_ids"] == ["trace_b5564e0c0d2944d79fa5a5e3ac5a815d"]
-    assert document["agent"]["tool_definitions"], "a reader cannot judge a call alone"
-    assert any(
-        (tool.get("function") or {}).get("name") == "execute"
-        for tool in document["agent"]["tool_definitions"]
-    )
+    doc = _atif()
+    root = doc.trajectories[0].trajectory
+
+    wal_ext = (root.extensions or {})[WAL_EXTENSION_NAMESPACE]
+    assert wal_ext["run_id"] == "run_2baa258c9eab4061ad09fc773fd0cb0e"
+    assert wal_ext["evidence_status"] == "partial"
+    assert root.status == "completed"
+    assert root.agent.tools, "a reader cannot judge a call alone"
+    assert any(tool.name == "execute" for tool in root.agent.tools)
 
 
 def test_a_trace_of_its_own_converts_too():
     """The archive stores one trace at a time; a caller may hand us that."""
     trace = run_trajectory()["segments"][0]["trajectory"]
 
-    document = _atif(trace)
+    doc = _atif(trace)
 
-    assert [step["step_id"] for step in document["steps"]] == [1, 2, 3, 4]
-    assert document["trajectory_id"] == "trace_b5564e0c0d2944d79fa5a5e3ac5a815d"
-    assert document["final_metrics"]["total_cost_usd"] == 0.0127302
+    assert [step.step_id for step in _doc_steps(doc)] == [1, 2, 3, 4]
+    assert doc.trajectories[0].trajectory_id == "trace_b5564e0c0d2944d79fa5a5e3ac5a815d"
+    assert doc.trajectories[0].trajectory.final_metrics.total_cost_usd == 0.0127302
 
 
-def test_steps_of_several_segments_are_numbered_as_one_trajectory():
-    """A resumed run has a segment per attempt; ATIF requires one sequence."""
+def test_steps_of_several_segments_are_linked_as_sibling_continuations():
+    """In ATIF v2.0, resumed segments become sibling trajectories linked by parent_reason='continuation'."""
     trajectory = run_trajectory()
-    trajectory["segments"] = trajectory["segments"] + [
-        json.loads(json.dumps(trajectory["segments"][0]))
-    ]
+    seg2 = json.loads(json.dumps(trajectory["segments"][0]))
+    seg2["trace_id"] = "trace_segment_2"
+    seg2["trajectory"]["trace_id"] = "trace_segment_2"
+    trajectory["segments"] = trajectory["segments"] + [seg2]
 
-    document = _atif(trajectory)
+    doc = _atif(trajectory)
 
-    assert [step["step_id"] for step in document["steps"]] == [1, 2, 3, 4, 5, 6, 7]
-    assert len(document["extra"]["trace_ids"]) == 2
+    assert len(doc.trajectories) == 2
+    assert doc.trajectories[1].trajectory.parent_trajectory_id == doc.trajectories[0].trajectory_id
+    assert doc.trajectories[1].trajectory.parent_reason == "continuation"
+    assert len(_doc_steps(doc)) == 7
 
 
 def test_a_run_recorded_without_its_model_calls_still_becomes_a_trajectory():
@@ -606,24 +610,24 @@ def test_a_run_recorded_without_its_model_calls_still_becomes_a_trajectory():
     for step in trajectory["segments"][0]["trajectory"]["steps"]:
         step["model_calls"] = []
 
-    document = _atif(trajectory)
+    doc = _atif(trajectory)
+    steps = _doc_steps(doc)
 
-    assert [step["source"] for step in document["steps"]] == ["agent"] * 3
-    assert document["steps"][1]["tool_calls"][0]["function_name"] == "execute"
-    assert "metrics" not in document["steps"][1]
+    assert [step.source for step in steps] == ["user", "agent", "agent", "agent"]
+    assert steps[2].actions[0].name == "execute"
+    assert steps[2].metrics is None
 
 
 def test_a_run_that_recorded_no_steps_is_still_a_valid_trajectory():
-    """Harbor's model requires at least one step, so a run that ended before it
-    took one says so in a step rather than producing a file nobody can read."""
+    """A run that ended before taking a step still emits a valid ATIF v2.0 step."""
     trajectory = run_trajectory()
     trajectory["segments"][0]["trajectory"]["steps"] = []
 
-    document = _atif(trajectory)
+    doc = _atif(trajectory)
+    steps = _doc_steps(doc)
 
-    assert len(document["steps"]) == 1
-    assert document["steps"][0]["source"] == "system"
-    assert "completed" in document["steps"][0]["message"]
+    assert len(steps) == 1
+    assert steps[0].content and steps[0].content[0].text
 
 
 def test_tool_arguments_that_are_not_json_are_still_carried():
@@ -631,17 +635,18 @@ def test_tool_arguments_that_are_not_json_are_still_carried():
     step = trajectory["segments"][0]["trajectory"]["steps"][1]
     step["tool_calls"][0]["raw_arguments"] = "not json at all"
 
-    document = _atif(trajectory)
+    doc = _atif(trajectory)
 
-    assert document["steps"][2]["tool_calls"][0]["arguments"] == {
-        "raw": "not json at all"
-    }
+    assert _doc_steps(doc)[2].actions[0].arguments == {"raw": "not json at all"}
 
 
-def test_the_trajectory_is_json_and_the_passthrough_list_is_named():
-    document = _atif()
+def test_the_trajectory_serializes_to_valid_atif_ndjson_and_passthrough_list_is_named():
+    import atif
 
-    assert json.loads(json.dumps(document)) == document
+    doc = _atif()
+    raw = atif.dumps(doc)
+    assert raw.startswith(b'{"type":"meta"')
+    assert not [f for f in atif.validate_document(doc) if str(f.severity).lower().endswith("error")]
     assert "PYTHONPATH" in DEFAULT_ENVIRONMENT_PASSTHROUGH
     assert not any(
         name.endswith("API_KEY") for name in DEFAULT_ENVIRONMENT_PASSTHROUGH
@@ -649,11 +654,6 @@ def test_the_trajectory_is_json_and_the_passthrough_list_is_named():
 
 
 # --- what went wrong around the run, where Harbor can see it -------------------
-#
-# A trial of the MCP task scored 1.0 with its MCP server dead: the server
-# crashed on start, the run went on without the tools, and the agent read the
-# answer out of the server's source instead. Our own trace recorded the failure;
-# nothing Harbor reads said so.
 
 
 def _with_mcp(status: str, error: str | None = None) -> dict:
@@ -674,34 +674,40 @@ def _with_mcp(status: str, error: str | None = None) -> dict:
 
 
 def test_a_failed_mcp_server_is_in_the_trajectory_harbor_reads():
-    document = _atif(_with_mcp("failed", "Connection closed"))
+    doc = _atif(_with_mcp("failed", "Connection closed"))
+    servers = doc.trajectories[0].trajectory.agent.mcp_servers
 
-    assert document["extra"]["mcp_servers"] == [
-        {
-            "name": "rates",
-            "transport_type": "stdio",
-            "status": "failed",
-            "tool_count": 0,
-            "error": "Connection closed",
-        }
-    ]
+    assert len(servers) == 1
+    assert servers[0].name == "rates"
+    assert servers[0].transport == "stdio"
+    assert servers[0].extensions["com.omnicoreagent.mcp"] == {
+        "status": "failed",
+        "tool_count": 0,
+        "error": "Connection closed",
+    }
 
 
 def test_a_connected_mcp_server_is_listed_too():
-    document = _atif(_with_mcp("connected"))
+    doc = _atif(_with_mcp("connected"))
+    servers = doc.trajectories[0].trajectory.agent.mcp_servers
 
-    assert document["extra"]["mcp_servers"][0]["status"] == "connected"
-    assert "error" not in document["extra"]["mcp_servers"][0]
+    assert servers[0].extensions["com.omnicoreagent.mcp"]["status"] == "connected"
+    assert "error" not in servers[0].extensions["com.omnicoreagent.mcp"]
 
 
 def test_a_run_without_mcp_servers_says_nothing_about_them():
-    assert "mcp_servers" not in _atif()["extra"]
+    assert not _atif().trajectories[0].trajectory.agent.mcp_servers
 
 
 def test_the_runs_security_warnings_are_carried_by_code():
     """That commands ran uncontained is a fact about the trial a reader should
     not have to find in our own trace."""
-    assert _atif()["extra"]["security_warnings"] == ["host_execution_not_contained"]
+    from omnicoreagent.core.telemetry.atif import GOVERNANCE_EXTENSION_NAMESPACE
+
+    ext = _atif().trajectories[0].trajectory.extensions or {}
+    assert ext[GOVERNANCE_EXTENSION_NAMESPACE]["security_warnings"] == [
+        "host_execution_not_contained"
+    ]
 
 
 def test_failed_mcp_servers_are_named_for_the_trials_record():

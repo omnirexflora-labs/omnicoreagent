@@ -22,7 +22,6 @@ whoever writes the configuration:
 
 from __future__ import annotations
 
-import json
 import os
 import shlex
 import shutil
@@ -36,8 +35,8 @@ from typing import Any
 
 from packaging.version import InvalidVersion, Version
 
-# The version of Harbor's trajectory format this writes.
-ATIF_SCHEMA_VERSION = "ATIF-v1.8"
+# The version of Harbor's trajectory format this writes (pure ATIF v2.0).
+ATIF_SCHEMA_VERSION = "ATIF-v2.0"
 
 # What a task's own tooling usually needs from the environment. Named, rather
 # than inheriting everything: a provider key is not a task's business.
@@ -487,16 +486,6 @@ def failed_mcp_servers(trajectory: dict[str, Any] | None) -> list[str]:
     ]
 
 
-def _security_warnings_of(trajectory: dict[str, Any]) -> list[str]:
-    codes: list[str] = []
-    for trace in _segments(trajectory):
-        for warning in (trace.get("harness") or {}).get("security_warnings") or []:
-            code = warning.get("code") if isinstance(warning, dict) else None
-            if code and code not in codes:
-                codes.append(code)
-    return codes
-
-
 def usage_from_result(
     result: dict[str, Any] | None,
     *,
@@ -551,188 +540,6 @@ def _detail_of(result: dict[str, Any] | None) -> str | None:
     return None
 
 
-def _instruction_of(request: dict[str, Any]) -> str:
-    """What the agent was asked, from the first request it recorded."""
-    for message in reversed(request.get("messages") or []):
-        if not isinstance(message, dict) or message.get("role") != "user":
-            continue
-        content = message.get("content")
-        if isinstance(content, str) and content.strip():
-            return content
-    return ""
-
-
-def _agent_turns(step: dict[str, Any]) -> list[dict[str, Any]]:
-    """The model calls of a step that answered as the agent.
-
-    A context summary is a call the runtime made for itself, not a turn, and a
-    step that only summarised is not a step of the interaction.
-    """
-    return [
-        call
-        for call in (step.get("model_calls") or [])
-        if isinstance(call, dict) and call.get("purpose", "agent_turn") == "agent_turn"
-    ]
-
-
-def _tool_calls_of(step: dict[str, Any]) -> list[dict[str, Any]]:
-    calls = []
-    for call in step.get("tool_calls") or []:
-        raw = call.get("raw_arguments")
-        arguments: Any = raw if raw is not None else call.get("arguments")
-        if isinstance(arguments, str):
-            try:
-                arguments = json.loads(arguments)
-            except (TypeError, ValueError):
-                arguments = {"raw": arguments}
-        if not isinstance(arguments, dict):
-            arguments = {"value": arguments}
-        calls.append(
-            {
-                "tool_call_id": call.get("tool_call_id") or "",
-                "function_name": call.get("tool_name") or "",
-                "arguments": arguments,
-            }
-        )
-    return calls
-
-
-def _observation_of(step: dict[str, Any]) -> dict[str, Any] | None:
-    """What the tools answered, with how each command ran.
-
-    The extra is what a reviewer of an evaluation would otherwise have to open
-    our own trace for: whether the call succeeded, the exit code, which sandbox
-    ran it and which policy rule allowed it.
-    """
-    results = []
-    for call in step.get("tool_calls") or []:
-        observation = call.get("observation") or {}
-        content = observation.get("content")
-        if content is None:
-            error = call.get("error")
-            if isinstance(error, dict):
-                content = error.get("message") or json.dumps(error)
-            elif error:
-                content = str(error)
-        if content is None:
-            continue
-        execution = next(iter(call.get("executions") or []), {}) or {}
-        extra = {
-            "outcome": call.get("outcome"),
-            "exit_code": execution.get("exit_code"),
-            "sandbox_provider": execution.get("sandbox_provider"),
-            "matched_rule_ids": execution.get("matched_rule_ids"),
-            "timed_out": True if execution.get("timed_out") else None,
-        }
-        entry: dict[str, Any] = {
-            "source_call_id": call.get("tool_call_id"),
-            "content": content if isinstance(content, str) else json.dumps(content),
-        }
-        extra = {key: value for key, value in extra.items() if value is not None}
-        if extra:
-            entry["extra"] = extra
-        results.append(entry)
-    return {"results": results} if results else None
-
-
-def _logprobs_of(token_details: dict[str, Any]) -> list[float]:
-    """The chosen tokens' logprobs, when the run recorded them."""
-    content = token_details.get("content") if isinstance(token_details, dict) else None
-    if not isinstance(content, list):
-        return []
-    found = []
-    for token in content:
-        value = token.get("logprob") if isinstance(token, dict) else None
-        if isinstance(value, (int, float)):
-            found.append(float(value))
-    return found
-
-
-def _metrics_of(call: dict[str, Any]) -> dict[str, Any] | None:
-    facts = call.get("facts") or {}
-    tokens = facts.get("tokens") or {}
-    response = call.get("response") or {}
-    metrics: dict[str, Any] = {
-        "prompt_tokens": tokens.get("input"),
-        "completion_tokens": tokens.get("output"),
-        "cached_tokens": tokens.get("cached_input"),
-        "cost_usd": facts.get("estimated_cost_usd"),
-    }
-    logprobs = _logprobs_of(response.get("token_details") or {})
-    if logprobs:
-        metrics["logprobs"] = logprobs
-    # ATIF has no column for these, and they are what a reader asks first: how
-    # the call ended, how long it took, what it cost according to whom, and
-    # which provider response to go back to.
-    extra = {
-        # What actually answered, which can be a dated snapshot of the model the
-        # harness asked for.
-        "provider_model": _provider_model_of(call),
-        "finish_reason": facts.get("finish_reason"),
-        "reasoning_tokens": tokens.get("reasoning"),
-        "cost_source": facts.get("cost_source"),
-        "latency_ms": facts.get("latency_ms"),
-        "provider_response_id": facts.get("provider_response_id"),
-        "retries": len(facts["retries"]) if facts.get("retries") else None,
-        "refused": True if facts.get("refused") else None,
-    }
-    extra = {key: value for key, value in extra.items() if value is not None}
-    metrics = {key: value for key, value in metrics.items() if value is not None}
-    if extra:
-        metrics["extra"] = extra
-    return metrics or None
-
-
-def _provider_model_of(call: dict[str, Any]) -> str | None:
-    """The model the provider says answered, as the run's facts record it."""
-    facts = call.get("facts") or {}
-    settings = facts.get("request_settings") or {}
-    return facts.get("provider_model") or facts.get("model") or settings.get("model")
-
-
-def _agent_step(
-    *,
-    step_id: int,
-    step: dict[str, Any],
-    call: dict[str, Any] | None,
-    is_last_call: bool,
-    model_name: str | None,
-) -> dict[str, Any]:
-    """One ATIF step: a model call, and the tools it then asked for.
-
-    The message is what the model itself said, and nothing else. A step whose
-    model only called a tool has an empty message; putting the last thing *sent*
-    there instead would write the user's prompt into the agent's mouth, and
-    whoever trains on this trajectory would learn it.
-    """
-    response = (call or {}).get("response") or {}
-    message = response.get("content")
-    entry: dict[str, Any] = {
-        "step_id": step_id,
-        "source": "agent",
-        "message": message if isinstance(message, str) else json.dumps(message or ""),
-        # The model as the harness names it, so the usage Harbor computes from
-        # this file is keyed the way the rest of its results are; the provider's
-        # own name for what answered is in the metrics.
-        "model_name": model_name or (_provider_model_of(call) if call else None),
-        "llm_call_count": 1 if call else None,
-    }
-    if step.get("started_at"):
-        entry["timestamp"] = step["started_at"]
-    # The tools belong to the call that asked for them, which is the step's last.
-    if is_last_call:
-        tool_calls = _tool_calls_of(step)
-        if tool_calls:
-            entry["tool_calls"] = tool_calls
-        observation = _observation_of(step)
-        if observation:
-            entry["observation"] = observation
-    metrics = _metrics_of(call) if call else None
-    if metrics:
-        entry["metrics"] = metrics
-    return {key: value for key, value in entry.items() if value is not None}
-
-
 def atif_trajectory(
     trajectory: dict[str, Any],
     *,
@@ -740,129 +547,32 @@ def atif_trajectory(
     agent_version: str,
     session_id: str | None = None,
     model_name: str | None = None,
-) -> dict[str, Any]:
-    """A run's trajectory as Harbor's, so a trial here compares with one there.
+    wal_record: dict[str, Any] | None = None,
+    events_path: str | Path | None = None,
+    trajectory_path: str | Path | None = None,
+    blob_dir: str | Path | None = None,
+) -> Any:
+    """Convert a run's native trajectory into a consolidated ATIF v2.0 document.
 
-    The first step is what the agent was asked; then one step per model call,
-    carrying what the model said, what it asked the tools for, what they
-    answered, and what the call cost. A step whose model call was not recorded
-    (the privacy-first capture keeps no prompts) still appears with its tool
-    calls, because the run did happen.
+    Pure ATIF v2.0 cutover: delegates directly to OmniCoreAgent's native ATIF v2.0
+    translator, consolidator, and action normalizer. When ``events_path`` and/or
+    ``trajectory_path`` are supplied, writes ``.atif-e.jsonl`` and ``.atif.jsonl``
+    artifacts to disk as well.
     """
-    traces = _segments(trajectory)
-    steps: list[dict[str, Any]] = []
-    tool_definitions: list[dict[str, Any]] | None = None
-    instruction = ""
-    for trace in traces:
-        for step in trace.get("steps") or []:
-            if not isinstance(step, dict):
-                continue
-            calls = _agent_turns(step)
-            for index, call in enumerate(calls):
-                request = call.get("request") or {}
-                if tool_definitions is None and request.get("tools"):
-                    tool_definitions = request["tools"]
-                if not instruction:
-                    instruction = _instruction_of(request)
-                steps.append(
-                    _agent_step(
-                        step_id=len(steps) + 1,
-                        step=step,
-                        call=call,
-                        is_last_call=index == len(calls) - 1,
-                        model_name=model_name,
-                    )
-                )
-            if not calls:
-                steps.append(
-                    _agent_step(
-                        step_id=len(steps) + 1,
-                        step=step,
-                        call=None,
-                        is_last_call=True,
-                        model_name=model_name,
-                    )
-                )
-
-    status = trajectory.get("status") or next(
-        (trace.get("status") for trace in traces if trace.get("status")), None
+    from omnicoreagent.core.telemetry.atif import (
+        LocalAtifBlobStore,
+        write_atif_v2_bundle,
     )
-    if instruction:
-        # Renumber: ATIF requires the ids to run 1, 2, 3 … in order.
-        for offset, step in enumerate(steps, start=2):
-            step["step_id"] = offset
-        steps.insert(
-            0, {"step_id": 1, "source": "user", "message": instruction}
-        )
-    if not steps:
-        # Harbor's model requires a step. A run that ended before it took one
-        # says so, rather than leaving a file nobody can read.
-        steps = [
-            {
-                "step_id": 1,
-                "source": "system",
-                "message": f"The run recorded no steps (status: {status or 'unknown'}).",
-            }
-        ]
 
-    totals = _totals(trajectory)
-    tokens = totals.get("tokens") or {}
-    trace_ids = [trace["trace_id"] for trace in traces if trace.get("trace_id")]
-    evidence = [
-        trace.get("evidence_status") for trace in traces if trace.get("evidence_status")
-    ]
-    document: dict[str, Any] = {
-        "schema_version": ATIF_SCHEMA_VERSION,
-        "session_id": session_id
-        or trajectory.get("session_id")
-        or next((trace.get("session_id") for trace in traces), None),
-        # Unique to this document: a run is one document, whatever it holds, and
-        # a trace handed to us on its own is identified by its own id — a trace
-        # carries the run's id too, so the order matters.
-        "trajectory_id": (
-            trajectory.get("run_id")
-            if trajectory.get("segments")
-            else trajectory.get("trace_id") or trajectory.get("run_id")
-        )
-        or next(iter(trace_ids), None),
-        "agent": {
-            "name": agent_name,
-            "version": agent_version,
-            "model_name": model_name,
-            "tool_definitions": tool_definitions,
-        },
-        "steps": steps,
-        "final_metrics": {
-            "total_prompt_tokens": tokens.get("input"),
-            "total_completion_tokens": tokens.get("output"),
-            "total_cached_tokens": tokens.get("cached_input"),
-            "total_cost_usd": totals.get("estimated_cost_usd"),
-            "total_steps": len(steps) or None,
-        },
-        # What a reader of this trajectory would otherwise have to guess: the run
-        # it came from, its traces, and whether anything was left out of it.
-        "extra": {
-            "run_id": trajectory.get("run_id"),
-            "status": status,
-            "evidence_status": next(
-                (state for state in evidence if state != "complete"),
-                next(iter(evidence), None),
-            ),
-            "trace_ids": trace_ids or None,
-            "attempt": trajectory.get("attempt"),
-            "mcp_servers": _mcp_servers_of(trajectory) or None,
-            "security_warnings": _security_warnings_of(trajectory) or None,
-        },
-    }
-    document["agent"] = {
-        key: value for key, value in document["agent"].items() if value is not None
-    }
-    document["final_metrics"] = {
-        key: value
-        for key, value in document["final_metrics"].items()
-        if value is not None
-    } or None
-    document["extra"] = {
-        key: value for key, value in document["extra"].items() if value is not None
-    } or None
-    return {key: value for key, value in document.items() if value is not None}
+    blob_store = LocalAtifBlobStore(blob_dir) if blob_dir is not None else None
+    return write_atif_v2_bundle(
+        trajectory,
+        events_path=events_path,
+        trajectory_path=trajectory_path,
+        wal_record=wal_record,
+        blob_store=blob_store,
+        session_id=session_id,
+        agent_name=agent_name,
+        agent_version=agent_version,
+        model_name=model_name,
+    )
