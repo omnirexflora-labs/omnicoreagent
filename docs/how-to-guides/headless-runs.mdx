@@ -246,6 +246,8 @@ A rule matches on `tool_name`, `capability`, or both, and has a `decision`
 |---|---|
 | `result.json` | `schema` (`omnicoreagent.headless_result/v1`), `status`, `exit_code`, `run_id`, `session_id`, `response`, `termination_reason`, `error`, `trace_ids`, the two modes, `cli_decisions`, `pending` (the approvals or budget request it stopped on), `usage` (the whole run's, every segment counted), `duration_seconds`, `omnicoreagent_version`, `evidence_error` |
 | `trajectory.json` | The whole run across its pauses, as `get_run_trajectory(run_id)` returns it: `segments` (each with its full trajectory), `totals`, `approvals`, `tool_calls`, `usage` |
+| `trajectory.atif-e.jsonl` | Append-only ATIF v2.0 event stream joined with the run's WAL state |
+| `trajectory.atif.jsonl` | Consolidated ATIF v2.0 trajectory document with canonical action overlays, approvals, and `urn:sha256:` blob references (`blobs/`) for outputs over 16 KiB |
 
 The traces themselves are also in the agent's telemetry store
 (`./workspace/telemetry/` by default), and the run's record in its memory

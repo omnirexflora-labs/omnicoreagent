@@ -391,6 +391,7 @@ builds one.
 | `"langsmith"` | `api_key`, `project_name`, `endpoint`, and the OTLP ones | `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT` (or `LANGCHAIN_PROJECT`), `LANGSMITH_OTEL_ENDPOINT`; else `https://api.smith.langchain.com/otel/v1/traces` | `pip install "omnicoreagent[langsmith]"` |
 | `"opik"` (or `"comet-opik"`, `"comet"`) | `api_key`, `workspace`, `project_name`, `endpoint`, and the OTLP ones | `OPIK_API_KEY`, `OPIK_WORKSPACE`, `OPIK_PROJECT_NAME` (or `OPIK_PROJECT`), `OPIK_OTEL_ENDPOINT`; else `https://www.comet.com/opik/api/v1/private/otel/v1/traces` | `pip install "omnicoreagent[opik]"` |
 | `"jsonl"` | `path` (required) | none | nothing |
+| `"atif"` (or `"atif-v2"`, `"atif2"`) | `output_dir` (required), `blob_dir`, `inline_limit_bytes` (`16384`), `write_events` (`True`), `write_consolidated` (`True`), `redis_url`, `redis_stream_key` (`"omnicoreagent:atif:events"`) | none | core install (optional `pip install "omnicoreagent[events]"` for Redis Streams) |
 | `"memory"` | none | none | nothing; for tests (`exporter.traces`) |
 
 LangSmith and Opik are the OTLP exporter with their endpoint and headers
@@ -645,7 +646,7 @@ reference](/docs/reference/omnicoreagent): `get_trace`, `get_latest_trace`,
     ValueError: Telemetry exporter config requires destination, type, or name
     ```
 
-    The destinations are `otlp`, `langsmith`, `opik`, `jsonl` and `memory`.
+    The destinations are `otlp`, `langsmith`, `opik`, `jsonl`, `atif` and `memory`.
     For another backend that takes OTLP, use `otlp` with its endpoint and
     `headers`.
   </Accordion>
