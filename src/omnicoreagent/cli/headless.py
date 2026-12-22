@@ -210,10 +210,12 @@ class HeadlessOutcome:
     omnicoreagent_version: str = ""
     evidence_error: str | None = None
     trajectory: dict[str, Any] | None = field(default=None, repr=False)
+    wal_record: dict[str, Any] | None = field(default=None, repr=False)
 
     def result_document(self) -> dict[str, Any]:
         document = asdict(self)
         document.pop("trajectory")
+        document.pop("wal_record")
         return {"schema": RESULT_SCHEMA, **document}
 
 
@@ -475,6 +477,12 @@ async def _execute_headless(agent: Any, request: HeadlessRequest) -> HeadlessOut
                     "totals": segment.get("totals") or {},
                 }
         outcome.trajectory = trajectory
+        run_record_fn = getattr(agent, "_run_record", None)
+        if callable(run_record_fn):
+            try:
+                outcome.wal_record = await run_record_fn(run_id)
+            except Exception:  # noqa: BLE001 - trajectory is still usable without WAL join
+                outcome.wal_record = None
         if trajectory is not None and trajectory.get("usage"):
             # The run's own record counts every segment; a result counts only
             # the last run() or resume() (a paused and resumed run read as
@@ -504,4 +512,25 @@ def write_outputs(outcome: HeadlessOutcome, output_dir: str | Path) -> list[Path
             json.dumps(outcome.trajectory, indent=2, default=str), encoding="utf-8"
         )
         written.append(trajectory_path)
+        try:
+            from omnicoreagent.core.telemetry.atif import (
+                LocalAtifBlobStore,
+                write_atif_v2_bundle,
+            )
+
+            atif_events_path = directory / "trajectory.atif-e.jsonl"
+            atif_traj_path = directory / "trajectory.atif.jsonl"
+            write_atif_v2_bundle(
+                outcome.trajectory,
+                events_path=atif_events_path,
+                trajectory_path=atif_traj_path,
+                wal_record=outcome.wal_record,
+                blob_store=LocalAtifBlobStore(directory / "blobs"),
+                session_id=outcome.session_id,
+                agent_version=outcome.omnicoreagent_version or None,
+            )
+            written.extend([atif_events_path, atif_traj_path])
+        except Exception as exc:  # noqa: BLE001 - native result/trajectory already written
+            if not outcome.evidence_error:
+                outcome.evidence_error = f"ATIF v2.0 write failed: {exc.__class__.__name__}: {exc}"
     return written

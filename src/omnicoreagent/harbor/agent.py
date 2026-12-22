@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import shlex
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, ClassVar, override
 
 from pydantic import Field
@@ -147,6 +147,12 @@ class OmniCoreAgentHarbor(BaseInstalledAgent):
     @override
     def name() -> str:
         return "omnicoreagent"
+
+    @property
+    @override
+    def remote_session_logs_dir(self) -> PurePosixPath | None:
+        """Directory containing OmniCoreAgent's native trajectory for Harbor ATIF v2.0 discovery."""
+        return PurePosixPath(OUTPUT_DIR)
 
     @override
     def version(self) -> str | None:
@@ -431,18 +437,18 @@ class OmniCoreAgentHarbor(BaseInstalledAgent):
             self.logger.debug("No trajectory to convert; the run wrote none")
             return
         try:
-            document = atif_trajectory(
+            atif_trajectory(
                 trajectory,
                 agent_name=self.name(),
                 agent_version=self.version() or "unknown",
                 session_id=self.session_id or (result or {}).get("session_id"),
                 model_name=self.model_name,
-            )
-            (self.logs_dir / "trajectory.json").write_text(
-                json.dumps(document, indent=2, default=str)
+                events_path=self.logs_dir / "trajectory.atif-e.jsonl",
+                trajectory_path=self.logs_dir / "trajectory.atif.jsonl",
+                blob_dir=self.logs_dir / "blobs",
             )
         except Exception as exc:  # the trial's verdict does not depend on this
-            self.logger.debug(f"Could not convert the trajectory to ATIF: {exc}")
+            self.logger.debug(f"Could not convert the trajectory to ATIF v2.0: {exc}")
 
     @staticmethod
     def _read_json(path: Path) -> dict[str, Any] | None:

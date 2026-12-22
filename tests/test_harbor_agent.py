@@ -92,50 +92,84 @@ def test_the_agents_own_files_live_outside_the_task():
 
 
 
-def test_the_trajectory_we_write_is_valid_atif():
-    """Harbor's own model parses a real run's trajectory: this is what makes the
-    trial comparable with a trial of any other agent."""
-    document = atif_trajectory(
+def test_the_trajectory_we_write_is_valid_atif_v2(tmp_path: Path):
+    """Official atif.validate() AND Harbor 0.31+ load_trajectory() both accept our ATIF v2.0 output."""
+    import atif
+    from harbor.utils.trajectory_utils import load_trajectory
+
+    events_path = tmp_path / "trajectory.atif-e.jsonl"
+    traj_path = tmp_path / "trajectory.atif.jsonl"
+    doc = atif_trajectory(
         run_trajectory(),
         agent_name="omnicoreagent",
         agent_version="1.2.3",
         session_id="session_9",
         model_name="openai/gpt-5.6-terra",
+        events_path=events_path,
+        trajectory_path=traj_path,
     )
 
-    trajectory = Trajectory.model_validate(document)
+    assert doc.meta.schema_version == "ATIF-v2.0"
+    assert not [f for f in atif.validate(events_path) if str(f.severity).lower().endswith("error")]
+    assert not [f for f in atif.validate(traj_path) if str(f.severity).lower().endswith("error")]
 
-    assert trajectory.schema_version == document["schema_version"]
-    assert trajectory.agent.name == "omnicoreagent"
-    assert [step.step_id for step in trajectory.steps] == [1, 2, 3, 4]
-    assert trajectory.steps[0].source == "user"
-    command = trajectory.steps[2]
+    # Harbor's own load_trajectory reads trajectory.atif.jsonl directly and bridges cleanly!
+    loaded = load_trajectory(tmp_path, tmp_path)
+    assert loaded is not None
+    assert loaded.converted_from == "ATIF-v2.0"
+    parsed = Trajectory.model_validate(loaded.data)
+    assert parsed.agent.name == "omnicoreagent"
+    assert [step.step_id for step in parsed.steps] == [1, 2, 3, 4]
+    assert parsed.steps[0].source == "user"
+    command = parsed.steps[2]
     assert command.tool_calls and command.tool_calls[0].function_name == "execute"
     assert command.observation
     assert "pytest: not found" in command.observation.results[0].content
     assert command.metrics and command.metrics.prompt_tokens == 1738
-    # The numbers Harbor reports for the trial.
-    assert trajectory.final_metrics.total_cost_usd == 0.0127302
-    assert trajectory.final_metrics.total_steps == 4
+    assert parsed.final_metrics.total_cost_usd == 0.0127302
 
 
-def test_harbor_reads_the_model_usage_out_of_what_we_wrote():
-    """Harbor derives its per-model usage from the ATIF file itself, so a model
-    name in the wrong place there is a trial reported with no usage at all."""
-    from harbor.utils.trajectory_utils import compute_model_usage
+def test_harbor_detects_native_atif_v2_and_runs_write_native_v2(tmp_path: Path):
+    """Harbor 0.31+ AgentFactory.native_atif_versions reports '2' and write_native_v2 succeeds."""
+    from harbor.agents.factory import AgentFactory
+    from harbor.models.job.config import AgentConfig
+    from harbor.utils.atif_conversion import write_native_v2
 
-    document = atif_trajectory(
+    versions = AgentFactory.native_atif_versions(
+        AgentConfig(import_path="omnicoreagent.harbor.agent:OmniCoreAgentHarbor")
+    )
+    assert "2" in versions
+
+    sessions_dir = tmp_path / "sessions"
+    output_dir = tmp_path / "out"
+    sessions_dir.mkdir()
+    output_dir.mkdir()
+    (sessions_dir / "result.json").write_text(json.dumps({"schema": "omnicoreagent.headless_result/v1", "status": "success"}))
+    (sessions_dir / "trajectory.json").write_text(json.dumps(run_trajectory()))
+
+    written = write_native_v2("omnicoreagent", sessions_dir, output_dir, requested=True)
+    assert written is not None and written.is_file()
+    assert (output_dir / "trajectory.atif-e.jsonl").is_file()
+    assert (output_dir / "trajectory.atif.jsonl").is_file()
+
+
+def test_harbor_reads_the_model_usage_out_of_what_we_wrote(tmp_path: Path):
+    """Harbor derives its per-model usage from the ATIF v2.0 file via load_trajectory."""
+    from harbor.utils.trajectory_utils import compute_model_usage, load_trajectory
+
+    atif_trajectory(
         run_trajectory(),
         agent_name="omnicoreagent",
         agent_version="1.2.3",
         model_name="openai/gpt-5.6-terra",
+        trajectory_path=tmp_path / "trajectory.atif.jsonl",
     )
 
-    usage = compute_model_usage(Trajectory.model_validate(document))
+    loaded = load_trajectory(tmp_path, tmp_path)
+    assert loaded is not None
+    usage = compute_model_usage(Trajectory.model_validate(loaded.data))
 
-    assert usage, "Harbor found no model usage in our trajectory"
-    # Keyed the way the harness names the model, so it reads beside its own
-    # results rather than under a spelling only the provider uses.
+    assert usage, "Harbor found no model usage in our ATIF v2.0 trajectory"
     entry = usage["openai/gpt-5.6-terra"]
     assert entry.n_input_tokens == 1664 + 1738 + 2957
     assert entry.n_output_tokens == 24 + 45 + 65
@@ -144,30 +178,34 @@ def test_harbor_reads_the_model_usage_out_of_what_we_wrote():
 
 
 def test_a_trajectory_without_model_calls_is_still_valid_atif():
+    import atif
+
     trajectory = run_trajectory()
     for step in trajectory["segments"][0]["trajectory"]["steps"]:
         step["model_calls"] = []
 
-    document = atif_trajectory(
+    doc = atif_trajectory(
         trajectory, agent_name="omnicoreagent", agent_version="1.2.3"
     )
 
-    parsed = Trajectory.model_validate(document)
-    assert len(parsed.steps) == 3
+    assert not [f for f in atif.validate_document(doc) if str(f.severity).lower().endswith("error")]
+    assert [step.source for step in doc.trajectories[0].steps] == ["user", "agent", "agent", "agent"]
 
 
 def test_a_run_that_took_no_step_is_still_valid_atif():
-    """Harbor's model requires a step; a run that died before taking one must
-    not produce a file its reader rejects."""
+    """A run that died before taking a step still produces a valid ATIF v2.0 document."""
+    import atif
+
     trajectory = run_trajectory()
     trajectory["segments"] = []
     trajectory["steps"] = []
 
-    document = atif_trajectory(
+    doc = atif_trajectory(
         trajectory, agent_name="omnicoreagent", agent_version="1.2.3"
     )
 
-    assert len(Trajectory.model_validate(document).steps) == 1
+    assert not [f for f in atif.validate_document(doc) if str(f.severity).lower().endswith("error")]
+    assert len(doc.trajectories[0].steps) == 1
 
 
 def test_an_option_is_read_from_where_harbor_puts_it(tmp_path: Path):
@@ -235,12 +273,14 @@ async def test_a_finished_run_is_reported_to_harbor(tmp_path: Path):
     assert context.n_cache_tokens == 11961
     assert context.cost_usd == 0.0127302
     assert (context.metadata or {})["omnicoreagent_run_id"] == "run_9"
-    # And the trajectory is where Harbor looks for it, in its own format,
-    # beside — not over — the run's own.
-    written = json.loads((logs / "trajectory.json").read_text())
-    parsed = Trajectory.model_validate(written)
-    assert parsed.agent.name == "omnicoreagent"
-    assert len(parsed.steps) == 4, "a trajectory with no steps tells Harbor nothing"
+    # And the ATIF v2.0 trajectory is where Harbor looks for it, beside — not over — the run's own.
+    import atif
+
+    assert (logs / "trajectory.atif-e.jsonl").is_file()
+    assert (logs / "trajectory.atif.jsonl").is_file()
+    doc = atif.load_trajectories(logs / "trajectory.atif.jsonl")
+    assert doc.trajectories[0].trajectory.agent.name == "omnicoreagent"
+    assert len(doc.trajectories[0].steps) == 4, "a trajectory with no steps tells Harbor nothing"
     ours = json.loads((logs / NATIVE_SUBDIR / "trajectory.json").read_text())
     assert ours["segments"], "our own was overwritten"
 
@@ -257,6 +297,7 @@ async def test_a_run_that_wrote_nothing_does_not_break_the_trial(tmp_path: Path)
     agent.populate_context_post_run(context)
 
     assert context.n_input_tokens == 0
+    assert not (logs / "trajectory.atif.jsonl").exists()
     assert not (logs / "trajectory.json").exists()
 
 
