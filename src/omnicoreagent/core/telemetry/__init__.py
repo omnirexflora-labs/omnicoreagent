@@ -67,20 +67,33 @@ from omnicoreagent.core.telemetry.store import (
     InMemoryTelemetryStore,
     JsonlTelemetryStore,
 )
-from omnicoreagent.core.telemetry.atif import (
-    AtifEventStreamSink,
-    AtifTelemetryExporter,
-    LocalAtifBlobStore,
-    OmniCoreAgentActionNormalizer,
-    OmniCoreAgentAtifAdapter,
-    RedisAtifStreamPublisher,
-    append_outcome_extension,
-    build_outcome_extension_record,
-    consolidate_to_atif_v2,
-    trajectory_to_atif_events,
-    write_atif_v2_bundle,
-)
 from omnicoreagent.core.telemetry.stream import TelemetryStream
+
+# Lazy-load ATIF v2.0 symbols so importing core telemetry (and initializing an
+# agent) does not eagerly pull in `atif` / `pydantic` until ATIF is used.
+_ATIF_EXPORTS = frozenset(
+    {
+        "AtifEventStreamSink",
+        "AtifTelemetryExporter",
+        "LocalAtifBlobStore",
+        "OmniCoreAgentActionNormalizer",
+        "OmniCoreAgentAtifAdapter",
+        "RedisAtifStreamPublisher",
+        "append_outcome_extension",
+        "build_outcome_extension_record",
+        "consolidate_to_atif_v2",
+        "trajectory_to_atif_events",
+        "write_atif_v2_bundle",
+    }
+)
+
+
+def __getattr__(name: str):
+    if name in _ATIF_EXPORTS:
+        from omnicoreagent.core.telemetry import atif as _atif_mod
+
+        return getattr(_atif_mod, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 __all__ = [
     "AbstractTelemetryStore",
