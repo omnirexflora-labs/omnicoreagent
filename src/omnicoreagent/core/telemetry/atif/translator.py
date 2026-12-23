@@ -556,6 +556,15 @@ def _build_action_payload(
     if call.get("ended_at"):
         action["end_time"] = _rfc3339(call["ended_at"], fallback_time)
 
+    # Populate Action.canonical directly on emitted events so Harbor 0.31+ adapter
+    # imports, Redis Streams consumers, and live .atif-e.jsonl readers keep canonical
+    # overlays even when consolidated with ATIF's default BuiltinActionNormalizer.
+    from atif.v2.models import Action as AtifAction
+
+    canonical = build_omnicoreagent_normalizer().normalize(AtifAction.model_validate(action))
+    if canonical is not None:
+        action["canonical"] = canonical.model_dump(mode="json", exclude_none=True)
+
     return action
 
 
@@ -591,10 +600,19 @@ def _build_final_metrics(trace: Mapping[str, Any]) -> dict[str, Any] | None:
         fm["total_output_tokens"] = int(tokens["output"])
     if tokens.get("cached_input") is not None:
         fm["total_cache_read_tokens"] = int(tokens["cached_input"])
+    if tokens.get("cache_write") is not None:
+        fm["total_cache_write_tokens"] = int(tokens["cache_write"])
     if tokens.get("reasoning") is not None:
         fm["total_reasoning_tokens"] = int(tokens["reasoning"])
     if totals.get("estimated_cost_usd") is not None:
         fm["total_cost_usd"] = float(totals["estimated_cost_usd"])
+    if totals.get("duration_ms") is not None:
+        fm["total_duration_ms"] = float(totals["duration_ms"])
+    model_calls = totals.get("model_calls")
+    if isinstance(model_calls, Mapping) and model_calls.get("total") is not None:
+        fm["total_llm_calls"] = int(model_calls["total"])
+    if totals.get("steps") is not None:
+        fm["total_steps"] = int(totals["steps"])
     return fm or None
 
 
@@ -777,10 +795,14 @@ def trajectory_to_atif_events(
             for w in (harness.get("security_warnings") or [])
             if isinstance(w, Mapping) and w.get("code")
         ]
+        gov_traj_ext: dict[str, Any] = {}
         if warnings:
-            traj_extensions[GOVERNANCE_EXTENSION_NAMESPACE] = {
-                "security_warnings": list(dict.fromkeys(warnings)),
-            }
+            gov_traj_ext["security_warnings"] = list(dict.fromkeys(warnings))
+        raw_status = str(trace.get("status") or "").strip().lower()
+        if raw_status in {"awaiting_budget", "awaiting_approval", "suspended"}:
+            gov_traj_ext["runtime_status"] = raw_status
+        if gov_traj_ext:
+            traj_extensions[GOVERNANCE_EXTENSION_NAMESPACE] = gov_traj_ext
         if traj_extensions:
             traj_payload["extensions"] = traj_extensions
 

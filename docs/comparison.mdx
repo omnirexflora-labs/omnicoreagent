@@ -1,28 +1,15 @@
 ---
 title: How It Compares
-description: 'OmniCoreAgent next to the OpenAI Agents SDK, LangGraph, Pydantic AI, the Claude Agent SDK, CrewAI, and Agno — capability by capability, each cell sourced'
+description: 'OmniCoreAgent compared with the OpenAI Agents SDK, LangGraph, Pydantic AI, the Claude Agent SDK, CrewAI, and Agno, capability by capability with sourced cells'
 icon: 'scale-balanced'
 ---
 
 # How It Compares
 
-OmniCoreAgent capabilities updated **2026-12-19**. Other frameworks were checked
-against their own documentation and repositories on **2026-09-26** (Row 18, the
-Pydantic AI budget cell, and the Agno column on **2026-09-29**). Every cell
-links to its source in [Sources](#sources). These projects move fast, so a cell
-can go stale — if one is out of date, please
-[open an issue](https://github.com/omnirexflora-labs/omnicoreagent/issues) and
-we will correct it.
-
-**Yes** means documented and built in. **Partial** means part of it, a separate
-package, or a paid product (the notes say which). **No** means the docs say or
-show it is not there. **Not documented** means we could not find it in the
-official docs, which is not the same as No.
-
 ## The short version
 
 **What OmniCoreAgent does differently.** Three runtime guarantees built in from
-day one — plus four production capabilities wired into the same control plane:
+day one, plus four production capabilities wired into the same control plane:
 
 - **Every action is checked before it runs.** One policy covers each tool,
   command, network request, MCP server, delegation, and background run: allow,
@@ -38,6 +25,10 @@ day one — plus four production capabilities wired into the same control plane:
 - **Every step is on the record,** locally, with no service to sign up for:
   what the model saw, what it did, what the policy decided and who approved,
   what it cost, and outcomes that arrive later, to evaluate and train on.
+  Runs export natively to **ATIF v2.0** (`.atif-e.jsonl`, `.atif.jsonl`, and
+  optional Redis Streams) with an `atif.adapters` plugin for Harbor
+  (`--atif-version 2`), `atif validate`, and Google Agent Command Center
+  (`agents-cli ui`).
 - **Production extensions on the same engine:**
   - [Governed operational workspace memory](/docs/core-concepts/workspace-memory) (`MEMORY.md` + `memory/*.md` with write-deny & prompt-injection guards, consolidated nightly by `ReflectionWorker` behind developer approval).
   - [Monty Code Mode](/docs/core-concepts/code-mode) (`run_code`), where model-written Python calls your tools inside Monty 1.x with mid-script policy enforcement and approval pauses.
@@ -63,11 +54,25 @@ with it too; most runtimes now have their own.
   own durable run record instead.
 - **Hosted tracing and evaluation.** LangSmith, Logfire, OpenAI Traces, CrewAI
   AMP, and Agno's AgentOS control plane each come from the same vendor as the
-  framework. OmniCoreAgent exports to OTLP, LangSmith, Opik, and JSONL, but has
-  no hosted product.
+  framework. OmniCoreAgent exports to OTLP, LangSmith, Opik, JSONL, and native
+  ATIF v2.0 (`.atif-e.jsonl`, `.atif.jsonl`, and Redis Streams for Harbor
+  `--atif-version 2` and Google `agents-cli ui`), with no vendor-locked hosted
+  product.
 - **TypeScript.** The OpenAI Agents SDK, LangGraph, and the Claude Agent SDK
   have TypeScript versions. OmniCoreAgent is Python only.
 - **Ecosystem size.** LangChain's integrations and community are far larger.
+
+<Info>
+OmniCoreAgent capabilities updated **2026-12-19**. Other frameworks were checked
+against their own documentation and repositories on **2026-09-26** (Row 18, the
+Pydantic AI budget cell, and the Agno column on **2026-09-29**). Every cell
+links to its source in [Sources](#sources); if one is out of date, please
+[open an issue](https://github.com/omnirexflora-labs/omnicoreagent/issues).
+
+**Legend:** **Yes** = documented and built in. **Partial** = part of it, a
+separate package, or a paid product. **No** = docs say or show it is not there.
+**Not documented** = not found in official docs (not necessarily No).
+</Info>
 
 ## Capability by capability
 
@@ -79,8 +84,8 @@ with it too; most runtimes now have their own.
 | **4. Built-in sandboxed command execution** | Yes: Docker, E2B, Modal, Daytona, Vercel, HTTP (your own), local | Yes: local, Docker, 7 hosted | Partial: Docker or Codex policy (`langchain`); providers via Deep Agents | Partial: Modal, Monty (Harness) | Yes: OS-level, opt-in | Partial: E2B and Daytona tools | Partial: Daytona, E2B, Superserve toolkits; local shell tools run on the host |
 | **5. Sandbox network off by default** | Yes, and verified on E2B, Daytona, Modal, Vercel | No: Docker keeps its default network | Partial: yes for the Docker policy; the default runs on the host | Not documented | Partial: sandbox opt-in; new hosts are asked about | No (E2B tool) | Not documented |
 | **6. A run survives a process crash and resumes** | Yes (durable store) | Partial: save state yourself, or Temporal and others | Yes: checkpoints | Yes: Temporal, DBOS, Prefect, Restate... | Partial: resumes the conversation | Yes: `checkpoint=True` | Partial: AgentOS durable queue; a crashed run fails by default, a retry re-runs it whole |
-| **7. Every run recorded locally, no service needed** | Yes, on by default | Partial: default exporter sends to OpenAI | Partial: checkpoint history; tracing needs LangSmith | Partial: opt-in | Yes: JSONL transcripts | Partial: opt-in log files | Yes: sessions, runs and traces in your own database |
-| **8. OpenTelemetry export** | Yes (OTLP, LangSmith, Opik) | Not documented | Yes (via `langsmith`) | Yes | Yes (traces in beta) | Yes | Yes |
+| **7. Every run recorded locally, no service needed** | Yes, on by default (JSONL + native ATIF v2.0 `.atif-e.jsonl`/`.atif.jsonl`) | Partial: default exporter sends to OpenAI | Partial: checkpoint history; tracing needs LangSmith | Partial: opt-in | Yes: JSONL transcripts | Partial: opt-in log files | Yes: sessions, runs and traces in your own database |
+| **8. OpenTelemetry & standard trajectory export** | Yes (OTLP, LangSmith, Opik, native ATIF v2.0 + `atif.adapters` + Redis Streams for Harbor `--atif-version 2` & `agents-cli ui`) | Not documented | Yes (via `langsmith`) | Yes | Yes (traces in beta) | Yes | Yes |
 | **9. MCP client, local and remote** | Yes (+ OAuth) | Yes | Yes (`langchain`) | Yes | Yes | Yes | Yes: stdio and Streamable HTTP |
 | **10. Sub-agents / delegation** | Yes (+ worker profiles) | Yes: handoffs, agents as tools | Yes | Yes | Yes | Yes | Yes: Teams |
 | **11. Scheduled / background runs built in** | Yes: cron, interval, event triggers, durable task store | Not documented | Partial: LangSmith Deployment | Partial: via Prefect and others | Partial: session-scoped scheduling | Not documented | Yes: AgentOS scheduler, background runs, durable queue |

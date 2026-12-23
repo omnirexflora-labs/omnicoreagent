@@ -769,6 +769,8 @@ class AgentLlmStepRunner:
             }
             if "cached_input_tokens" in details:
                 tokens["cached_input"] = details["cached_input_tokens"]
+            if "cache_write_tokens" in details:
+                tokens["cache_write"] = details["cache_write_tokens"]
             if "reasoning_tokens" in details:
                 tokens["reasoning"] = details["reasoning_tokens"]
         response_metadata = normalized.response_metadata if normalized else {}

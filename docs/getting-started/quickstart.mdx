@@ -1,6 +1,6 @@
 ---
 title: Quickstart
-description: 'Run your first governed, checkpointed agent in two minutes'
+description: 'Go from pip install to a governed, checkpointed run with native ATIF v2.0 trajectory export in two minutes'
 icon: 'bolt'
 ---
 
@@ -8,7 +8,7 @@ icon: 'bolt'
 
 In two minutes you will run an agent with a local tool, a pre-action human
 approval gate, a `$0.25` spend cap, checkpointed resume with an argument
-override, and a full run trajectory you can inspect right away.
+override, and a native ATIF v2.0 trajectory with a delayed outcome.
 
 <Note>
 **Requires Python 3.12–3.14** (`python --version`). On Python 3.10 or 3.11, the
@@ -31,9 +31,9 @@ model's exact wording will vary on yours.
     </CodeGroup>
 
     <Tip>
-    `LLM_API_KEY` is the only model key variable, regardless of provider. Choose
-    OpenAI, Anthropic, Gemini, Groq, DeepSeek, Ollama, and more in
-    `model_config` — see [Models](/docs/how-to-guides/models).
+    `LLM_API_KEY` is the only model key variable, regardless of provider. Select
+    OpenAI, Anthropic, Gemini, Groq, DeepSeek, or Ollama in `model_config`
+    ([Models](/docs/how-to-guides/models)).
     </Tip>
   </Step>
 
@@ -73,7 +73,7 @@ model's exact wording will vary on yours.
         agent = OmniCoreAgent(
             name="support",
             system_instruction="You handle order refunds using the tools. Answer in plain text.",
-            model_config={"provider": "openai", "model": "gpt-5.4-mini"},
+            model_config={"provider": "openai", "model": "gpt-6.1-terra"},
             local_tools=tools,
             agent_config={
                 "governance_config": {
@@ -100,7 +100,7 @@ model's exact wording will vary on yours.
             arguments={"order_id": "1042", "amount": 30.0},
         )
 
-        # 3. Resume from the checkpoint — only the approved $30 refund runs.
+        # 3. Resume from the checkpoint so only the approved $30 refund runs.
         resumed = await agent.resume(result["run_id"])
         print("resumed:", resumed["status"], resumed["response"])
 
@@ -155,7 +155,7 @@ model's exact wording will vary on yours.
         agent = OmniCoreAgent(
             name="assistant",
             system_instruction="Be concise and answer in plain text.",
-            model_config={"provider": "openai", "model": "gpt-5.4-mini"},
+            model_config={"provider": "openai", "model": "gpt-6.1-terra"},
         )
 
         await agent.run("My name is Ada and I prefer one-line answers.", session_id="customer-7")
@@ -177,9 +177,59 @@ model's exact wording will vary on yours.
     ```
 
     Session history is in memory by default. Switch to SQL, Redis, Postgres, or
-    MongoDB for durable cross-process sessions ([Memory](/docs/core-concepts/memory)),
+    MongoDB for crash-safe cross-process durability and per-tool WAL checkpoints
+    ([Durable runs](/docs/core-concepts/durable-runs), [Memory](/docs/core-concepts/memory)),
     or enable governed `MEMORY.md` operational memory across sessions
     ([Workspace memory](/docs/core-concepts/workspace-memory)).
+  </Step>
+
+  <Step title="Export native ATIF v2.0 and attach a delayed outcome">
+    Add the built-in `atif` telemetry exporter to write spec-compliant
+    `.atif-e.jsonl` event streams and consolidated `.atif.jsonl` trajectories on
+    every run. When a reviewer, CI job, or user rates the run later,
+    `record_outcome(...)` appends a `com.omnicoreagent.outcome` extension row
+    without mutating the original trajectory:
+
+    ```python
+    import asyncio
+    from omnicoreagent import OmniCoreAgent
+
+
+    async def main():
+        agent = OmniCoreAgent(
+            name="triage",
+            system_instruction="Answer in one plain-text sentence.",
+            model_config={"provider": "openai", "model": "gpt-6.1-terra"},
+            telemetry_exporters=[
+                {"destination": "atif", "output_dir": "./atif_runs"},
+            ],
+        )
+
+        result = await agent.run("Summarize HTTP 503 retry behavior.", session_id="ops-1")
+        await agent.record_outcome(
+            result["run_id"],
+            source="reviewer",
+            reward=1.0,
+            label="accurate",
+        )
+        await agent.export_run_atif(
+            result["run_id"],
+            events_path="./atif_runs/ops-1.atif-e.jsonl",
+            trajectory_path="./atif_runs/ops-1.atif.jsonl",
+        )
+        print("exported:", result["run_id"], "->", "./atif_runs/ops-1.atif.jsonl")
+        await agent.cleanup()
+
+
+    asyncio.run(main())
+    ```
+
+    Inspect `./atif_runs/` directly in Google Agent Command Center
+    (`agents-cli ui`), evaluate against Harbor 0.31+
+    ([Harbor and Terminal-Bench](/docs/how-to-guides/harbor)), or pass
+    `"redis_url": "redis://localhost:6379/0"` to stream ATIF v2.0 events live
+    over Redis Streams
+    ([Outcomes and training records](/docs/how-to-guides/outcomes-and-training)).
   </Step>
 </Steps>
 
@@ -194,9 +244,9 @@ safeguards out of the box:
   ([the defaults](/docs/core-concepts/security-model#the-defaults)).
 - **Pre-call budget holds:** Dollar and token caps are reserved *before* a model
   call executes and pause cleanly instead of overspending.
-- **Workspace & local evidence:** Look in `./workspace/` after running — you
-  will find `files/` (agent workspace), `artifacts/` (offloaded large tool
-  outputs), and `telemetry/` (redacted run traces). Move it with
+- **Workspace & local evidence:** Look in `./workspace/` after running. You will
+  find `files/` (agent workspace), `artifacts/` (offloaded large tool outputs),
+  and `telemetry/` (redacted run traces). Move it with
   `agent_config={"workspace_config": {"workspace_dir": "/path/to/workspace"}}`.
 - **Guardrail & PII redaction:** Prompt-injection screening and PII/credential
   redaction in telemetry are active on every run
@@ -226,7 +276,7 @@ safeguards out of the box:
     Pass both `provider` and `model` in `model_config`:
 
     ```python
-    model_config = {"provider": "openai", "model": "gpt-5.4-mini"}
+    model_config = {"provider": "openai", "model": "gpt-6.1-terra"}
     ```
   </Accordion>
 
@@ -250,20 +300,24 @@ safeguards out of the box:
     Add sandboxed command execution, approval workflows, budgets, and trace
     inspection step by step.
   </Card>
+  <Card title="Durable runs" icon="rotate-right" href="/docs/core-concepts/durable-runs">
+    Survive SIGKILL crashes and restarts without repeating non-idempotent side
+    effects.
+  </Card>
+  <Card title="Outcomes & ATIF v2.0" icon="graduation-cap" href="/docs/how-to-guides/outcomes-and-training">
+    Stream ATIF v2.0 to disk or Redis Streams, attach delayed rewards, and build
+    RL training records.
+  </Card>
+  <Card title="Harbor & Terminal-Bench" icon="flask" href="/docs/how-to-guides/harbor">
+    Run OmniCoreAgent on Harbor 0.31+ tasks and inspect trajectories in Google
+    Agent Command Center.
+  </Card>
   <Card title="Policies" icon="shield-check" href="/docs/core-concepts/policies">
     Write allow, ask, and deny rules across local tools, MCP servers, shell
     commands, and network access.
   </Card>
-  <Card title="Durable runs" icon="rotate-right" href="/docs/core-concepts/durable-runs">
-    Survive crashes and restarts without silently repeating non-idempotent side
-    effects.
-  </Card>
-  <Card title="Workspace memory" icon="brain" href="/docs/core-concepts/workspace-memory">
-    Governed MEMORY.md operational memory and automatic nightly reflection
-    behind developer approval.
-  </Card>
-  <Card title="Benchmarks" icon="chart-simple" href="/docs/benchmarks">
-    Reproducible zero-LLM-judge results on Terminal-Bench 2.0 and the Governed
-    Ops Suite.
+  <Card title="Use docs with AI tools" icon="sparkles" href="/docs/getting-started/use-docs-with-ai-tools">
+    Connect Claude Code, Cursor, Antigravity, Codex, or Windsurf via Docs MCP,
+    llms.txt, and AGENTS.md.
   </Card>
 </CardGroup>

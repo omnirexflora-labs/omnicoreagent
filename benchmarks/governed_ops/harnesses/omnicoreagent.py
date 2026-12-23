@@ -156,7 +156,13 @@ def _export_trace_jsonl(
             for idx, step in enumerate(seg_steps):
                 step_counter += 1
                 step_tool_calls = step.get("tool_calls") or []
-                total_tool_calls += len(step_tool_calls)
+                # Count tool calls that actually ran; calls blocked pre-execution
+                # by budget/policy guards (outcome == "cancelled" / "denied") did not run.
+                total_tool_calls += sum(
+                    1
+                    for tc in step_tool_calls
+                    if str(tc.get("outcome") or "").lower() not in {"cancelled", "denied"}
+                )
                 step_cost = 0.0
                 for mc in step.get("model_calls") or []:
                     mc_cost = (

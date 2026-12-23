@@ -1,22 +1,24 @@
 ---
 title: "Telemetry and exporters"
-description: "What every run records, where it is kept and for how long, the live event stream, usage metrics, and exporting traces to OTLP, LangSmith, Opik or a JSONL file"
+description: "What every run records, where it is kept and for how long, the live event stream, usage metrics, and exporting traces to OTLP, LangSmith, Opik, JSONL, or native ATIF v2.0 (.atif-e.jsonl, .atif.jsonl) and Redis Streams"
 icon: "magnifying-glass-chart"
 ---
 
 # Telemetry and exporters
 
-Every run records a trace: a span for each piece of work and an event for
-each thing that happened, kept on local disk with no service to run. By the
-end of this page you will have followed a run live, event by event, sent its
-trace to an OpenTelemetry collector and a JSONL file, and know what is
-recorded, where, and for how long.
+Every run records a local trace on disk with no external service required: a
+span for each operation and a timestamped event for every lifecycle step,
+policy decision, model call, and tool execution. By the end of this page you
+will have followed a run live, exported traces to an OpenTelemetry collector,
+JSONL, and native ATIF v2.0 (`.atif-e.jsonl`, `.atif.jsonl`, and Redis Streams
+via `RedisAtifStreamPublisher`), and know what is recorded, where, and for how
+long.
 
 To read a run back step by step, see [Read a run](/docs/how-to-guides/read-a-run).
 
 <Info>
 Every output on this page is what the code printed when it was run with
-`gpt-5.4-mini`. The model's wording, token counts, times and IDs will differ
+`gpt-6.1-terra`. The model's wording, token counts, times and IDs will differ
 on your run.
 </Info>
 
@@ -67,7 +69,7 @@ def get_weather(city: str) -> dict:
 agent = OmniCoreAgent(
     name="weather",
     system_instruction="Use get_weather. Answer in plain text, in one sentence.",
-    model_config={"provider": "openai", "model": "gpt-5.4-mini"},
+    model_config={"provider": "openai", "model": "gpt-6.1-terra"},
     local_tools=tools,
     telemetry_exporters=[
         {"destination": "otlp", "endpoint": "http://localhost:4318", "service_name": "weather-agent"},
@@ -182,7 +184,7 @@ from omnicoreagent import OmniCoreAgent
 agent = OmniCoreAgent(
     name="support",
     system_instruction="Answer in plain text.",
-    model_config={"provider": "openai", "model": "gpt-5.4-mini"},
+    model_config={"provider": "openai", "model": "gpt-6.1-terra"},
     telemetry_config={
         "capture": "full",
         "record_tool_results": False,  # keep everything but what the tools returned
@@ -240,7 +242,7 @@ from omnicoreagent import OmniCoreAgent
 agent = OmniCoreAgent(
     name="weather",
     system_instruction="Use get_weather. Answer in plain text, in one sentence.",
-    model_config={"provider": "openai", "model": "gpt-5.4-mini"},
+    model_config={"provider": "openai", "model": "gpt-6.1-terra"},
 )
 
 async def main():
@@ -337,8 +339,10 @@ anything that must survive a restart, read the run's totals
 
 The trace store needs no service. Exporters send a copy elsewhere: to any
 OTLP/HTTP endpoint (an OpenTelemetry collector, or a vendor that takes OTLP),
-LangSmith, Opik, or a JSONL file. Configure them on the agent to export each
-trace when it ends, or export one when you choose:
+LangSmith, Opik, a JSONL file, or native ATIF v2.0 bundles (`.atif-e.jsonl`,
+`.atif.jsonl`, and optional Redis Streams via `RedisAtifStreamPublisher`).
+Configure them on the agent to export each trace when it ends, or export one
+when you choose:
 
 ```python
 import asyncio
@@ -347,7 +351,7 @@ from omnicoreagent import OmniCoreAgent, build_telemetry_exporter
 agent = OmniCoreAgent(
     name="weather",
     system_instruction="Use get_weather. Answer in plain text, in one sentence.",
-    model_config={"provider": "openai", "model": "gpt-5.4-mini"},
+    model_config={"provider": "openai", "model": "gpt-6.1-terra"},
 )
 
 async def main():
@@ -404,7 +408,7 @@ from omnicoreagent import OmniCoreAgent
 agent = OmniCoreAgent(
     name="research-agent",
     system_instruction="You are a research assistant.",
-    model_config={"provider": "openai", "model": "gpt-5.4-mini"},
+    model_config={"provider": "openai", "model": "gpt-6.1-terra"},
     telemetry_exporters=[
         {"destination": "langsmith", "project_name": "production-agents"},  # key from LANGSMITH_API_KEY
         {"destination": "opik", "workspace": "your-workspace", "project_name": "production-agents"},
@@ -422,6 +426,54 @@ and, on model calls, `gen_ai.usage.input_tokens` and
 `gen_ai.usage.output_tokens`. An export at the end of a run is given up
 after `export_timeout_seconds` (5). What is exported is what was recorded:
 the same capture policy and redaction.
+
+### Native ATIF v2.0 & Redis Streams
+
+Configure `"destination": "atif"` (backed by `AtifTelemetryExporter` and
+`RedisAtifStreamPublisher` in `omnicoreagent.core.telemetry`) to write
+spec-compliant `.atif-e.jsonl` event streams and consolidated `.atif.jsonl`
+trajectories after every run, with optional real-time publishing to Redis
+Streams (`pip install "omnicoreagent[events]"`):
+
+```python
+import asyncio
+from omnicoreagent import OmniCoreAgent
+from omnicoreagent.core.telemetry import AtifTelemetryExporter, RedisAtifStreamPublisher
+
+agent = OmniCoreAgent(
+    name="ops-agent",
+    system_instruction="Answer in plain text, in one sentence.",
+    model_config={"provider": "openai", "model": "gpt-6.1-terra"},
+    telemetry_exporters=[
+        {
+            "destination": "atif",
+            "output_dir": "exports/atif",
+            "redis_url": "redis://localhost:6379/0",
+        }
+    ],
+)
+
+async def main():
+    result = await agent.run("Summarize today's deploy checklist.")
+    # Or export an entire multi-segment durable run on demand:
+    doc = await agent.export_run_atif(
+        result["run_id"],
+        events_path="exports/atif/run.atif-e.jsonl",
+        trajectory_path="exports/atif/run.atif.jsonl",
+    )
+    print(doc.meta.schema_version, AtifTelemetryExporter.name, RedisAtifStreamPublisher.__name__)
+    await agent.cleanup()
+
+asyncio.run(main())
+```
+
+Each ATIF v2.0 trajectory carries per-step `cache_read_tokens` and
+`cache_write_tokens` (rolled up into `final_metrics.total_cache_write_tokens`),
+WAL reconciliation metadata, and `com.omnicoreagent.governance.runtime_status`
+(`awaiting_budget`, `awaiting_approval`, or `suspended` for paused runs).
+OmniCoreAgent registers an `atif.adapters` entry point (`omnicoreagent`), so
+exported files work directly with `atif validate`, `atif inspect`, and Google
+Agent Command Center (`agents-cli ui`).
 
 ## Portable execution evidence
 
@@ -449,7 +501,7 @@ async def main():
     agent = OmniCoreAgent(
         name="weather",
         system_instruction="Answer in plain text, in one sentence.",
-        model_config={"provider": "openai", "model": "gpt-5.4-mini"},
+        model_config={"provider": "openai", "model": "gpt-6.1-terra"},
     )
     trace = await agent.get_trace(run_id="run-weather-1")
 
@@ -468,7 +520,7 @@ asyncio.run(main())
 ```
 
 - Serialize directly to JSON with `evidence.json(indent=2)` and reload later with `adapter.import_document(document)`.
-- To bring external, non-OmniCoreAgent traces into the same contract, use `GenericTraceEvidenceAdapter` — unknown fields stay explicit (`null` / `missing_evidence`) rather than being fabricated.
+- To bring external, non-OmniCoreAgent traces into the same contract, use `GenericTraceEvidenceAdapter`, which keeps unknown fields explicit (`null` / `missing_evidence`) rather than fabricating them.
 
 ## Large payloads
 
@@ -489,7 +541,7 @@ def read_log() -> str:
 agent = OmniCoreAgent(
     name="logs",
     system_instruction="Read the log with read_log. Answer in plain text, in one sentence.",
-    model_config={"provider": "openai", "model": "gpt-5.4-mini"},
+    model_config={"provider": "openai", "model": "gpt-6.1-terra"},
     local_tools=tools,
     telemetry_config={"max_payload_bytes": 1000, "offload_large_payloads": True},
 )
@@ -539,7 +591,7 @@ from omnicoreagent import OmniCoreAgent
 agent = OmniCoreAgent(
     name="weather",
     system_instruction="Answer in plain text.",
-    model_config={"provider": "openai", "model": "gpt-5.4-mini"},
+    model_config={"provider": "openai", "model": "gpt-6.1-terra"},
     telemetry_config={"retention_days": 7, "payload_retention_days": 7},
 )
 
@@ -572,9 +624,10 @@ kept](/docs/core-concepts/durable-runs#how-long-a-runs-evidence-is-kept).
 
 <Steps>
   <Step title="The loop records as it goes">
-    Each piece of work opens a span and each thing that happens is an event,
-    recorded through one recorder that applies the capture policy,
-    `redact_keys`, the privacy filter, and the payload size limit.
+    Each operation opens a span and each lifecycle step, policy decision, model
+    call, and tool result emits an event through one recorder that applies the
+    capture policy, `redact_keys`, the privacy filter, and the payload size
+    limit.
   </Step>
   <Step title="Writes are batched and never block a run">
     Records reach the store once per tick of the loop, on a writer thread,
@@ -607,10 +660,12 @@ In `telemetry_config`:
 
 Every key, including the archive settings and timeouts, is in the
 [telemetry settings reference](/docs/reference/telemetry-config). On the
-agent: `telemetry_exporters=[...]`. Methods, in the [OmniCoreAgent
-reference](/docs/reference/omnicoreagent): `get_trace`, `get_latest_trace`,
-`get_trace_family`, `list_telemetry_traces`, `get_telemetry_stream_cursor`,
-`stream_telemetry_after`, `get_telemetry_events_after`, `export_trace`,
+agent: `telemetry_exporters=[...]` (including `AtifTelemetryExporter` and
+`RedisAtifStreamPublisher` from `omnicoreagent.core.telemetry`). Methods, in
+the [OmniCoreAgent reference](/docs/reference/omnicoreagent): `get_trace`,
+`get_latest_trace`, `get_trace_family`, `list_telemetry_traces`,
+`get_telemetry_stream_cursor`, `stream_telemetry_after`,
+`get_telemetry_events_after`, `export_trace`, `export_run_atif`,
 `read_telemetry_payload`, `prune_telemetry`, `telemetry_retention_status`,
 `get_metrics`.
 

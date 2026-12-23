@@ -55,8 +55,13 @@ def summarize_trace(trace: TelemetryTrace) -> dict[str, Any]:
     for event in responses:
         facts = event.metadata.get("model_call") or {}
         for key, value in (facts.get("tokens") or {}).items():
-            if key in tokens and isinstance(value, (int, float)):
+            if not isinstance(value, (int, float)):
+                continue
+            if key in tokens:
                 tokens[key] += value
+            elif key == "cache_write":
+                # Keep cache_write optional in run totals so non-caching runs retain their existing shape.
+                tokens["cache_write"] = tokens.get("cache_write", 0) + value
         if isinstance(facts.get("estimated_cost_usd"), (int, float)):
             cost += facts["estimated_cost_usd"]
         else:

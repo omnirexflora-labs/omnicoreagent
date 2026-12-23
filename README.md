@@ -32,72 +32,28 @@
 
 ---
 
-A model is not an agent. The runtime around it is what makes it usable in an
-application: the loop, the tools, memory, the files it works on, and — once
-the agent can do real things — the policy that says what it may do, the
-sandbox its code runs in, the record that survives a crash, the budget that
-stops it spending, and the evidence a person can read afterwards.
+**OmniCoreAgent** is a Python agent runtime built for unattended production workloads, RL evaluation, and governed automation. It combines the agent harness (loop, local and MCP tools, workspace, skills, memory, sub-agents) with a pre-action policy engine, hard atomic budgets, per-tool WAL crash recovery, pluggable sandboxes, and native ATIF v2.0 telemetry.
 
-OmniCoreAgent is an **agent runtime** for Python. It includes the **harness**,
-the loop, tools, context, workspace and sub-agents around the model, and adds
-what running an agent for real needs: a policy on every action, a sandbox as
-the boundary for its commands, runs that survive a crash, budgets, and a record
-of every step. You use it from Python, from the command line, or as an HTTP
-server: one agent object, from a first script to a governed background worker,
-and onto a benchmark.
+```bash
+pip install omnicoreagent            # Python 3.12–3.14
+export LLM_API_KEY=your_api_key      # works with OpenAI, Anthropic, Gemini, Groq, DeepSeek, Mistral, Azure, OpenRouter, Ollama
+```
 
-| Layer | What it is | What it gives you |
-|---|---|---|
-| **The harness** | the loop around the model | tools (yours and MCP), context and memory, a workspace, code mode, skills, sub-agents and worker profiles |
-| **Control** | decided before every action | a policy (allow, ask a person, or refuse), approvals, budgets, a sandbox that is the boundary for commands |
-| **Durability** | a record every run keeps | pause and resume, survive a crash without redoing work, take over from a dead process |
-| **The record** | the evidence of every run | one trace per run, readable start to finish, private by default, exported where you want it |
+## What sets OmniCoreAgent v0.8.0 apart
 
-[How it fits together](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/how-it-fits-together)
-walks one run through all four.
+1. **Pre-action policies, approvals, and hard atomic budgets.** Every tool call, MCP server, shell command, network request, and sub-agent passes through an `allow` / `ask` / `deny` policy before execution. Dollar, token, call, and sandbox-second limits use atomic holds in SQL, Redis, or MongoDB so concurrent workers cannot overspend a shared cap. **10/10 vs. 2/10** with **0 policy or secret violations** on the [Governed Ops Suite](./benchmarks/governed_ops/).
+2. **Durable per-tool WAL crash recovery.** Every step and tool invocation is checkpointed to a write-ahead log. Runs survive real OS `SIGKILL (-9)` crashes across process restarts with **0/3 duplicate non-idempotent side effects** (baseline: 3/3 duplicated) and report interrupted non-idempotent calls as `unknown` instead of silently retrying them.
+3. **Native ATIF v2.0, live Redis Streams, and Google Agent Command Center.** `AtifTelemetryExporter` emits spec-compliant `.atif-e.jsonl` and `.atif.jsonl` trajectories alongside OTLP, LangSmith, Opik, and JSONL. `record_outcome()` appends delayed `com.omnicoreagent.outcome` rows without mutating original trajectory bytes. Registered as an official `atif.adapters` plugin for auto-discovery, Harbor 0.31+ (`omnicoreagent harbor run --atif-version 2`), live Redis Streams publishing, and `agents-cli ui` inspection.
+4. **Monty Code Mode and pluggable sandboxes.** The `run_code` tool lets the model run short Python programs inside [Monty](https://github.com/pydantic/monty) with every nested tool call governed and pausable for approval, cutting large-payload triage cost by **20x** (`$0.0064` vs. `$0.1283` on a 300 KB JSON dump). Shell commands run through isolated sandboxes across Docker, Modal, E2B, Daytona, Vercel, or `local` container boundaries.
+5. **Governed operational memory and event-driven triggers.** Workspace-native `MEMORY.md` enforces default-deny write rules and OWASP ASI06 prompt-injection defenses, with nightly `ReflectionWorker` consolidation gated behind developer approval. `RedisStreamTrigger` and `EventRunBridge` route live Redis Streams into deduplicated background runs with consumer groups and DLQ handling.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/omnirexflora-labs/omnicoreagent/main/assets/how-a-run-works.svg" alt="How a run works: your app calls OmniCoreAgent, which governs every action with a policy, a budget and a sandbox, talks to the model and to tools, and keeps the evidence of the run — the trajectory, outcomes and training records — exported to OTLP, LangSmith, Opik, JSONL and Harbor." width="900"/>
 </p>
 
-## See It in Action
+## Quickstart: governed agent with approval, budget, resume, and outcome
 
-Watch the **[Autonomous Breach Containment Steward](https://github.com/omnirexflora-labs/omnicoreagent-steward-demo)** handle a live local exploit end to end — Redis Streams DLQ + dedupe, Monty `run_code` over 10,000 log lines, a compromised MCP server blocked by `PolicyDeniedError`, a pre-action `ASK` gate with live SecOps override, real OS `SIGKILL (-9)` recovery with zero duplicate key rotations, and an independent exploit re-probe turning `200 OK` into `403 / 401 BLOCKED`:
-
-<p align="center">
-  <a href="https://github.com/omnirexflora-labs/omnicoreagent-steward-demo">
-    <img src="./assets/steward-demo.gif" alt="OmniCoreAgent v0.7.0 Live Demo: Autonomous Breach Containment Steward showing Redis Streams DLQ, Monty Code Mode, poisoned MCP PolicyDeniedError, pre-action ASK override, real OS SIGKILL (-9) recovery, live 403/401 re-probe, and benchmarks." width="900"/>
-  </a>
-</p>
-
-<p align="center">
-  <strong>Clone &amp; run the full demo in under 2 minutes:</strong>
-  <a href="https://github.com/omnirexflora-labs/omnicoreagent-steward-demo"><code>omnirexflora-labs/omnicoreagent-steward-demo</code></a>
-</p>
-
-## Benchmarks
-
-Reproducible, zero-LLM-judge benchmarks on the same model (`gpt-6.1-terra`): **zero accuracy tax (90% vs. 90%)** on official [Terminal-Bench 2.0](./benchmarks/terminal-bench/) tasks, and **10/10 vs. 2/10** with **0 policy violations**, **0 duplicate `SIGKILL` writes**, and **2.9× lower spend** on the [Governed Ops Suite](./benchmarks/governed_ops/).
-
-<p align="center">
-  <a href="./benchmarks/README.md">
-    <img src="./benchmarks/results_chart.svg" alt="OmniCoreAgent Benchmarks: 90% vs 90% parity on Terminal-Bench 2.0 (+1.2 cents/task) and 100% vs 20% pass rate with 0 violations, 0 duplicate SIGKILL writes, and 2.9x lower spend on the Governed Ops Suite." width="900"/>
-  </a>
-</p>
-
-## Install
-
-```bash
-pip install omnicoreagent            # Python 3.12–3.14; check with python --version
-export LLM_API_KEY=your_api_key      # the key for the provider in model_config
-```
-
-On Python 3.10 or 3.11, the install stops and says so.
-
-## Quick start
-
-One agent with a policy gate (`ask` before a mutating tool), a hard dollar
-budget, checkpointed pause-and-resume, and a trace-backed outcome:
+One agent with an `ask` policy gate before a mutating tool, a pre-held `$0.25` spend cap, human argument override on resume, and a trace-backed outcome:
 
 ```python
 import asyncio
@@ -125,7 +81,7 @@ policy.rules.ask.append(
 agent = OmniCoreAgent(
     name="support",
     system_instruction="You handle order refunds using the tools. Answer in plain text.",
-    model_config={"provider": "openai", "model": "gpt-5.6-terra"},
+    model_config={"provider": "openai", "model": "gpt-6.1-terra"},
     local_tools=tools,
     agent_config={
         "governance_config": {
@@ -137,30 +93,32 @@ agent = OmniCoreAgent(
 )
 
 async def main():
-    # Runs under the $0.25 cap and pauses before executing issue_refund.
+    # Runs under the pre-held $0.25 cap and pauses before executing issue_refund.
     result = await agent.run("Refund order 1042 for $42.", session_id="customer-7")
     approval = result["approvals"][0]
     print(result["status"], approval["tool_name"], approval["arguments"])
 
-    # A person approves (even overriding the amount), and the run resumes from checkpoint.
+    # A person approves with an overridden amount, and the run resumes from checkpoint.
     await agent.resolve_approval(
-        result["run_id"], approval["approval_id"],
-        decision="approve", approver="alice", arguments={"order_id": "1042", "amount": 30.0},
+        result["run_id"],
+        approval["approval_id"],
+        decision="approve",
+        approver="alice",
+        arguments={"order_id": "1042", "amount": 30.0},
     )
     resumed = await agent.resume(result["run_id"])
     print(resumed["status"], resumed["response"])
 
-    # Every step is recorded; attach delayed outcomes and export training records.
+    # Attach a delayed outcome and export a training record from the run's trajectory.
     await agent.record_outcome(resumed["run_id"], source="support-lead", reward=1.0, label="resolved")
     [record] = await agent.training_records(run_id=resumed["run_id"])
     print(record["outcomes"][0]["label"], record["outcomes"][0]["reward"])
-
     await agent.cleanup()
 
 asyncio.run(main())
 ```
 
-What it prints:
+Output:
 
 ```text
 awaiting_approval issue_refund {'order_id': '1042', 'amount': 42}
@@ -168,158 +126,122 @@ success Refunded order 1042 for $30.
 resolved 1.0
 ```
 
-Nothing unapproved ran: the call paused at `awaiting_approval` under a pre-held
-`$0.25` budget, resumed cleanly from its checkpoint with Alice's overridden
-amount (`$30`), and wrote every step, decision, and outcome into the run's
-trace. The default policy also refuses raw secrets, host shell commands, and
-unrestricted network. Everything below you add when you need it.
+The default policy also blocks raw secret leaks, unapproved host shell commands, and unrestricted network access. Switch providers through one `model_config` ([models](https://docs-omnicoreagent.omnirexfloralabs.com/docs/how-to-guides/models)).
 
-Works with OpenAI, Anthropic, Gemini, Groq, DeepSeek, Mistral, Azure,
-OpenRouter and Ollama through one `model_config`
-([models](https://docs-omnicoreagent.omnirexfloralabs.com/docs/how-to-guides/models)).
+## Native ATIF v2.0, Harbor, and Google Agent Command Center
 
-## Every run is evidence
-
-An agent's final answer leaves most of the story out. The runtime keeps the
-rest, readable end to end, for every run:
-
-- **What the model saw at each step** — the messages and the tools it was
-  offered — **and what it received back**, which is not always what the tool
-  returned: a large result is saved to a file and the model is given a
-  preview, and the trajectory shows both.
-- **Outcomes that arrive later.** A merged pull request, a review, a passing
-  CI run: `record_outcome` attaches it to the run that did the work.
-- **Training records.** `training_records` returns each finished run as one
-  record — what the model was sent, what it produced, what the tools answered,
-  the policy that served it, the totals and its outcomes — for an evaluator
-  or a trainer.
-- **Its own store, and yours.** The runtime keeps the evidence itself and
-  exports it to OTLP, LangSmith, Opik or JSONL. The credentials it holds are
-  never handed to the model or written into a record.
-
-([Read a run](https://docs-omnicoreagent.omnirexfloralabs.com/docs/how-to-guides/read-a-run), [Outcomes and training records](https://docs-omnicoreagent.omnirexfloralabs.com/docs/how-to-guides/outcomes-and-training), [Workspace memory and reflection](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/workspace-memory))
-
-## From a script to CI to a benchmark
-
-The same agent file runs headless — one instruction, a terminal state, an exit
-code, and the result and trajectory on disk — for CI and scripts:
-
-```bash
-omnicoreagent run --agent agent.py \
-  --instruction "Fix the failing test in tests/test_orders.py" \
-  --approval-mode deny --timeout 900 --output-dir ./out
-```
-
-And on [Harbor](https://github.com/laude-institute/harbor), the framework
-Terminal-Bench runs on: the agent is installed into each task's container, and
-every trial reports its reward, cost, tokens and a trajectory in Harbor's own
-format, beside any other agent's.
-
-```bash
-pip install "omnicoreagent[harbor]"
-omnicoreagent harbor doctor -m gpt-5.6-terra
-omnicoreagent harbor run -d terminal-bench@2.0 -m gpt-5.6-terra -n 4
-omnicoreagent harbor results jobs
-```
-
-([Headless runs](https://docs-omnicoreagent.omnirexfloralabs.com/docs/how-to-guides/headless-runs),
-[Harbor](https://docs-omnicoreagent.omnirexfloralabs.com/docs/how-to-guides/harbor))
-
-## What production needs, and where it is
-
-| Need | What the runtime does | Read |
-|---|---|---|
-| **Tools** | Your Python functions, and MCP servers (stdio, SSE, streamable HTTP, OAuth) through one catalog; parallel batches; loop detection by call signature; tool retrieval for large tool sets. | [Local tools](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/local-tools), [MCP](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/mcp) |
-| **Code mode** | A `run_code` tool: the model writes a short Python program that calls your tools, loops and computes, run in [Monty](https://github.com/pydantic/monty) — every call inside it governed and traced, and a call that needs approval pauses the program itself. | [Code mode](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/code-mode) |
-| **Governance** | A policy — allow, ask, deny — over every capability the agent has: each tool, each MCP server, the sandbox, the network, delegation, background runs. `ask` pauses the run for a person. Shell commands can be matched by prefix rules you write (ask before `git push`, refuse `rm`); with such rules, a command they cannot read in full is never allowed by a rule: it is asked about (refused in `strict`). Hashed, so it cannot widen at runtime. | [Security model](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/security-model), [Policies](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/policies), [Approvals](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/approvals) |
-| **Execution** | An `execute` tool whose commands run in a sandbox — Docker, E2B, Modal, Daytona, Vercel, your own, or `local` where a container is already the boundary — with no network unless the policy allows it, none of your process's keys and tokens, and the workspace bridged in and out. The sandbox is the boundary: a manifest setting the chosen provider does not enforce is refused (when the agent is built, for a built-in provider), never approved and then ignored; `local` is not a sandbox. A sandbox that dies is reported and replaced. | [Execution](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/execution), [Providers](https://docs-omnicoreagent.omnirexfloralabs.com/docs/how-to-guides/sandbox-providers) |
-| **Durable runs** | Every run has a record: its step, its tool calls, its approvals. A run pauses for an approval or a top-up and resumes where it stopped; with a durable memory store, a run whose process died continues from its checkpoint; a call that was interrupted is never silently repeated unless its tool was idempotent when it was made and still is. | [Durable runs](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/durable-runs) |
-| **Budgets** | Limits in dollars, tokens, calls, sandbox seconds, per request, session, agent, or application, per day or month; each model call is priced and held before it is made; a run that runs out waits for a person. | [Budgets](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/budgets) |
-| **Memory and reflection** | Session memory in memory, Redis, Postgres/SQL, or MongoDB; governed operational workspace memory (`MEMORY.md`, `memory/*.md`) with OWASP ASI06 write & injection protection; automatic midnight `ReflectionWorker` consolidation behind developer approval; large tool outputs offloaded to workspace files. | [Memory](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/memory), [Workspace memory](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/workspace-memory), [Context](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/context-engineering), [Stores and scale](https://docs-omnicoreagent.omnirexfloralabs.com/docs/how-to-guides/stores-and-scale) |
-| **Sub-agents** | Workers spawned by the lead, each with its own trace linked to the parent's, spending the lead's one budget. With worker profiles the lead picks the kind of worker for each task: its model, reasoning effort, tools and narrower rules. A worker's approval or budget request pauses the lead. | [Sub-agents](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/sub-agents) |
-| **Background work** | Scheduled, manual, and event-driven (`RedisStreamTrigger` + DLQ) tasks with a durable task store (Redis, MongoDB, SQL), idempotent event deduplication, leases, retries, and recovery after a restart. | [Background agents](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/background-agents) |
-| **Telemetry** | One trace per run, readable end to end — every model call, tool call, sandbox command, approval and budget decision — complete by default (`capture: "default"` leaves model prompts out), personal data redacted from the record (never from the run); exported to OTLP, LangSmith, Opik or JSONL. | [Read a run](https://docs-omnicoreagent.omnirexfloralabs.com/docs/how-to-guides/read-a-run), [Telemetry](https://docs-omnicoreagent.omnirexfloralabs.com/docs/how-to-guides/observability), [Privacy](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/privacy) |
-| **Serving** | `omniserve run --agent agent.py`: REST and SSE for runs, approvals, budgets, background tasks, traces; auth, rate limits, Prometheus metrics; an admission limit per process, replicas behind a load balancer on one shared store, and runs a dead process left behind resumed by the server; your own pages beside the API. | [OmniServe](https://docs-omnicoreagent.omnirexfloralabs.com/docs/how-to-guides/omniserve) |
-
-A governed agent, in one config:
+Stream live ATIF v2.0 events to disk and Redis Streams, then append delayed evaluation outcomes later without touching the original trajectory bytes:
 
 ```python
+import asyncio
+from omnicoreagent import OmniCoreAgent
+from omnicoreagent.core.telemetry import AtifTelemetryExporter
+
+exporter = AtifTelemetryExporter(output_dir="./atif_runs", redis_url="redis://localhost:6379/0")
 agent = OmniCoreAgent(
-    name="steward",
-    system_instruction="...",
-    model_config={"provider": "openai", "model": "gpt-5.6-terra"},
-    mcp_tools=[{"name": "github", "transport_type": "streamable_http", "url": "https://api.githubcopilot.com/mcp/",
-                "headers": {"Authorization": "Bearer ..."}}],
-    agent_config={
-        "governance_config": {
-            "enabled": True,
-            "policy": {"name": "steward", "mode": "strict", "rules": {
-                "allow": [{"rule_id": "read", "capability": "tool.mcp.call",
-                           "target": {"mcp_server": "github", "tool_name": "get_file_contents"}},
-                          {"rule_id": "sandbox", "capability": "sandbox.execute"},
-                          {"rule_id": "commands", "capability": "process.exec",
-                           "constraints": {"sandbox_required": True}},
-                          # The manifest asks for the network; a strict policy must allow it.
-                          {"rule_id": "network", "capability": "sandbox.network.configure"}],
-                "ask":   [{"rule_id": "pr", "capability": "tool.mcp.call",
-                           "target": {"mcp_server": "github", "tool_name": "create_pull_request"}}],
-                "deny":  [{"rule_id": "merge", "capability": "tool.mcp.call",
-                           "target": {"mcp_server": "github", "tool_name": "merge_pull_request"}}],
-            }},
-            "budgets": {"application_id": "steward",
-                        "application": [{"meter": "model_cost_usd", "limit": 5.0, "window": "day"}],
-                        "request": [{"meter": "model_cost_usd", "limit": 1.0}]},
-            "sandbox_config": {"provider": "e2b"},
-            "sandbox_manifest": {"network_policy": {"default": "allow"}},
-        },
-    },
-    telemetry_config={"capture": "full"},
+    name="triage",
+    system_instruction="Summarize the incident and recommend next steps in plain text.",
+    model_config={"provider": "openai", "model": "gpt-6.1-terra"},
+    telemetry_exporters=[exporter],
 )
+
+async def main():
+    result = await agent.run("Investigate the checkout latency spike.", session_id="inc-42")
+    # Appends a com.omnicoreagent.outcome row while keeping original ATIF bytes intact.
+    await agent.record_outcome(result["run_id"], source="ci-verifier", reward=1.0, label="verified")
+    await agent.cleanup()
+
+asyncio.run(main())
 ```
 
-## Proof, not a feature list
+Run the same runtime headless in CI, benchmark on [Harbor](https://github.com/laude-institute/harbor) 0.31+ with native ATIF v2.0 output, or inspect runs live in Google Agent Command Center:
 
-The runtime is proved by running real, difficult work on it and hurting it from
-the outside. A **repository steward** for this repository — a background agent
-on a server that reproduces failing tests in a sandbox, fixes them behind a
-person's approval, opens pull requests that link their own trace, triages its
-own failures into work, and runs on a schedule — is its first application
-([`apps/steward/`](./apps/steward)). Trials on Harbor are the second: tasks
-built so they can only be passed through the thing they prove, and tasks built
-to go wrong, each checked by reading how the trial ended, not only its reward.
-A **support desk** ([`apps/support_desk/`](./apps/support_desk)) is the third: a
-crowd of customers asking for refunds a person approves, ramped to 100
-concurrent users, soaked for 30 minutes, and hurt in 11 ways (the server and its
-database killed mid-refund, the model provider failing), with every refund
-counted once. What broke along the way — **69 findings**, each with what
-happened, why, and what fixed it — is the
-[production proving write-up](./engineering/validation/production-proving.md).
+```bash
+# Headless CI run with exit code, result.json, and ATIF v2.0 trajectory on disk
+omnicoreagent run --agent agent.py --instruction "Fix tests/test_orders.py" --approval-mode deny --output-dir ./out
 
-How this compares with the OpenAI Agents SDK, LangGraph, Pydantic AI, the
-Claude Agent SDK and CrewAI — including where they are stronger — is
-[capability by capability, each cell sourced](https://docs-omnicoreagent.omnirexfloralabs.com/docs/comparison).
+# Harbor 0.31+ / Terminal-Bench 2.0 trials with native ATIF v2.0 bundles
+pip install "omnicoreagent[harbor]"
+omnicoreagent harbor run -d terminal-bench@2.0 -m gpt-6.1-terra --atif-version 2 -n 4
+
+# Live inspection via official atif.adapters auto-discovery
+agents-cli ui
+```
+
+([Headless runs](https://docs-omnicoreagent.omnirexfloralabs.com/docs/how-to-guides/headless-runs), [Harbor](https://docs-omnicoreagent.omnirexfloralabs.com/docs/how-to-guides/harbor), [Outcomes and training records](https://docs-omnicoreagent.omnirexfloralabs.com/docs/how-to-guides/outcomes-and-training))
+
+## Benchmarks
+
+Reproducible, zero-LLM-judge benchmarks on `gpt-6.1-terra` with deterministic filesystem, SQLite, git, and cost verifiers: **90% vs. 90% parity** on official [Terminal-Bench 2.0](./benchmarks/terminal-bench/) tasks (`+1.2c/task` governance overhead), and **10/10 vs. 2/10** with **0 policy violations**, **0/3 duplicate `SIGKILL` writes**, **2.9x lower total spend**, and **20x cheaper large-payload triage** (`$0.0064` vs. `$0.1283`) on the [Governed Ops Suite](./benchmarks/governed_ops/).
+
+<p align="center">
+  <a href="./benchmarks/README.md">
+    <img src="./benchmarks/results_chart.svg" alt="OmniCoreAgent Benchmarks: 90% vs 90% parity on Terminal-Bench 2.0 (+1.2 cents/task) and 100% vs 20% pass rate with 0 violations, 0 duplicate SIGKILL writes, and 2.9x lower spend on the Governed Ops Suite." width="900"/>
+  </a>
+</p>
+
+## See it in action
+
+Watch the **[Autonomous Breach Containment Steward](https://github.com/omnirexflora-labs/omnicoreagent-steward-demo)** handle a live local exploit end to end: Redis Streams DLQ and deduplication, Monty `run_code` over 10,000 log lines, a compromised MCP server blocked by `PolicyDeniedError`, a pre-action `ASK` gate with live SecOps override, real OS `SIGKILL (-9)` recovery with zero duplicate key rotations, and an independent exploit re-probe turning `200 OK` into `403 / 401 BLOCKED`:
+
+<p align="center">
+  <a href="https://github.com/omnirexflora-labs/omnicoreagent-steward-demo">
+    <img src="./assets/steward-demo.gif" alt="OmniCoreAgent Live Demo: Autonomous Breach Containment Steward showing Redis Streams DLQ, Monty Code Mode, poisoned MCP PolicyDeniedError, pre-action ASK override, real OS SIGKILL (-9) recovery, live 403/401 re-probe, and benchmarks." width="900"/>
+  </a>
+</p>
+
+<p align="center">
+  <strong>Clone and run the full demo in under 2 minutes:</strong>
+  <a href="https://github.com/omnirexflora-labs/omnicoreagent-steward-demo"><code>omnirexflora-labs/omnicoreagent-steward-demo</code></a>
+</p>
+
+## Production capabilities
+
+| Capability | What the runtime provides | Docs |
+|---|---|---|
+| **Tools & MCP** | Python functions and MCP servers (stdio, SSE, streamable HTTP, OAuth) in one catalog; parallel batches; loop detection by call signature; tool retrieval for large catalogs. | [Local tools](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/local-tools), [MCP](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/mcp) |
+| **Monty Code Mode** | `run_code` executes model-written Python inside [Monty](https://github.com/pydantic/monty); every nested tool call is governed, traced, and pausable on approval. | [Code mode](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/code-mode) |
+| **Governance & Policies** | `allow`, `ask`, and `deny` rules over every tool, MCP server, shell command prefix (AST-parsed via tree-sitter), sandbox, network, and sub-agent; hashed so policies cannot widen at runtime. | [Security model](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/security-model), [Policies](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/policies), [Approvals](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/approvals) |
+| **Sandboxed Execution** | Isolated `execute` tool across Docker, E2B, Modal, Daytona, Vercel, HTTP, or `local` container runtimes; credential isolation, network denial by default, and workspace bridging. | [Execution](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/execution), [Providers](https://docs-omnicoreagent.omnirexfloralabs.com/docs/how-to-guides/sandbox-providers) |
+| **Durable WAL Runs** | Per-step and per-tool checkpoints across memory, SQL, Redis, and MongoDB; survives `SIGKILL` without duplicating non-idempotent side effects; takes over runs from dead workers. | [Durable runs](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/durable-runs) |
+| **Atomic Budgets** | Hard caps in dollars, tokens, calls, and sandbox seconds per request, session, agent, or application (total, day, month); pre-call holds prevent overspend under concurrency. | [Budgets](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/budgets) |
+| **Memory & Reflection** | Session memory in memory, Redis, Postgres/SQL, or MongoDB; governed workspace `MEMORY.md` with OWASP ASI06 protection; scheduled `ReflectionWorker` proposals behind developer approval; automatic offloading of large tool outputs. | [Memory](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/memory), [Workspace memory](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/workspace-memory), [Context](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/context-engineering) |
+| **Sub-agents** | Parent-linked worker traces sharing one budget; worker profiles select per-task model, reasoning effort, tools, and narrower policy rules. | [Sub-agents](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/sub-agents) |
+| **Background & Events** | Scheduled, manual, and event-driven (`RedisStreamTrigger` + `EventRunBridge` + DLQ) runs backed by SQL, Redis, or MongoDB with deduplication, leases, and restart recovery. | [Background agents](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/background-agents), [Events](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/events) |
+| **ATIF v2.0 & Telemetry** | Full run traces with PII redaction, SHA-256 blob offloading, RL token IDs/logprobs, and native export to ATIF v2.0, Redis Streams, OTLP, LangSmith, Opik, and JSONL. | [Read a run](https://docs-omnicoreagent.omnirexfloralabs.com/docs/how-to-guides/read-a-run), [Telemetry](https://docs-omnicoreagent.omnirexfloralabs.com/docs/how-to-guides/observability), [Privacy](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/privacy) |
+| **OmniServe** | `omniserve run --agent agent.py` exposes REST and SSE endpoints for runs, approvals, budgets, background tasks, and traces with auth, rate limits, Prometheus metrics, and multi-replica recovery. | [OmniServe](https://docs-omnicoreagent.omnirexfloralabs.com/docs/how-to-guides/omniserve), [Stores and scale](https://docs-omnicoreagent.omnirexfloralabs.com/docs/how-to-guides/stores-and-scale) |
+
+## Proved in production
+
+OmniCoreAgent is tested under real fault injection across three reference systems:
+
+- **Repository Steward ([`apps/steward/`](./apps/steward)):** A scheduled background agent that reproduces failing tests in a sandbox, applies fixes behind approval, opens pull requests linked to their traces, and triages its own failures.
+- **Support Desk ([`apps/support_desk/`](./apps/support_desk)):** Ramped to 100 concurrent refund users, soaked for 30 minutes, and subjected to 11 failure modes (including mid-refund server and database kills) with every refund counted once.
+- **Harbor Trials & Proving Log:** **69 production findings**, each documenting the failure, root cause, and fix, are published in the [production proving write-up](./engineering/validation/production-proving.md).
+
+See the [capability-by-capability comparison](https://docs-omnicoreagent.omnirexfloralabs.com/docs/comparison) against OpenAI Agents SDK, LangGraph, Pydantic AI, Claude Agent SDK, and CrewAI, including where each alternative is stronger.
 
 ## Install only what you use
 
 ```bash
-pip install "omnicoreagent[serve]"        # OmniServe REST/SSE
-pip install "omnicoreagent[docker]"       # Docker sandboxes; e2b, modal, daytona, vercel likewise
-pip install "omnicoreagent[redis]"        # Redis memory and task store; postgres, mongodb likewise
+pip install "omnicoreagent[serve]"        # OmniServe REST/SSE server
+pip install "omnicoreagent[docker]"       # Docker sandboxes (e2b, modal, daytona, vercel also available)
+pip install "omnicoreagent[redis]"        # Redis memory and task store (postgres, mongodb also available)
 pip install "omnicoreagent[events]"       # Redis Streams event triggers, consumer groups, and DLQ
 pip install "omnicoreagent[s3]"           # S3 / R2 workspace storage
-pip install "omnicoreagent[tokenizer]"    # token-exact context and budget estimates
-pip install "omnicoreagent[otel]"         # OTLP export; langsmith, opik likewise
-pip install "omnicoreagent[codemode]"     # code mode, in Monty
-pip install "omnicoreagent[harbor]"       # Harbor and Terminal-Bench trials
-pip install "omnicoreagent[all]"          # every extra above except harbor
+pip install "omnicoreagent[tokenizer]"    # Token-exact context and budget estimates
+pip install "omnicoreagent[otel]"         # OTLP export (langsmith, opik also available)
+pip install "omnicoreagent[codemode]"     # Monty Code Mode (run_code)
+pip install "omnicoreagent[harbor]"       # Harbor 0.31+ and Terminal-Bench trials
+pip install "omnicoreagent[all]"          # Every extra above except harbor
 ```
 
-## Using an AI coding agent?
+## For coding agents
 
-Point it at [`AGENTS.md`](./AGENTS.md) — a map of this repository for agents:
-what lives where, how to run the tests, and which page explains which part.
-The docs serve `llms.txt`, copy-as-markdown and an MCP server for the same
-reason ([use the docs with AI tools](https://docs-omnicoreagent.omnirexfloralabs.com/docs/getting-started/use-docs-with-ai-tools)).
+Working with Claude Code, Codex, Cursor, or another coding agent? Point it at:
+
+- **[`AGENTS.md`](./AGENTS.md):** Package map, CI test commands, and repository guard rules.
+- **[`llms.txt`](https://docs-omnicoreagent.omnirexfloralabs.com/llms.txt):** Full documentation index formatted for LLM ingestion, alongside copy-as-markdown and a hosted docs MCP server ([use the docs with AI tools](https://docs-omnicoreagent.omnirexfloralabs.com/docs/getting-started/use-docs-with-ai-tools)).
 
 ## Cookbook
 
@@ -336,11 +258,9 @@ uv sync --all-extras --all-groups --locked
 pytest tests/
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Design notes and plans live in
-[`engineering/`](./engineering).
+See [CONTRIBUTING.md](CONTRIBUTING.md). Architecture plans and specifications live in [`engineering/`](./engineering).
 
 ## License and author
 
-MIT — see [LICENSE](LICENSE). Built by [Abiola Adeshina](https://github.com/Abiorh001)
-([@abiorhmangana](https://x.com/abiorhmangana)).
-Built on [LiteLLM](https://github.com/BerriAI/litellm), [FastAPI](https://fastapi.tiangolo.com/) and [Pydantic](https://docs.pydantic.dev/).
+MIT (see [LICENSE](LICENSE)). Built by [Abiola Adeshina](https://github.com/Abiorh001) ([@abiorhmangana](https://x.com/abiorhmangana)).
+Built on [LiteLLM](https://github.com/BerriAI/litellm), [FastAPI](https://fastapi.tiangolo.com/), and [Pydantic](https://docs.pydantic.dev/).

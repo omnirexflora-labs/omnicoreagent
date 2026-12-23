@@ -9,6 +9,56 @@ icon: 'clock-rotate-left'
 Every release and its full release notes are also published on
 [GitHub Releases](https://github.com/omnirexflora-labs/omnicoreagent/releases).
 
+<Update label="0.8.0" description="December 2026 · Python 3.12+">
+
+Pure native ATIF v2.0 cutover across core telemetry, WAL crash-recovery lineage, Redis Streams
+publishing, delayed append-only `record_outcome()` extensions, `atif.adapters` plugin auto-discovery,
+Harbor 0.31+ integration, governed workspace memory with automated `ReflectionWorker`, and four
+production durability fixes caught in live `kill -9` audits.
+
+### Added
+
+- **Native ATIF v2.0 (`omnicoreagent.core.telemetry.atif`).** Dual-mode `.atif-e.jsonl` event
+  streaming and consolidated `.atif.jsonl` trajectories backed directly by `atif>=2.0.0,<2.1`,
+  mapping WAL continuation/retry segments, `run_code` child actions, native `Action.approval`,
+  `SandboxMetadata`, `Step.compaction`, SHA-256 `BlobReference` payloads over 16 KiB, RL
+  `prompt_token_ids`/`completion_token_ids`/`logprobs`, `cache_write_tokens` / `total_cache_write_tokens`,
+  and canonical action overlays (`shell_command`, `script_exec`, `file_read`, `file_write`, `mcp_tool`,
+  `subagent`, etc.).
+- **Append-only delayed outcomes & live Redis Streams.** `AtifTelemetryExporter` (`kind="atif"`)
+  and `RedisAtifStreamPublisher` (`omnicoreagent:atif:events`) emit live ATIF v2.0 events and append
+  `com.omnicoreagent.outcome` extension rows when `agent.record_outcome()` fires later, leaving
+  original trajectory bytes untouched.
+- **Official `atif.adapters` plugin & Harbor 0.31+ cutover.** Registered `omnicoreagent` under
+  `[project.entry-points."atif.adapters"]` and upgraded `omnicoreagent[harbor]` to `harbor>=0.31.0`
+  with native ATIF v2.0 output for `harbor run --atif-version 2` and Google Agent Command Center
+  (`agents-cli ui`).
+- **Governed workspace memory & `ReflectionWorker`.** Added workspace-native `MEMORY.md` with
+  default-deny write policies, ASI06 defenses, scheduled midnight `ReflectionWorker` proposals,
+  `configure_reflection()` / `run_reflection()`, and shadow Eval Gate checks.
+
+### Fixed
+
+- **Live `kill -9` durability audit fixes.** Reserved *"It has taken effect"* strictly for confirmed
+  successes after sibling crashes (reporting ambiguous lost errors as `unknown`), stopped
+  auto-retrying non-idempotent MCP calls after mid-flight drops, supported MCP 2.x snake_case
+  `ToolAnnotations` alongside camelCase, and closed orphaned `code_mode` child WAL rows on crash.
+- **Canonical actions preserved across Harbor adapter imports & budget halts surfaced.** Populated
+  `Action.canonical` directly on emitted ATIF v2.0 event records so Harbor 0.31+ default
+  consolidation retains canonical overlays, surfaced `runtime_status` (`awaiting_budget` /
+  `awaiting_approval`) in `com.omnicoreagent.governance`, and fixed `benchmarks/governed_ops`
+  harness accounting so pre-blocked `cancelled` tool attempts are not counted as executed calls.
+- **Deterministic folder deny & docs overhaul.** Sorted folder policy walks with refused-path
+  metadata on `PolicyDeniedError`, completed the Mintlify documentation overhaul, and updated the
+  PyPI classifier to `Development Status :: 5 - Production/Stable`.
+
+### Breaking
+
+- **Removed ATIF v1.8 generation.** Harbor trials and headless `omnicoreagent run` now emit native
+  ATIF v2.0 (`.atif-e.jsonl` and `.atif.jsonl`) exclusively.
+
+</Update>
+
 <Update label="0.7.0" description="December 2026 · Python 3.12+">
 
 Native event-driven triggers, reproducible public benchmarks, a flagship breach-containment reference

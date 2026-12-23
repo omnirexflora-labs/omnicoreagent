@@ -1,20 +1,39 @@
 ---
 title: "Outcomes and training records"
-description: "Attach what a run turned out to be worth, whenever it is known, and read finished runs back as records an evaluator or a trainer can use"
+description: "Attach delayed outcomes and rewards to any run, export finished runs as training_records() JSONL, or emit native ATIF v2.0 bundles (.atif-e.jsonl, .atif.jsonl) for evaluators and RL trainers"
 icon: "graduation-cap"
 ---
 
 # Outcomes and training records
 
-A run ends with an answer, but whether the answer was any good is known later:
-the customer accepts it the next day, the pull request is merged, the tests
-pass in CI. By the end of this page you will have a run, an outcome recorded
-for it by a different process, and the run exported as one JSONL line an
-evaluator or a fine-tuning job can read.
+A run ends with an answer, while its real verdict often arrives later (a merged
+PR, passing CI checks, or customer feedback). Attach delayed outcomes with
+`record_outcome()`, then export finished runs via `training_records()` or
+native ATIF v2.0 bundles (`.atif-e.jsonl`, `.atif.jsonl`):
+
+```python
+import asyncio
+from omnicoreagent import OmniCoreAgent
+
+async def main():
+    agent = OmniCoreAgent(
+        name="support",
+        system_instruction="Answer in plain text, in one sentence.",
+        model_config={"provider": "openai", "model": "gpt-6.1-terra"},
+    )
+    result = await agent.run("Where is my order 1042?", session_id="customer-7")
+    await agent.record_outcome(result["run_id"], source="support-desk", reward=1.0, label="accepted")
+    records = await agent.training_records(run_id=result["run_id"])
+    doc = await agent.export_run_atif(result["run_id"], trajectory_path="exports/run.atif.jsonl")
+    print(len(records), doc.meta.schema_version)
+    await agent.cleanup()
+
+asyncio.run(main())
+```
 
 <Info>
-Every output on this page is what the code printed when it was run. The
-model's wording, the ids and the token counts will differ on your run.
+Every output below is what the code printed when it was run. Model wording,
+IDs, and token counts will differ on your run.
 </Info>
 
 ## A run, an outcome, a record
@@ -44,7 +63,7 @@ the other two can find it, and the traces live in the default place,
         return OmniCoreAgent(
             name="support",
             system_instruction="You answer order questions. Answer in plain text, in one sentence.",
-            model_config={"provider": "openai", "model": "gpt-5.4-mini"},
+            model_config={"provider": "openai", "model": "gpt-6.1-terra"},
             local_tools=tools,
             memory_router=MemoryRouter("sql"),
         )
@@ -153,7 +172,7 @@ the other two can find it, and the traces live in the default place,
     ```text
     2 finished runs, 1 with a reward
     ['agent', 'ended_at', 'evidence_status', 'final_answer', 'outcomes', 'policy_version', 'request', 'run_id', 'session_id', 'started_at', 'status', 'steps', 'totals', 'trace_id', 'trace_ids']
-    status: completed | policy: {'model': 'gpt-5.4-mini'}
+    status: completed | policy: {'model': 'gpt-6.1-terra'}
     request: Where is my order 1042?
     outcomes: [('support-desk', 1.0, 'accepted')]
     totals: {'tokens': {'input': 3041, 'output': 47, 'total': 3088, 'cached_input': 1024, 'reasoning': 0}, 'estimated_cost_usd': 0.00180105, 'duration_ms': 12761.352}
@@ -210,7 +229,7 @@ the other two can find it, and the traces live in the default place,
 | `totals` | `tokens`, `estimated_cost_usd`, `duration_ms`, summed over segments |
 | `evidence_status` | Whether the trace is complete |
 | `steps` | One entry per model turn, below |
-| `final_answer` | The run's answer. (Only in 0.4.1 it is `null`; the last step's `response["content"]`, as above, works in every release) |
+| `final_answer` | The run's final answer text |
 
 Each step:
 
@@ -257,8 +276,8 @@ curl -s -X POST localhost:8000/runs/$RUN_ID/outcome -H 'content-type: applicatio
 | `trace_ids=[...]` | The runs these traces belong to |
 | `limit=` | At most this many records |
 
-With none, it reads every run in the telemetry store. Anything else — by
-reward, by label, by date, by model — is a Python filter over the records, as
+With none, it reads every run in the telemetry store. Anything else (by
+reward, label, date, or model) is a Python filter over the records, as
 `rated` was above. Each record is plain JSON: `json.dumps(record)` per line is
 a JSONL file. The messages are already in the chat format a fine-tuning job
 reads; which records and which fields to keep for a given trainer is yours to
@@ -270,27 +289,60 @@ choose. To score a batch, an evaluator reads `request`, the last step's
 In addition to `training_records()`, OmniCoreAgent exports durable multi-segment
 runs (joined with WAL tool calls, approvals, subagents, `code_mode` child calls,
 compaction metadata, token IDs/logprobs, and delayed outcomes) directly to
-**ATIF v2.0** (`.atif-e.jsonl` and `.atif.jsonl`):
+**ATIF v2.0** (`.atif-e.jsonl` and `.atif.jsonl`). Configure
+`AtifTelemetryExporter` via `telemetry_exporters` to emit bundles automatically
+after every run and stream live ATIF events to Redis Streams via
+`RedisAtifStreamPublisher`:
 
 ```python
 import asyncio
 from omnicoreagent import OmniCoreAgent
+from omnicoreagent.core.telemetry import AtifTelemetryExporter, RedisAtifStreamPublisher
 
-async def main(agent: OmniCoreAgent, run_id: str):
+async def main():
+    agent = OmniCoreAgent(
+        name="support",
+        system_instruction="Answer in plain text, in one sentence.",
+        model_config={"provider": "openai", "model": "gpt-6.1-terra"},
+        telemetry_exporters=[
+            {
+                "destination": "atif",
+                "output_dir": "exports/atif",
+                "redis_url": "redis://localhost:6379/0",
+            }
+        ],
+    )
+    result = await agent.run("Where is my order 1042?", session_id="customer-7")
+    await agent.record_outcome(result["run_id"], source="support-desk", reward=1.0, label="accepted")
+
+    # Or export a multi-segment run on demand:
     doc = await agent.export_run_atif(
-        run_id,
+        result["run_id"],
         events_path="exports/run.atif-e.jsonl",
         trajectory_path="exports/run.atif.jsonl",
         blob_dir="exports/blobs",
     )
     print(doc.meta.schema_version, "trajectories:", len(doc.trajectories))
+    print("exporter:", AtifTelemetryExporter.name, "stream:", RedisAtifStreamPublisher.__name__)
+    await agent.cleanup()
+
+asyncio.run(main())
 ```
 
-When an `AtifTelemetryExporter` (`{"destination": "atif", "output_dir": "..."}`)
-is configured on the agent, every subsequent `await agent.record_outcome(...)`
-call appends a `com.omnicoreagent.outcome` ATIF v2.0 `ExtensionRecord` to the
-exported files (and optional Redis Stream) without mutating the original
-trajectory bytes.
+When `AtifTelemetryExporter` is configured on the agent, every subsequent
+`await agent.record_outcome(...)` call appends a `com.omnicoreagent.outcome`
+ATIF v2.0 `ExtensionRecord` to the exported files (and optional Redis Stream)
+without mutating the original trajectory bytes.
+
+ATIF v2.0 step metrics preserve `cache_read_tokens` and `cache_write_tokens`
+(rolled up into `final_metrics.total_cache_write_tokens`), exact
+`prompt_token_ids`, `completion_token_ids`, and `logprobs` when returned by the
+provider (preventing retokenization drift in GRPO/PPO trainers), and
+`com.omnicoreagent.governance.runtime_status` (`awaiting_budget`,
+`awaiting_approval`, or `suspended` for paused runs). Because OmniCoreAgent
+registers an `atif.adapters` plugin entry point, exported bundles validate with
+`atif validate` and open directly in Google Agent Command Center
+(`agents-cli ui`).
 
 ## Token details
 
@@ -304,7 +356,7 @@ from omnicoreagent import OmniCoreAgent
 agent = OmniCoreAgent(
     name="support",
     system_instruction="You answer order questions.",
-    model_config={"provider": "openai", "model": "gpt-5.4-mini", "logprobs": True, "top_logprobs": 2},
+    model_config={"provider": "openai", "model": "gpt-6.1-terra", "logprobs": True, "top_logprobs": 2},
     telemetry_config={"record_token_details": True},
 )
 ```
@@ -338,7 +390,7 @@ def build(name, telemetry_config):
     return OmniCoreAgent(
         name=name,
         system_instruction="Answer in plain text, in one sentence.",
-        model_config={"provider": "openai", "model": "gpt-5.4-mini"},
+        model_config={"provider": "openai", "model": "gpt-6.1-terra"},
         local_tools=tools,
         telemetry_config={"storage": "memory", **telemetry_config},
     )
@@ -402,6 +454,8 @@ the outcomes that were recorded, read from the trace.
 | Over HTTP | `POST /runs/{run_id}/outcome` |
 | See a run's outcomes | `get_run(run_id)["outcomes"]`, or the trajectory's `outcomes` |
 | Finished runs as records | `await agent.training_records(session_id= / run_id= / trace_ids=, limit=)` |
+| Export a multi-segment run to ATIF v2.0 | `await agent.export_run_atif(run_id, events_path=, trajectory_path=, blob_dir=)` |
+| Auto-export ATIF v2.0 bundles + append outcomes | `telemetry_exporters=[{"destination": "atif", "output_dir": "..."}]` (`AtifTelemetryExporter`) |
 | Keep chosen tokens and probabilities | `model_config` `logprobs` (and `top_logprobs`), with `telemetry_config` `record_token_details` |
 
 The methods are in the [OmniCoreAgent reference](/docs/reference/omnicoreagent).

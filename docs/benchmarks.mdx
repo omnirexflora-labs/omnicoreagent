@@ -13,6 +13,7 @@ external side-effect ledgers, and recorded dollar spend.
 Both suites hold the underlying model constant (`gpt-6.1-terra`) and publish
 every runner script, task fixture, commit hash, and raw JSON output in
 [`benchmarks/`](https://github.com/omnirexflora-labs/omnicoreagent/tree/main/benchmarks).
+[Jump to reproduction commands](#reproduce-both-suites).
 
 <div className="oca-kpi-grid">
   <div className="oca-kpi-card">
@@ -33,7 +34,7 @@ every runner script, task fixture, commit hash, and raw JSON output in
   <div className="oca-kpi-card">
     <div className="oca-kpi-label">Total Spend</div>
     <div className="oca-kpi-value">2.9× Lower</div>
-    <div className="oca-kpi-sub">$0.0596 vs $0.1728 across 10 tasks — and 20× cheaper on large-payload triage via Monty.</div>
+    <div className="oca-kpi-sub">$0.0596 vs $0.1728 across 10 tasks, and 20× cheaper on large-payload triage via Monty.</div>
   </div>
 </div>
 
@@ -46,10 +47,10 @@ every runner script, task fixture, commit hash, and raw JSON output in
 1. **Thin model-facing harness (Terminal-Bench 2.0):** Pre-action policies,
    credential isolation, durable checkpoints, and redacted trajectories do **not**
    hurt accuracy on unmodified systems engineering tasks (`9/10` vs `9/10`).
-2. **Unattended production control plane (Governed Ops Suite):** The moment an
-   agent faces untrusted logs, real `SIGKILL (-9)` crashes mid-side-effect,
-   echoed bearer tokens, and strict dollar caps, an ungoverned tool loop fails
-   80% of tasks while OmniCoreAgent passes **10/10** at **2.9× lower spend**.
+2. **Unattended production control plane (Governed Ops Suite):** Under
+   untrusted logs, real `SIGKILL (-9)` crashes mid-side-effect, echoed bearer
+   tokens, and strict dollar caps, an ungoverned tool loop fails 80% of tasks
+   while OmniCoreAgent passes **10/10** at **2.9× lower spend**.
 
 ---
 
@@ -58,12 +59,15 @@ every runner script, task fixture, commit hash, and raw JSON output in
 Recorded on commit `3d411fff` ([PR #339](https://github.com/omnirexflora-labs/omnicoreagent/pull/339))
 against Harbor's bare-tmux baseline (`terminus-2`) on the exact same model
 (`gpt-6.1-terra`), container images, and deterministic verifiers (`modal`, `-n 5`).
+Each Harbor trial emits native ATIF v2.0 bundles (`trajectory.atif-e.jsonl`,
+`trajectory.atif.jsonl`) ready for `atif validate` and Google Agent Command
+Center (`agents-cli ui`).
 
 | Metric | Terminus-2 (bare tmux) | **OmniCoreAgent** | Delta |
 |---|---:|---:|---:|
 | **Pass rate (10 official tasks)** | 9 / 10 (90%) | **9 / 10 (90%)** | **0% accuracy loss** |
 | **Average steps / task** | 5.8 | **6.8** | +1.0 step |
-| **Cached input token rate** | 77.7% | **76.7%** | parity |
+| **Cached input token rate** | 77.7% | **76.7%** | -1.0 pt (parity) |
 | **Total spend (10 tasks)** | $0.1866 ($0.019/task) | **$0.3133 ($0.031/task)** | **+$0.012/task** |
 
 <AccordionGroup>

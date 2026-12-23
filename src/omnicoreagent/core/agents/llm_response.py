@@ -45,10 +45,18 @@ def extract_response_usage(response: Any) -> Usage | None:
         return int(get(raw_usage, name) or 0)
 
     details: dict[str, int] = {}
-    cached = get(get(raw_usage, "prompt_tokens_details"), "cached_tokens")
+    prompt_details = get(raw_usage, "prompt_tokens_details")
+    cached = get(prompt_details, "cached_tokens") or get(raw_usage, "cache_read_input_tokens")
+    cache_write = (
+        get(raw_usage, "cache_creation_input_tokens")
+        or get(prompt_details, "cache_creation_tokens")
+        or get(prompt_details, "cache_write_tokens")
+    )
     reasoning = get(get(raw_usage, "completion_tokens_details"), "reasoning_tokens")
     if cached:
         details["cached_input_tokens"] = int(cached)
+    if cache_write:
+        details["cache_write_tokens"] = int(cache_write)
     if reasoning:
         details["reasoning_tokens"] = int(reasoning)
     return Usage(

@@ -1,161 +1,206 @@
 ---
 title: Use Docs With AI Tools
-description: 'Use OmniCoreAgent docs with Ask AI, llms.txt, hosted MCP, Cursor, VS Code, ChatGPT, Claude, and Perplexity'
+description: 'Connect Claude Code, Cursor, Antigravity, Codex, and Windsurf to OmniCoreAgent docs via Hosted MCP, llms.txt, llms-full.txt, and AGENTS.md'
 icon: 'sparkles'
 ---
 
 # Use Docs With AI Tools
 
-OmniCoreAgent docs are written for people and AI coding tools. Use this page
-when you want the docs inside your editor, chat session, or agent workflow.
+OmniCoreAgent ships machine-readable documentation endpoints and a repository
+map so coding agents wire policies, pre-call budgets, WAL durability, and
+native ATIF v2.0 telemetry accurately on the first attempt.
 
 <Info>
-AI tools are a faster way to navigate the docs. They do not replace source-code
-verification for production changes.
+AI tools navigate the docs faster, but verify production security policies and
+budget caps against the source code and your test suite before shipping.
 </Info>
 
----
+## Machine-readable endpoints
 
-## Ask AI In The Docs
+Point your editor or coding agent at the endpoint that matches your context
+budget:
 
-Use the Ask AI action in the docs header to ask questions against the official
-OmniCoreAgent documentation.
+| Surface | URL / Path | Best for |
+|---|---|---|
+| **Hosted Docs MCP** | `https://docs-omnicoreagent.omnirexfloralabs.com/mcp` | Live semantic search across docs without pasting pages manually |
+| **Docs Index (`llms.txt`)** | `https://docs-omnicoreagent.omnirexfloralabs.com/llms.txt` | Giving an agent the full page map before it reads specific guides |
+| **Full Corpus (`llms-full.txt`)** | `https://docs-omnicoreagent.omnirexfloralabs.com/llms-full.txt` | Single-file Markdown ingest for long-context models and offline indexing |
+| **Repo Map (`AGENTS.md`)** | `AGENTS.md` at repo root | Package locations, guard tests, and CI commands inside the repository |
 
-Good prompts:
+## Connect your coding agent
+
+Pick your tool below to attach the Hosted Docs MCP server and docs index:
+
+<Tabs>
+  <Tab title="Claude Code">
+    Register the Hosted Docs MCP server once from your terminal:
+
+    ```bash
+    claude mcp add --transport http omnicoreagent-docs https://docs-omnicoreagent.omnirexfloralabs.com/mcp
+    ```
+
+    Optionally reference the docs index and repo map in your project's
+    `CLAUDE.md` so every session checks current APIs first:
+
+    ```text
+    OmniCoreAgent docs index: https://docs-omnicoreagent.omnirexfloralabs.com/llms.txt
+    Query the omnicoreagent-docs MCP server before writing OmniCoreAgent code.
+    Use LLM_API_KEY as the only model API key env var and keep governance_config enabled.
+    ```
+  </Tab>
+
+  <Tab title="Cursor">
+    Add the Hosted Docs MCP server to `.cursor/mcp.json` (project) or
+    `~/.cursor/mcp.json` (global):
+
+    ```json
+    {
+      "mcpServers": {
+        "omnicoreagent-docs": {
+          "url": "https://docs-omnicoreagent.omnirexfloralabs.com/mcp"
+        }
+      }
+    }
+    ```
+
+    You can also index `https://docs-omnicoreagent.omnirexfloralabs.com/llms.txt`
+    under **Cursor Settings > Features > Docs**, then tag `@OmniCoreAgent` in
+    Composer or Chat, or open any page directly from the contextual menu in the
+    docs header.
+  </Tab>
+
+  <Tab title="Antigravity">
+    Add the Hosted Docs MCP server in your Antigravity MCP server configuration:
+
+    ```json
+    {
+      "mcpServers": {
+        "omnicoreagent-docs": {
+          "serverUrl": "https://docs-omnicoreagent.omnirexfloralabs.com/mcp"
+        }
+      }
+    }
+    ```
+
+    When working inside a workspace that uses OmniCoreAgent, add `AGENTS.md` (or
+    point your workspace rules at
+    `https://docs-omnicoreagent.omnirexfloralabs.com/llms.txt`) so Antigravity
+    reads the exact `PolicyRule`, WAL, and ATIF v2.0 contracts before editing
+    files.
+  </Tab>
+
+  <Tab title="Codex">
+    Register the Hosted Docs MCP server in `~/.codex/config.toml`:
+
+    ```toml
+    [mcp_servers.omnicoreagent_docs]
+    url = "https://docs-omnicoreagent.omnirexfloralabs.com/mcp"
+    ```
+
+    Codex reads `AGENTS.md` automatically at the repository root. For external
+    apps built with OmniCoreAgent, mention
+    `https://docs-omnicoreagent.omnirexfloralabs.com/llms.txt` in your repo's
+    `AGENTS.md` so Codex pulls current v0.8.0 APIs.
+  </Tab>
+
+  <Tab title="Windsurf">
+    Add the Hosted Docs MCP server to `~/.codeium/windsurf/mcp_config.json`:
+
+    ```json
+    {
+      "mcpServers": {
+        "omnicoreagent-docs": {
+          "serverUrl": "https://docs-omnicoreagent.omnirexfloralabs.com/mcp"
+        }
+      }
+    }
+    ```
+
+    Reference `https://docs-omnicoreagent.omnirexfloralabs.com/llms.txt` in
+    `.windsurfrules` when you want Cascade to verify `OmniCoreAgent` config keys
+    and telemetry exporters before generating code.
+  </Tab>
+</Tabs>
+
+## Copy-paste starter prompt for your coding agent
+
+Paste this prompt into Claude Code, Cursor, Antigravity, Codex, or Windsurf when
+scaffolding a new OmniCoreAgent service. It encodes the key runtime invariants
+so your agent produces working, governed code on the first pass:
 
 ```text
-Show me the smallest OmniCoreAgent with one local tool.
+Before writing any code, inspect https://docs-omnicoreagent.omnirexfloralabs.com/llms.txt
+(or query the omnicoreagent-docs MCP server) for current OmniCoreAgent v0.8.0 APIs.
+
+Build an OmniCoreAgent application in Python 3.12+ that follows these rules:
+1. Read the model API key exclusively from LLM_API_KEY and configure
+   model_config={"provider": "openai", "model": "gpt-6.1-terra"} (or my chosen model).
+2. Keep governance_config enabled with build_default_policy("interactive-dev") or stricter,
+   explicit PolicyRule allow/ask/deny rules for side-effecting tools, and a pre-call
+   model_cost_usd request budget.
+3. Use a durable MemoryRouter ("sql", "redis", or "mongodb") so per-tool WAL checkpoints
+   survive restarts and SIGKILL without repeating non-idempotent tool calls.
+4. Handle awaiting_approval and awaiting_budget return statuses cleanly using
+   agent.resolve_approval(...) and agent.resume(run_id).
+5. Configure native ATIF v2.0 telemetry with
+   telemetry_exporters=[{"destination": "atif", "output_dir": "./atif_runs"}]
+   (plus redis_url if live streaming is needed) and record delayed rewards with
+   agent.record_outcome(run_id, source=..., reward=..., label=...).
+6. Always call await agent.cleanup() on shutdown and verify imports against the installed
+   omnicoreagent package.
+
+My task is: <describe your agent, tools, and policy requirements here>
+```
+
+## Working inside the OmniCoreAgent repo
+
+If your coding agent is editing OmniCoreAgent itself, point it at `AGENTS.md`
+at the repository root ([AGENTS.md guide](/docs/core-concepts/agents-md)). It
+gives agents:
+
+- A package map of `src/omnicoreagent/` (`core/runtime/`, `governance/`, `sandbox/`, `core/telemetry/`, `serve/`, `harbor/`).
+- Exact CI commands (`uv sync --all-extras --all-groups --locked`, `ruff check`, and offline `pytest`).
+- Repository guard tests (`test_docs_code.py`, `test_docs_claims.py`, `test_complete_mediation.py`, `test_extras.py`) so generated changes pass CI cleanly.
+
+## Contextual actions on every docs page
+
+Every page in the documentation header exposes one-click actions for fast
+single-page workflows:
+
+- **Ask AI:** Query the published documentation directly from the docs header.
+- **Copy Markdown / View Markdown:** Copy one exact page as clean Markdown to paste into any chat or agent window.
+- **Open in Cursor, VS Code, ChatGPT, Claude, or Perplexity:** Send the active page straight into your editor or chat tool with full formatting intact.
+
+Example targeted prompts after opening a specific page:
+
+```text
+Search the omnicoreagent-docs MCP for AtifTelemetryExporter and show how to
+stream ATIF v2.0 events to Redis Streams while appending delayed outcomes.
 ```
 
 ```text
-Explain memory vs workspace vs task store.
+Using the Durable Runs page, add SQLite WAL checkpoint persistence and a
+resume handler for awaiting_approval to my existing agent.
 ```
 
 ```text
-Build an OmniServe API with auth and rate limiting.
+Turn the OmniServe docs page into a production deployment checklist with
+OMNICOREAGENT_SERVE_* auth, rate limiting, and Redis background workers.
 ```
 
-```text
-Which config enables context management and tool offload?
-```
-
-Ask AI should answer with the docs as source context. If a feature is not
-documented, verify in the source code or open an issue.
-
----
-
-## Copy Or View A Page As Markdown
-
-Use the contextual menu on any docs page to copy the page as Markdown or view
-the raw Markdown source. This is useful when you want to paste one exact docs
-page into ChatGPT, Claude, Perplexity, Cursor, or another coding agent.
-
-Best use cases:
-
-- explain one API surface
-- convert one example to your app
-- compare memory, workspace, and task-store behavior
-- ask for a migration checklist from a specific docs page
-
----
-
-## Use `/llms.txt`
-
-Mintlify publishes an AI-readable docs index at:
-
-```text
-https://docs-omnicoreagent.omnirexfloralabs.com/llms.txt
-```
-
-Use this when an AI tool asks for a documentation index or when you want to
-give a coding agent the full docs map before it starts changing code.
-
-Example prompt:
-
-```text
-Read the OmniCoreAgent llms.txt index, then show me the pages I need to build
-an agent with local tools, workspace files, and OmniServe.
-```
-
----
-
-## Use The Hosted Docs MCP
-
-Mintlify exposes the docs as an MCP server at:
-
-```text
-https://docs-omnicoreagent.omnirexfloralabs.com/mcp
-```
-
-Use this with an MCP-capable editor or agent when you want documentation search
-available as a tool instead of pasting pages manually.
-
-Ask your tool to search the docs MCP for exact topics:
-
-```text
-Search the OmniCoreAgent docs MCP for task store configuration and summarize
-the Redis, MongoDB, and SQL options.
-```
-
----
-
-## Use Cursor Or VS Code
-
-Use the contextual menu actions for Cursor or VS Code when you want the current
-docs page opened inside your editor context.
-
-Useful workflow:
-
-1. Open the docs page that matches your task.
-2. Send it to Cursor or VS Code from the contextual menu.
-3. Ask the editor agent to update your app using only that docs page and your
-   local source files.
-
-Example prompt:
-
-```text
-Using this OmniCoreAgent page, add a local tool registry to my existing agent
-without changing memory or workspace configuration.
-```
-
----
-
-## Use ChatGPT, Claude, Or Perplexity
-
-The contextual menu can open the current docs page in ChatGPT, Claude, or
-Perplexity. Use this when you want explanation, comparison, or planning around
-one specific docs page.
-
-Good prompts:
-
-```text
-Turn this OmniServe docs page into a deployment checklist for my FastAPI app.
-```
-
-```text
-Explain the difference between MemoryRouter, workspace storage, and background
-task store using only this OmniCoreAgent page.
-```
-
-```text
-Create a minimal support-agent example from this local tools guide.
-```
-
----
-
-## Where To Start
+## Where to start
 
 <CardGroup cols={2}>
-  <Card title="Quick Start" icon="bolt" href="/docs/getting-started/quickstart">
-    Run the smallest useful OmniCoreAgent.
+  <Card title="Quickstart" icon="bolt" href="/docs/getting-started/quickstart">
+    Run a governed, checkpointed agent with ATIF v2.0 export in two minutes.
   </Card>
-  <Card title="Configuration" icon="gear" href="/docs/how-to-guides/configuration">
-    Find environment variables and runtime config.
+  <Card title="Policies" icon="shield-check" href="/docs/core-concepts/policies">
+    Write allow, ask, and deny rules across local tools, MCP, shell, and network.
   </Card>
-  <Card title="Agent Harness" icon="layer-group" href="/docs/core-concepts/agent-harness">
-    Understand what OmniCoreAgent adds around the model.
+  <Card title="Durable runs" icon="rotate-right" href="/docs/core-concepts/durable-runs">
+    Configure per-tool WAL checkpoints and crash-safe resume across restarts.
   </Card>
-  <Card title="OmniServe" icon="server" href="/docs/how-to-guides/omniserve">
-    Serve an agent through REST and SSE.
+  <Card title="Outcomes & ATIF v2.0" icon="graduation-cap" href="/docs/how-to-guides/outcomes-and-training">
+    Emit native ATIF v2.0 streams, attach delayed rewards, and build RL records.
   </Card>
 </CardGroup>
