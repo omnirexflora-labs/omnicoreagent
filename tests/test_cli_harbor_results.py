@@ -174,3 +174,35 @@ def test_a_successful_runs_ordinary_ending_is_not_shown(tmp_path):
     printed = CliRunner().invoke(cli, ["harbor", "results", str(job)]).output
 
     assert "(stop)" not in printed
+
+
+def test_atif_v2_trajectory_jsonl_path_and_step_count_are_read(tmp_path):
+    job = tmp_path / "job"
+    shutil.copytree(FIXTURE, job)
+    agent_dir = job / PASSED / "agent"
+    legacy = agent_dir / "trajectory.json"
+    if legacy.exists():
+        legacy.unlink()
+    atif_v2 = agent_dir / "trajectory.atif.jsonl"
+    atif_v2.write_text(
+        "\n".join(
+            [
+                json.dumps({"type": "meta", "meta": {"schema_version": "ATIF-v2.0", "document_type": "trajectories"}}),
+                json.dumps(
+                    {
+                        "type": "trajectory",
+                        "trajectory_id": "traj_1",
+                        "trajectory": {"status": "completed", "final_metrics": {"total_steps": 6}},
+                    }
+                ),
+                json.dumps({"type": "step", "trajectory_id": "traj_1", "step": {"step_id": 1, "source": "user"}}),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    trial = _trials(summarize_job(job))[PASSED]
+
+    assert trial["trajectory"] == str(atif_v2)
+    assert trial["steps"] == 6

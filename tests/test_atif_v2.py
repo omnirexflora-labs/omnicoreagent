@@ -584,7 +584,18 @@ def test_atif_plugin_entry_point_and_harbor_v2_adapter_discovery(tmp_path):
     res2 = adapters.convert(events_out, traj_out, from_format="atif-e@2.0")
     assert res2.records_written > 0
     assert_strict_atif_v2(events_out)
-    assert_strict_atif_v2(traj_out)
+    traj_records = assert_strict_atif_v2(traj_out)
+    # Harbor 0.31+ converts via atif.adapters without a custom normalizer; canonical
+    # overlays must survive adapter import + default consolidation untouched.
+    actions_by_id = {
+        a["action_id"]: a
+        for r in traj_records
+        if r.get("type") == "step"
+        for a in (r["step"].get("actions") or [])
+    }
+    assert actions_by_id["call_exec_1"]["canonical"]["type"] == "shell_command"
+    assert actions_by_id["call_code_1"]["canonical"]["type"] == "script_exec"
+    assert actions_by_id["call_mcp_1"]["canonical"]["type"] == "mcp_tool"
 
 
 @pytest.mark.asyncio
@@ -644,4 +655,114 @@ async def test_atif_telemetry_exporter_and_delayed_outcome_hook(tmp_path):
     assert events_records[-1]["extension"]["namespace"] == OUTCOME_EXTENSION_NAMESPACE
     assert traj_records[-1]["extension"]["namespace"] == OUTCOME_EXTENSION_NAMESPACE
     assert traj_records[-1]["extension"]["data"]["reward"] == 1.0
+
+
+def test_cache_write_tokens_flow_from_llm_usage_into_atif_step_and_final_metrics(tmp_path):
+    from omnicoreagent.core.agents.llm_response import extract_response_usage
+    from omnicoreagent.core.telemetry.atif import write_atif_v2_bundle
+    from omnicoreagent.core.telemetry.models import (
+        ActorType,
+        TelemetryActor,
+        TelemetryEvent,
+        TelemetryTrace,
+        TelemetryTraceMetadata,
+        TraceStatus,
+    )
+    from omnicoreagent.core.telemetry.summary import summarize_trace
+
+    raw_response = {
+        "usage": {
+            "prompt_tokens": 1200,
+            "completion_tokens": 180,
+            "total_tokens": 1380,
+            "cache_creation_input_tokens": 640,
+            "prompt_tokens_details": {"cached_tokens": 320},
+        }
+    }
+    usage = extract_response_usage(raw_response)
+    assert usage is not None
+    assert usage.details["cached_input_tokens"] == 320
+    assert usage.details["cache_write_tokens"] == 640
+
+    model_actor = TelemetryActor(type=ActorType.MODEL, id="claude-sonnet-4-6")
+    trace = TelemetryTrace(
+        trace_id="trace_cache_write",
+        root_span_id="span_root",
+        run_id="run_cache_write",
+        session_id="sess_cache_write",
+        agent_id="cache-agent",
+        status=TraceStatus.COMPLETED,
+        metadata=TelemetryTraceMetadata(
+            agent_name="cache-agent",
+            model_provider="anthropic",
+            model="claude-sonnet-4-6",
+        ),
+        events=[
+            TelemetryEvent(
+                trace_id="trace_cache_write",
+                span_id="span_root",
+                event_type="model_call",
+                actor=model_actor,
+                metadata={"purpose": "agent_turn"},
+            ),
+            TelemetryEvent(
+                trace_id="trace_cache_write",
+                span_id="span_root",
+                event_type="model_response",
+                actor=model_actor,
+                metadata={
+                    "model_call": {
+                        "purpose": "agent_turn",
+                        "tokens": {
+                            "input": 1200,
+                            "output": 180,
+                            "total": 1380,
+                            "cached_input": 320,
+                            "cache_write": 640,
+                        },
+                        "estimated_cost_usd": 0.0042,
+                        "cost_source": "price_table",
+                        "latency_ms": 420.0,
+                    }
+                },
+            ),
+        ],
+    )
+    summary = summarize_trace(trace)
+    assert summary["tokens"]["cache_write"] == 640
+
+    traj_path = tmp_path / "cache_write.atif.jsonl"
+    write_atif_v2_bundle(trace, trajectory_path=traj_path)
+    records = assert_strict_atif_v2(traj_path)
+    traj_row = next(r for r in records if r["type"] == "trajectory")
+    final_metrics = traj_row["trajectory"]["final_metrics"]
+    assert final_metrics["total_cache_read_tokens"] == 320
+    assert final_metrics["total_cache_write_tokens"] == 640
+    assert final_metrics["total_llm_calls"] == 1
+    assert final_metrics["total_duration_ms"] >= 0
+
+
+def test_budget_halt_surfaces_runtime_status_in_governance_extension(tmp_path):
+    from omnicoreagent.core.telemetry.atif import GOVERNANCE_EXTENSION_NAMESPACE, write_atif_v2_bundle
+
+    budget_trace = {
+        "trajectory_version": "1",
+        "trace_id": "trace_budget_halt",
+        "run_id": "run_budget_halt",
+        "session_id": "sess_budget_halt",
+        "agent_id": "budget-agent",
+        "status": "awaiting_budget",
+        "started_at": "2026-12-23T10:00:00+00:00",
+        "ended_at": "2026-12-23T10:00:05+00:00",
+        "harness": {"agent_name": "budget-agent", "model": {"provider": "openai", "model": "gpt-6.1-terra"}},
+        "steps": [],
+    }
+    traj_path = tmp_path / "budget_halt.atif.jsonl"
+    write_atif_v2_bundle(budget_trace, trajectory_path=traj_path)
+    records = assert_strict_atif_v2(traj_path)
+    traj_row = next(r for r in records if r["type"] == "trajectory")
+    assert traj_row["trajectory"]["status"] == "running"
+    gov_ext = traj_row["trajectory"]["extensions"][GOVERNANCE_EXTENSION_NAMESPACE]
+    assert gov_ext["runtime_status"] == "awaiting_budget"
+
 

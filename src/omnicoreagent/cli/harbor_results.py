@@ -51,10 +51,43 @@ def _reward(verifier_result: Any) -> float | None:
     return None
 
 
+def _trajectory_path(trial_dir: Path) -> Path | None:
+    """Prefer native ATIF v2.0 `.atif.jsonl`, falling back to legacy `trajectory.json`."""
+    agent_dir = trial_dir / "agent"
+    for name in ("trajectory.atif.jsonl", "trajectory.json"):
+        candidate = agent_dir / name
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 def _steps(trajectory: Path) -> int | None:
     try:
-        document = json.loads(trajectory.read_text())
-    except (OSError, ValueError):
+        raw = trajectory.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    if trajectory.name.endswith(".jsonl"):
+        reported_steps = 0
+        counted_steps = 0
+        for line in raw.splitlines():
+            if not line.strip():
+                continue
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            rtype = record.get("type")
+            if rtype == "trajectory":
+                traj = record.get("trajectory") or {}
+                total = (traj.get("final_metrics") or {}).get("total_steps")
+                if isinstance(total, int) and total > 0:
+                    reported_steps += total
+            elif rtype == "step":
+                counted_steps += 1
+        return reported_steps or counted_steps or None
+    try:
+        document = json.loads(raw)
+    except ValueError:
         return None
     return (document.get("final_metrics") or {}).get("total_steps") or len(
         document.get("steps") or []
@@ -90,7 +123,7 @@ def summarize_trial(trial_dir: Path) -> dict[str, Any]:
     result = TrialResult.model_validate_json(result_path.read_text())
     agent = result.agent_result
     metadata = (agent.metadata if agent else None) or {}
-    trajectory = trial_dir / "agent" / "trajectory.json"
+    trajectory = _trajectory_path(trial_dir)
     entry.update(
         task=result.task_name,
         reward=_reward(result.verifier_result),
@@ -103,8 +136,8 @@ def summarize_trial(trial_dir: Path) -> dict[str, Any]:
         output_tokens=agent.n_output_tokens if agent else None,
         cache_tokens=agent.n_cache_tokens if agent else None,
         mcp_failed=list(metadata.get("omnicoreagent_mcp_failed") or []),
-        trajectory=str(trajectory) if trajectory.is_file() else None,
-        steps=_steps(trajectory) if trajectory.is_file() else None,
+        trajectory=str(trajectory) if trajectory is not None else None,
+        steps=_steps(trajectory) if trajectory is not None else None,
     )
     if result.started_at and result.finished_at:
         entry["duration_s"] = round((result.finished_at - result.started_at).total_seconds(), 1)
