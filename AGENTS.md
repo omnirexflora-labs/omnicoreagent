@@ -25,13 +25,16 @@ Everything is under `src/omnicoreagent/`.
 | `core/agents/` | the loop: steps, model calls, tool calls, the final answer | `base.py`, `llm_step.py`, `native_tools.py` |
 | `core/tools/` | local tools, the `execute` tool, code mode (Monty), result offloading | `local_tools_registry.py`, `code_mode.py` |
 | `core/telemetry/` | traces, the trajectory builder, stores, exporters, redaction | `recorder.py`, `trajectory.py` |
-| `core/memory_store/`, `core/workspace/` | session memory backends; the agent's files | |
+| `core/telemetry/atif/` | native ATIF v2.0 translator, `AtifTelemetryExporter`, `atif.adapters` plugin, Redis Streams publisher, append-only outcomes | `exporter.py`, `translator.py`, `adapter.py` |
+| `core/budgets.py` | atomic budget meters, pre-call holds, and stale-reservation release across memory, SQL, Redis, and MongoDB | |
+| `core/memory_store/`, `core/workspace/` | session memory backends; governed workspace files (`MEMORY.md`) and `ReflectionWorker` | |
 | `core/guardrails/`, `core/skills/`, `core/summarizer/` | prompt-injection guard; skills; context summaries | |
 | `core/credentials.py` | the runtime's own credentials, kept from the model and every record | |
 | `governance/` | policies (allow, ask, deny), approvals, budgets, capability descriptors | `defaults.py`, `capabilities.py` |
 | `sandbox/` | sandbox providers: Docker, E2B, Modal, Daytona, Vercel, HTTP, `local` | `base.py` |
 | `mcp_clients_connection/` | MCP client: transports, OAuth, reconnects | `client.py` |
-| `background/` | scheduled and manual background runs, task stores | |
+| `events/` | event-driven triggers: Redis Streams consumer groups, `EventRunBridge`, DLQ, `EventEnvelope` | `redis_trigger.py`, `bridge.py` |
+| `background/` | scheduled, manual, and event-driven background runs, task stores | |
 | `serve/` | OmniServe: the REST/SSE server and its CLI (`omniserve`) | |
 | `cli/` | the `omnicoreagent` CLI: `run` (headless) and `harbor` | `__init__.py`, `headless.py`, `harbor.py` |
 | `harbor/` | running this agent on Harbor / Terminal-Bench | `agent.py`, `trial.py` |

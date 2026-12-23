@@ -6,7 +6,7 @@ mode: 'custom'
 
 <div className="oca-hero-shell">
   <div style={{ textAlign: "center", maxWidth: "820px", margin: "0 auto" }}>
-    <span className="oca-eyebrow">Open-Source Python Agent Runtime · Python 3.12–3.14 · MIT</span>
+    <span className="oca-eyebrow">v0.8.0 · Open-Source Python Agent Runtime · Python 3.12–3.14 · MIT</span>
 
     <h1 style={{ fontSize: "clamp(2.25rem, 4.5vw, 3.35rem)", fontWeight: 800, lineHeight: 1.08, margin: "1.1rem 0 0.9rem" }}>Give your agent real work. <span className="oca-gradient-text">Keep control.</span></h1>
 
@@ -34,29 +34,29 @@ mode: 'custom'
 
   <div className="oca-kpi-grid">
     <a href="/docs/benchmarks" style={{ textDecoration: "none" }} className="oca-kpi-card">
-      <div className="oca-kpi-label">Terminal-Bench 2.0</div>
-      <div className="oca-kpi-value">90% vs 90%</div>
-      <div className="oca-kpi-sub">Zero accuracy tax on official ops tasks at +1.2¢/task governance overhead.</div>
-    </a>
-    <a href="/docs/benchmarks" style={{ textDecoration: "none" }} className="oca-kpi-card">
-      <div className="oca-kpi-label">Governed Ops Suite</div>
+      <div className="oca-kpi-label">Governed Ops &amp; TB 2.0</div>
       <div className="oca-kpi-value">10/10 vs 2/10</div>
-      <div className="oca-kpi-sub">+80 pts pass rate over an ungoverned loop with 0 policy or secret violations.</div>
+      <div className="oca-kpi-sub">+80 pts pass rate with 0 policy or secret violations, and 90% parity on Terminal-Bench 2.0 (+1.2¢/task).</div>
     </a>
     <a href="/docs/core-concepts/durable-runs" style={{ textDecoration: "none" }} className="oca-kpi-card">
       <div className="oca-kpi-label">Real SIGKILL (-9)</div>
       <div className="oca-kpi-value">0 / 3 Dupes</div>
-      <div className="oca-kpi-sub">Per-tool WAL checkpoints never silently repeat non-idempotent side effects.</div>
+      <div className="oca-kpi-sub">Per-tool WAL checkpoints recover across process kills without repeating non-idempotent side effects.</div>
     </a>
     <a href="/docs/core-concepts/code-mode" style={{ textDecoration: "none" }} className="oca-kpi-card">
       <div className="oca-kpi-label">Monty Code Mode</div>
       <div className="oca-kpi-value">20× Cheaper</div>
-      <div className="oca-kpi-sub">$0.0064 vs $0.1283 on large-payload triage with mid-script approvals.</div>
+      <div className="oca-kpi-sub">$0.0064 vs $0.1283 on large-payload triage with mid-script policy gates and approvals.</div>
+    </a>
+    <a href="/docs/how-to-guides/outcomes-and-training" style={{ textDecoration: "none" }} className="oca-kpi-card">
+      <div className="oca-kpi-label">Native ATIF v2.0</div>
+      <div className="oca-kpi-value">Harbor 0.31+ &amp; ACC</div>
+      <div className="oca-kpi-sub">Dual .atif-e.jsonl streams, Redis Streams, delayed rewards, and Google Agent Command Center.</div>
     </a>
   </div>
 
   <div style={{ margin: "2.25rem 0" }}>
-    <Frame caption="How one run flows through OmniCoreAgent: policy, pre-call budget holds, sandboxes, per-tool WAL checkpoints, and full trajectories.">
+    <Frame caption="How one run flows through OmniCoreAgent: policy, pre-call budget holds, sandboxes, per-tool WAL checkpoints, and native ATIF v2.0 trajectories.">
       <img
         className="block dark:hidden"
         src="/assets/how-a-run-works-light.svg"
@@ -75,23 +75,23 @@ mode: 'custom'
     <div className="oca-section-lead">OmniCoreAgent includes the complete <strong>harness</strong> around the model (tools, MCP, Monty code mode, skills, workspace memory, sub-agents) and builds the production control plane directly into the loop. <a href="/docs/core-concepts/how-it-fits-together">Walk one run end to end →</a></div>
     <CardGroup cols={2}>
       <Card title="Control before every action" icon="shield-check" href="/docs/core-concepts/policies">
-        Every tool, MCP server, sandbox command, and network request is checked against a hashed policy (<code>allow</code>, <code>ask</code>, <code>deny</code>) and held against pre-call dollar/token budgets before execution.
+        Every tool, MCP server, sandbox command, and network request is checked against a hashed policy (<code>allow</code>, <code>ask</code>, <code>deny</code>) and held against atomic pre-call dollar and token budgets before execution.
       </Card>
       <Card title="Crash-safe durable runs" icon="rotate" href="/docs/core-concepts/durable-runs">
-        Runs pause for human approvals or budget top-ups and survive <code>SIGKILL (-9)</code> across restarts using per-tool write-ahead logging—never silently repeating non-idempotent actions.
+        Runs pause for human sign-off or budget grants and survive <code>SIGKILL (-9)</code> across restarts using per-tool write-ahead logging, keeping non-idempotent actions strictly once.
       </Card>
       <Card title="Governed operational memory" icon="brain" href="/docs/core-concepts/workspace-memory">
-        Opt-in <code>MEMORY.md</code> and <code>memory/*.md</code> protected against OWASP ASI06 prompt-injection poisoning, consolidated automatically by a nightly <code>ReflectionWorker</code> behind developer approval.
+        Opt-in <code>MEMORY.md</code> and <code>memory/*.md</code> protected against OWASP ASI06 prompt-injection poisoning, consolidated by a nightly <code>ReflectionWorker</code> behind developer approval.
       </Card>
-      <Card title="Every step on the record" icon="magnifying-glass-chart" href="/docs/how-to-guides/read-a-run">
-        Redacted step-by-step trajectories, delayed <code>record_outcome</code> rewards, <code>training_records</code>, and export to OTLP, LangSmith, Opik, JSONL, and native ATIF v2.0 (Harbor &amp; RL).
+      <Card title="Native ATIF v2.0, Harbor 0.31+ &amp; ACC" icon="magnifying-glass-chart" href="/docs/how-to-guides/outcomes-and-training">
+        Stream <code>.atif-e.jsonl</code> events to disk or Redis Streams, append delayed <code>record_outcome</code> rewards without mutating trajectories, and inspect runs in Harbor 0.31+, Google Agent Command Center, OTLP, LangSmith, or Opik.
       </Card>
     </CardGroup>
   </div>
 
   <div style={{ margin: "3rem 0" }}>
     <h2>See it handle a live incident</h2>
-    <div className="oca-section-lead">Watch the <a href="https://github.com/omnirexflora-labs/omnicoreagent-steward-demo">Autonomous Breach Containment Steward</a> run end to end—Redis Streams DLQ + deduplication, Monty <code>run_code</code> over 10,000 log lines, a compromised MCP server blocked by policy, a pre-action <code>ASK</code> gate with live override, and real OS <code>SIGKILL (-9)</code> recovery with zero duplicate key rotations.</div>
+    <div className="oca-section-lead">Watch the <a href="https://github.com/omnirexflora-labs/omnicoreagent-steward-demo">Autonomous Breach Containment Steward</a> run end to end: Redis Streams DLQ with deduplication, Monty <code>run_code</code> over 10,000 log lines, a compromised MCP server blocked by policy, a pre-action <code>ASK</code> gate with live override, and real OS <code>SIGKILL (-9)</code> recovery with zero duplicate key rotations.</div>
     <Tabs>
       <Tab title="Live Terminal Demo">
         <Frame caption="Autonomous Breach Containment Steward running locally on OmniCoreAgent.">
@@ -113,8 +113,8 @@ mode: 'custom'
   </div>
 
   <div style={{ margin: "3rem 0" }}>
-    <h2>Feel the difference in 35 lines</h2>
-    <div className="oca-section-lead">One agent with a pre-action <code>ask</code> policy gate, a pre-held <code>$0.25</code> dollar budget, human argument override on resume, and a trace-backed outcome:</div>
+    <h2>Feel the difference in code</h2>
+    <div className="oca-section-lead">Switch between a governed approval run with a pre-held <code>$0.25</code> budget and a native ATIF v2.0 pipeline streaming to Redis Streams, Harbor 0.31+, and Google Agent Command Center.</div>
     <CodeGroup>
     ```python Governed refund (Python)
     import asyncio
@@ -142,7 +142,7 @@ mode: 'custom'
     agent = OmniCoreAgent(
         name="support",
         system_instruction="You handle order refunds using the tools. Answer in plain text.",
-        model_config={"provider": "openai", "model": "gpt-5.4-mini"},
+        model_config={"provider": "openai", "model": "gpt-6.1-terra"},
         local_tools=tools,
         agent_config={
             "governance_config": {
@@ -177,11 +177,60 @@ mode: 'custom'
 
     asyncio.run(main())
     ```
+    ```python ATIF v2.0 + Outcomes (Python)
+    import asyncio
+    from omnicoreagent import OmniCoreAgent
+
+    agent = OmniCoreAgent(
+        name="triage",
+        system_instruction="Summarize incidents clearly in plain text.",
+        model_config={"provider": "openai", "model": "gpt-6.1-terra"},
+        telemetry_exporters=[
+            {
+                "destination": "atif",
+                "output_dir": "./atif_runs",
+                "redis_url": "redis://localhost:6379/0",
+            }
+        ],
+    )
+
+    async def main():
+        result = await agent.run("Check API latency spikes.", session_id="ops-42")
+        # Append a delayed reward without mutating the original ATIF v2.0 trajectory.
+        await agent.record_outcome(
+            result["run_id"], source="pagerduty", reward=1.0, label="mitigated"
+        )
+        # Export a consolidated bundle for Harbor 0.31+ or Google ACC (agents-cli ui).
+        await agent.export_run_atif(
+            result["run_id"],
+            events_path="./atif_runs/ops-42.atif-e.jsonl",
+            trajectory_path="./atif_runs/ops-42.atif.jsonl",
+        )
+        await agent.cleanup()
+
+    asyncio.run(main())
+    ```
     ```text Output
     awaiting_approval issue_refund {'order_id': '1042', 'amount': 42}
     success Refunded order 1042 for $30.
     ```
     </CodeGroup>
+  </div>
+
+  <div style={{ margin: "3rem 0" }}>
+    <h2>Built for humans and coding agents</h2>
+    <div className="oca-section-lead">Give Claude Code, Cursor, Antigravity, Codex, or Windsurf exact OmniCoreAgent APIs on the first try using machine-readable docs indexes, the hosted Docs MCP server, and the repository map. <a href="/docs/getting-started/use-docs-with-ai-tools">Set up your coding agent →</a></div>
+    <CardGroup cols={3}>
+      <Card title="Hosted Docs MCP" icon="plug" href="/docs/getting-started/use-docs-with-ai-tools">
+        Connect <code>docs-omnicoreagent.omnirexfloralabs.com/mcp</code> to search live docs directly inside your editor or agent.
+      </Card>
+      <Card title="llms.txt &amp; llms-full.txt" icon="file-lines" href="/docs/getting-started/use-docs-with-ai-tools">
+        Point any coding agent at <code>/llms.txt</code> or <code>/llms-full.txt</code> before it writes policies, WAL stores, or ATIF exporters.
+      </Card>
+      <Card title="AGENTS.md Repo Map" icon="compass" href="/docs/core-concepts/agents-md">
+        Package locations, test commands, and runtime conventions structured for coding agents working in the codebase.
+      </Card>
+    </CardGroup>
   </div>
 
   <div style={{ margin: "3rem 0 1rem" }}>
@@ -221,13 +270,13 @@ mode: 'custom'
             Redis Streams consumer groups, deduplication, DLQ, and streaming.
           </Card>
           <Card title="OmniServe" icon="server" href="/docs/how-to-guides/omniserve">
-            Production REST & SSE server with auth, rate limits, and replicas.
+            Production REST &amp; SSE server with auth, rate limits, and replicas.
           </Card>
           <Card title="Stores & scale" icon="database" href="/docs/how-to-guides/stores-and-scale">
             SQLite, PostgreSQL, Redis, MongoDB, S3, and R2 backends.
           </Card>
           <Card title="Headless CI & Harbor" icon="terminal" href="/docs/how-to-guides/harbor">
-            Run headless in CI or benchmark on Harbor & Terminal-Bench.
+            Run headless in CI or benchmark on Harbor 0.31+ and Terminal-Bench.
           </Card>
         </CardGroup>
       </Tab>
@@ -246,10 +295,10 @@ mode: 'custom'
             Parallel workers with narrower models, tools, and policies.
           </Card>
           <Card title="Observability" icon="chart-line" href="/docs/how-to-guides/observability">
-            Read-a-run trajectories, OTLP, LangSmith, Opik, and JSONL.
+            Native ATIF v2.0, Redis Streams, OTLP, LangSmith, Opik, and JSONL.
           </Card>
           <Card title="Outcomes & training" icon="graduation-cap" href="/docs/how-to-guides/outcomes-and-training">
-            Attach delayed rewards and read finished runs as training records.
+            Append delayed rewards and export runs for RL, Harbor 0.31+, and Google ACC.
           </Card>
         </CardGroup>
       </Tab>

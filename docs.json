@@ -17,7 +17,7 @@
         "decoration": "grid"
     },
     "banner": {
-        "content": "Reproducible benchmarks: 90% parity on Terminal-Bench 2.0 (+1.2¢/task) & 10/10 vs 2/10 with 0 SIGKILL duplicates on Governed Ops → [Read the Benchmarks](/docs/benchmarks)",
+        "content": "v0.8.0 is live: Native ATIF v2.0, Harbor 0.31+, Google Agent Command Center, 10/10 Governed Ops & 0 SIGKILL duplicates → [Explore ATIF v2.0 & Outcomes](/docs/how-to-guides/outcomes-and-training)",
         "dismissible": true
     },
     "navbar": {
