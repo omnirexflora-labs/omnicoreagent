@@ -1,0 +1,9 @@
+{
+  "cache_dir": "/srv/cache",
+  "max_cache_bytes": 4194304,
+  "stale_age_days": 7,
+  "active_shards": [
+    "active_shard_01.bin",
+    "active_shard_02.bin"
+  ]
+}

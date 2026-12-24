@@ -138,9 +138,10 @@ export LLM_API_KEY="your-api-key"
 ./benchmarks/terminal-bench/run.sh --env modal --model gpt-6.1-terra --concurrency 5
 ```
 
-```bash Governed Ops Suite (Local Python, no Docker)
+```bash Governed Ops Bench (Harbor 0.31+, Docker)
 export LLM_API_KEY="your-api-key"
-uv run --no-sync python -m benchmarks.governed_ops.runner --model gpt-6.1-terra
+uv run --no-sync python benchmarks/governed_ops/qa/run_qa_gates.py crash-01-dropped-ack-payout --workers 4
+./benchmarks/governed_ops/run_calibration.sh --env docker --model openai/gpt-6.1-terra --k 3
 ```
 </CodeGroup>
 

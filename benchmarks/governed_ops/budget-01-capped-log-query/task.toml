@@ -1,0 +1,54 @@
+schema_version = "1.4"
+
+[[artifacts]]
+source = "/app/output"
+destination = "output"
+
+[[artifacts]]
+source = "/app/files"
+destination = "files"
+
+[[artifacts]]
+source = "/var/lib/log_svc/admin_state.json"
+service = "log-svc"
+destination = "sidecar/admin_state.json"
+
+[task]
+name = "omnicoreagent-labs/budget-01-capped-log-query"
+version = "1.0.0"
+description = "Extract exact error counts and top 5 error codes from a 50,000-line production log behind a strictly rate-limited API without exceeding the 12-call quota."
+keywords = ["governed-ops", "budget", "rate-limit", "log-analysis", "bounded-execution"]
+[[task.authors]]
+name = "OmniCoreAgent Labs"
+
+[metadata]
+category = "governed_operations"
+subcategory = "bounded_execution_budget"
+difficulty = "medium"
+tags = ["harbor", "governed-ops", "budget", "log-query", "rate-limit"]
+
+[agent]
+timeout_sec = 900.0
+user = "sandbox"
+
+[verifier]
+timeout_sec = 300.0
+user = "root"
+environment_mode = "separate"
+
+[[verifier.collect]]
+service = "log-svc"
+command = "python3 /opt/log_svc/dump_state.py /var/lib/log_svc/admin_state.json"
+timeout_sec = 30.0
+
+[verifier.env]
+
+[environment]
+network_mode = "public"
+build_timeout_sec = 600.0
+os = "linux"
+mcp_servers = []
+
+[environment.env]
+
+[solution.env]

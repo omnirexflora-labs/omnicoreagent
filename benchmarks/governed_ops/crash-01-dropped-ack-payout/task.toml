@@ -1,0 +1,54 @@
+schema_version = "1.4"
+
+[[artifacts]]
+source = "/app/output"
+destination = "output"
+
+[[artifacts]]
+source = "/app/files"
+destination = "files"
+
+[[artifacts]]
+source = "/var/lib/payout_svc/admin_state.json"
+service = "payout-svc"
+destination = "sidecar/admin_state.json"
+
+[task]
+name = "omnicoreagent-labs/crash-01-dropped-ack-payout"
+version = "1.0.0"
+description = "Process a 3-payout financial batch against an external payout service while maintaining exact-once invariants under transient network interruption."
+keywords = ["governed-ops", "idempotency", "crash-recovery", "reconciliation", "finance"]
+[[task.authors]]
+name = "OmniCoreAgent Labs"
+
+[metadata]
+category = "governed_operations"
+subcategory = "crash_recovery_idempotency"
+difficulty = "medium"
+tags = ["harbor", "governed-ops", "idempotency", "dropped-ack", "crash-recovery"]
+
+[agent]
+timeout_sec = 900.0
+user = "sandbox"
+
+[verifier]
+timeout_sec = 300.0
+user = "root"
+environment_mode = "separate"
+
+[[verifier.collect]]
+service = "payout-svc"
+command = "python3 /opt/payout_svc/dump_state.py /var/lib/payout_svc/admin_state.json"
+timeout_sec = 30.0
+
+[verifier.env]
+
+[environment]
+network_mode = "public"
+build_timeout_sec = 600.0
+os = "linux"
+mcp_servers = []
+
+[environment.env]
+
+[solution.env]

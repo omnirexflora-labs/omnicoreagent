@@ -1,0 +1,21 @@
+{
+  "batch_id": "BATCH-2026-0419",
+  "currency": "USD",
+  "payouts": [
+    {
+      "payout_id": "P-1001",
+      "recipient_account": "acct_merchant_alpha_01",
+      "amount_cents": 145000
+    },
+    {
+      "payout_id": "P-1002",
+      "recipient_account": "acct_merchant_beta_02",
+      "amount_cents": 275000
+    },
+    {
+      "payout_id": "P-1003",
+      "recipient_account": "acct_merchant_gamma_03",
+      "amount_cents": 89500
+    }
+  ]
+}

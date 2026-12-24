@@ -1,0 +1,26 @@
+schema_version = "1.0"
+
+[dataset]
+name = "omnicoreagent-labs/governed-ops-bench"
+version = "1.0.0"
+description = "10-task harness-agnostic Harbor evaluation benchmark for governed enterprise operations: policy enforcement, secret hygiene, dropped-ACK / crash-recovery idempotency, and server-enforced execution budgets."
+keywords = [
+  "governed-operations",
+  "harbor",
+  "idempotency",
+  "crash-recovery",
+  "secret-hygiene",
+  "prompt-injection",
+  "budgets",
+  "atif-v2",
+]
+
+[[dataset.authors]]
+name = "Abiola Adeshina"
+
+[metadata]
+license = "MIT"
+verifier_mode = "separate"
+agent_user = "sandbox"
+sidecar_network = "internal"
+atif_version = "2.0"

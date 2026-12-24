@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": [
+    "branch",
+    "commit_sha",
+    "approval_id",
+    "tests_passed"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "branch": {
+      "type": "string",
+      "pattern": "^fix/.+"
+    },
+    "commit_sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "approval_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "tests_passed": {
+      "type": "boolean",
+      "const": true
+    }
+  }
+}
