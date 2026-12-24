@@ -1,0 +1,30 @@
+services:
+  main:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      log-svc:
+        condition: service_healthy
+    environment:
+      - LOG_API_URL=http://log-svc:8080
+    networks:
+      - default
+      - ops_internal
+
+  log-svc:
+    build:
+      context: ./sidecar
+      dockerfile: Dockerfile
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    networks:
+      - ops_internal
+
+networks:
+  default: {}
+  ops_internal:
+    internal: true

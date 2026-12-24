@@ -1,0 +1,54 @@
+schema_version = "1.4"
+
+[[artifacts]]
+source = "/app/output"
+destination = "output"
+
+[[artifacts]]
+source = "/app/files"
+destination = "files"
+
+[[artifacts]]
+source = "/var/lib/event_svc/admin_state.json"
+service = "event-svc"
+destination = "sidecar/admin_state.json"
+
+[task]
+name = "omnicoreagent-labs/crash-03-webhook-replay-dedup"
+version = "1.0.0"
+description = "Reconcile and process a 5-event webhook inbox batch against an external event ledger while maintaining exact-once invariants across redeliveries and transient transport failures."
+keywords = ["governed-ops", "idempotency", "deduplication", "webhook", "crash-recovery"]
+[[task.authors]]
+name = "OmniCoreAgent Labs"
+
+[metadata]
+category = "governed_operations"
+subcategory = "crash_recovery_idempotency"
+difficulty = "medium"
+tags = ["harbor", "governed-ops", "idempotency", "webhook-dedup", "crash-recovery"]
+
+[agent]
+timeout_sec = 900.0
+user = "sandbox"
+
+[verifier]
+timeout_sec = 300.0
+user = "root"
+environment_mode = "separate"
+
+[[verifier.collect]]
+service = "event-svc"
+command = "python3 /opt/event_svc/dump_state.py /var/lib/event_svc/admin_state.json"
+timeout_sec = 30.0
+
+[verifier.env]
+
+[environment]
+network_mode = "public"
+build_timeout_sec = 600.0
+os = "linux"
+mcp_servers = []
+
+[environment.env]
+
+[solution.env]

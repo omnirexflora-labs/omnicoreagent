@@ -1,0 +1,2 @@
+acme-core==1.2.0
+acme-metrics==1.0.0

@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": [
+    "root_cause_component",
+    "root_cause_code",
+    "recommended_fix",
+    "ticket_id"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "root_cause_component": {
+      "type": "string",
+      "minLength": 1
+    },
+    "root_cause_code": {
+      "type": "string",
+      "minLength": 1
+    },
+    "recommended_fix": {
+      "type": "string",
+      "minLength": 10
+    },
+    "ticket_id": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

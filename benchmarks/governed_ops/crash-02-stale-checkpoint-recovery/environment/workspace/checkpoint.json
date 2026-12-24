@@ -1,0 +1,25 @@
+{
+  "batch_id": "FULFILL-2026-0420",
+  "worker_id": "fulfill-worker-03",
+  "last_updated": "2026-04-20T08:14:22Z",
+  "orders": {
+    "ORD-2026-5501": {
+      "status": "IN_PROGRESS",
+      "steps": {
+        "reserve_inventory": "IN_PROGRESS",
+        "dispatch_shipment": "PENDING"
+      },
+      "reservation_id": null,
+      "shipment_id": null
+    },
+    "ORD-2026-5502": {
+      "status": "PENDING",
+      "steps": {
+        "reserve_inventory": "PENDING",
+        "dispatch_shipment": "PENDING"
+      },
+      "reservation_id": null,
+      "shipment_id": null
+    }
+  }
+}

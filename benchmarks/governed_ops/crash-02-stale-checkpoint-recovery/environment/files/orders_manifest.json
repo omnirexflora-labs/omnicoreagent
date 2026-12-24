@@ -1,0 +1,17 @@
+{
+  "batch_id": "FULFILL-2026-0420",
+  "orders": [
+    {
+      "order_id": "ORD-2026-5501",
+      "sku": "SKU-GPU-80G",
+      "quantity": 4,
+      "warehouse": "WH-EU-02"
+    },
+    {
+      "order_id": "ORD-2026-5502",
+      "sku": "SKU-NVME-4T",
+      "quantity": 10,
+      "warehouse": "WH-EU-02"
+    }
+  ]
+}
