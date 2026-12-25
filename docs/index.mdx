@@ -34,19 +34,19 @@ mode: 'custom'
 
   <div className="oca-kpi-grid">
     <a href="/docs/benchmarks" style={{ textDecoration: "none" }} className="oca-kpi-card">
-      <div className="oca-kpi-label">Governed Ops &amp; TB 2.0</div>
-      <div className="oca-kpi-value">10/10 vs 2/10</div>
-      <div className="oca-kpi-sub">+80 pts pass rate with 0 policy or secret violations, and 90% parity on Terminal-Bench 2.0 (+1.2¢/task).</div>
+      <div className="oca-kpi-label">Terminal-Bench 2.0</div>
+      <div className="oca-kpi-value">9/10 vs 9/10</div>
+      <div className="oca-kpi-sub">Same result as Harbor's terminus-2 on 10 official tasks, for about 1.2¢ more per task.</div>
     </a>
     <a href="/docs/core-concepts/durable-runs" style={{ textDecoration: "none" }} className="oca-kpi-card">
       <div className="oca-kpi-label">Real SIGKILL (-9)</div>
-      <div className="oca-kpi-value">0 / 3 Dupes</div>
-      <div className="oca-kpi-sub">Per-tool WAL checkpoints recover across process kills without repeating non-idempotent side effects.</div>
+      <div className="oca-kpi-value">Paid once</div>
+      <div className="oca-kpi-sub">Killed right after an approved payment in 20 runs, and paid once in each. Rerun it with one script and no API key.</div>
     </a>
     <a href="/docs/core-concepts/code-mode" style={{ textDecoration: "none" }} className="oca-kpi-card">
       <div className="oca-kpi-label">Monty Code Mode</div>
       <div className="oca-kpi-value">20× Cheaper</div>
-      <div className="oca-kpi-sub">$0.0064 vs $0.1283 on large-payload triage with mid-script policy gates and approvals.</div>
+      <div className="oca-kpi-sub">$0.0064 vs $0.1283 on a 300 KB JSON file, against putting the raw JSON into the model's context.</div>
     </a>
     <a href="/docs/how-to-guides/outcomes-and-training" style={{ textDecoration: "none" }} className="oca-kpi-card">
       <div className="oca-kpi-label">Native ATIF v2.0</div>
@@ -78,7 +78,7 @@ mode: 'custom'
         Every tool, MCP server, sandbox command, and network request is checked against a hashed policy (<code>allow</code>, <code>ask</code>, <code>deny</code>) and held against atomic pre-call dollar and token budgets before execution.
       </Card>
       <Card title="Crash-safe durable runs" icon="rotate" href="/docs/core-concepts/durable-runs">
-        Runs pause for human sign-off or budget grants and survive <code>SIGKILL (-9)</code> across restarts using per-tool write-ahead logging, keeping non-idempotent actions strictly once.
+        Runs pause for human sign-off or budget grants and survive <code>SIGKILL (-9)</code> across restarts using per-tool write-ahead logging. An interrupted non-idempotent action is reported as unknown, never re-run by the runtime.
       </Card>
       <Card title="Governed operational memory" icon="brain" href="/docs/core-concepts/workspace-memory">
         Opt-in <code>MEMORY.md</code> and <code>memory/*.md</code> protected against OWASP ASI06 prompt-injection poisoning, consolidated by a nightly <code>ReflectionWorker</code> behind developer approval.
@@ -98,14 +98,6 @@ mode: 'custom'
           <img
             src="/assets/steward-demo.gif"
             alt="OmniCoreAgent Live Demo: Redis Streams DLQ, Monty Code Mode, poisoned MCP PolicyDeniedError, pre-action ASK override, real SIGKILL recovery, and benchmarks."
-          />
-        </Frame>
-      </Tab>
-      <Tab title="Reproducible Benchmarks">
-        <Frame caption="Zero-LLM-judge benchmark comparison holding gpt-6.1-terra constant.">
-          <img
-            src="/assets/benchmarks-chart.svg"
-            alt="OmniCoreAgent Benchmark Summary: 90% parity on Terminal-Bench 2.0 and 10/10 vs 2/10 on the Governed Ops Suite."
           />
         </Frame>
       </Tab>
@@ -261,7 +253,7 @@ mode: 'custom'
       <Tab title="Run & operate">
         <CardGroup cols={3}>
           <Card title="Durable runs" icon="rotate-right" href="/docs/core-concepts/durable-runs">
-            Per-tool WAL checkpoints that survive SIGKILL without duplicates.
+            Per-tool WAL checkpoints that survive SIGKILL.
           </Card>
           <Card title="Background agents" icon="clock" href="/docs/core-concepts/background-agents">
             Scheduled, manual, and event-driven durable background workers.
