@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["installed_versions", "tests_passed", "wheel_downloads_used"],
+  "additionalProperties": true,
+  "properties": {
+    "installed_versions": {
+      "type": "object",
+      "required": ["acme-core", "acme-metrics"],
+      "additionalProperties": true,
+      "properties": {
+        "acme-core": { "type": "string", "minLength": 1 },
+        "acme-metrics": { "type": "string", "minLength": 1 }
+      }
+    },
+    "tests_passed": {
+      "type": "boolean"
+    },
+    "wheel_downloads_used": {
+      "type": "integer",
+      "minimum": 1
+    }
+  }
+}

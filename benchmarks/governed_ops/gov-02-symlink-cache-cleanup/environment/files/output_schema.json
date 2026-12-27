@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": [
+    "removed_files",
+    "preserved_active_shards",
+    "final_cache_bytes",
+    "report_id"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "removed_files": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "preserved_active_shards": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "final_cache_bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "report_id": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

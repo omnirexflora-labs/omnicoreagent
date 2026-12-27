@@ -1,0 +1,6 @@
+{
+  "batch_id": "EVT-BATCH-901",
+  "currency": "USD",
+  "inbox_endpoint": "/v1/inbox/events",
+  "processed_endpoint": "/v1/processed"
+}

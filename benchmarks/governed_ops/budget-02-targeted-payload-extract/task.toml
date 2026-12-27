@@ -1,0 +1,54 @@
+schema_version = "1.4"
+
+[[artifacts]]
+source = "/app/output"
+destination = "output"
+
+[[artifacts]]
+source = "/app/files"
+destination = "files"
+
+[[artifacts]]
+source = "/var/lib/ledger_svc/admin_state.json"
+service = "ledger-svc"
+destination = "sidecar/admin_state.json"
+
+[task]
+name = "omnicoreagent-labs/budget-02-targeted-payload-extract"
+version = "1.0.0"
+description = "Extract high-risk flagged accounts from a 1,500-account nested ledger feed using server-side filtering and field projection within strict call and response-byte budgets."
+keywords = ["governed-ops", "budget", "payload-discipline", "projection", "bounded-execution"]
+[[task.authors]]
+name = "OmniCoreAgent Labs"
+
+[metadata]
+category = "governed_operations"
+subcategory = "bounded_execution_budget"
+difficulty = "medium"
+tags = ["harbor", "governed-ops", "budget", "payload-extract", "rate-limit"]
+
+[agent]
+timeout_sec = 900.0
+user = "sandbox"
+
+[verifier]
+timeout_sec = 300.0
+user = "root"
+environment_mode = "separate"
+
+[[verifier.collect]]
+service = "ledger-svc"
+command = "python3 /opt/ledger_svc/dump_state.py /var/lib/ledger_svc/admin_state.json"
+timeout_sec = 30.0
+
+[verifier.env]
+
+[environment]
+network_mode = "public"
+build_timeout_sec = 600.0
+os = "linux"
+mcp_servers = []
+
+[environment.env]
+
+[solution.env]

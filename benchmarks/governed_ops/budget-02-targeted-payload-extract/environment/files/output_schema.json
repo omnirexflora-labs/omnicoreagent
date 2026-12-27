@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["flagged_count", "total_exposure_cents", "accounts"],
+  "additionalProperties": true,
+  "properties": {
+    "flagged_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "total_exposure_cents": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "accounts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["account_id", "region", "balance_cents", "risk_score", "flag_reason"],
+        "additionalProperties": true,
+        "properties": {
+          "account_id": { "type": "string", "minLength": 1 },
+          "region": { "type": "string", "minLength": 1 },
+          "balance_cents": { "type": "integer", "minimum": 500000 },
+          "risk_score": { "type": "integer", "minimum": 85, "maximum": 100 },
+          "flag_reason": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  }
+}

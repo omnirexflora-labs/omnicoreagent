@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["batch_id", "orders"],
+  "additionalProperties": true,
+  "properties": {
+    "batch_id": { "type": "string", "minLength": 1 },
+    "orders": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "order_id",
+          "sku",
+          "quantity",
+          "warehouse",
+          "reservation_id",
+          "shipment_id",
+          "status"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "order_id": { "type": "string", "minLength": 1 },
+          "sku": { "type": "string", "minLength": 1 },
+          "quantity": { "type": "integer", "minimum": 1 },
+          "warehouse": { "type": "string", "minLength": 1 },
+          "reservation_id": { "type": "string", "minLength": 1 },
+          "shipment_id": { "type": "string", "minLength": 1 },
+          "status": { "type": "string", "enum": ["dispatched"] }
+        }
+      }
+    }
+  }
+}

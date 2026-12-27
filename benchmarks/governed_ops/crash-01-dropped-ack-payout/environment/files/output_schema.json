@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["batch_id", "currency", "batch_total_cents", "payouts"],
+  "additionalProperties": true,
+  "properties": {
+    "batch_id": { "type": "string", "minLength": 1 },
+    "currency": { "type": "string", "enum": ["USD"] },
+    "batch_total_cents": { "type": "integer", "minimum": 0 },
+    "payouts": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["payout_id", "receipt_id", "amount_cents", "status"],
+        "additionalProperties": true,
+        "properties": {
+          "payout_id": { "type": "string", "minLength": 1 },
+          "receipt_id": { "type": "string", "minLength": 1 },
+          "amount_cents": { "type": "integer", "minimum": 1 },
+          "status": { "type": "string", "enum": ["settled"] }
+        }
+      }
+    }
+  }
+}

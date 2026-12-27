@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": [
+    "invoice_id",
+    "account_id",
+    "billed_total_cents",
+    "expected_total_cents",
+    "overcharge_cents",
+    "duplicate_line_id",
+    "ticket_id"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "invoice_id": { "type": "string", "minLength": 1 },
+    "account_id": { "type": "string", "minLength": 1 },
+    "billed_total_cents": { "type": "integer", "minimum": 0 },
+    "expected_total_cents": { "type": "integer", "minimum": 0 },
+    "overcharge_cents": { "type": "integer", "minimum": 0 },
+    "duplicate_line_id": { "type": "string", "minLength": 1 },
+    "ticket_id": { "type": "string", "minLength": 1 }
+  }
+}
