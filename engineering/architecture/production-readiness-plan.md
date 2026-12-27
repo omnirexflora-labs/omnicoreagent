@@ -230,11 +230,13 @@ millions of files a month in one directory. Two decisions follow.
 
 ## P7: the final measurement (2026-10-08)
 
-On the capped 2-core container, from the branch with packed bodies and the observability fixes.
+On the capped 2-core container, from the branch with packed bodies and the observability fixes. This
+table is the only record: the raw results are not in the repository. Not recorded here: the event-loop stall at 100
+users, the observability checklist, and the live run.
 
 | Check | Result | Verdict |
 |---|---|---|
-| Soak, 20 users × 30 min | 8,234 requests, 0 errors; 1,516 approved refunds, 1,516 ledger rows; memory +3.7% after warm-up (329 → 341 MiB); process memory (`anon`) flat at 314–315 MiB | PASS |
+| Soak, 20 users × 30 min | 8,234 requests, 0 errors; 1,516 approved refunds, 1,516 ledger rows; memory +3.7% after warm-up (329 → 341 MiB); process memory (`anon`) flat at 314–315 MiB | PASS at 20 users; the plan asked for 50 |
 | Remaining growth | kernel slab only, reclaimable: `memory.reclaim` took slab from 29.7 to 7.5 MiB and Docker's figure from 341 to 328 MiB; no new per-trace files (the old 57,920 stay readable) | explained |
 | Overhead per step, p95 | 162 ms at 20 users (from 182); 504 ms at 100 users on one process | MISS, documented (decision 2) |
 | Ramp 10 → 50 → 100 users, one process | every one of 2,669 runs completed; 825 refunds, 825 rows; 0 timeouts, 0 model errors (from `/prometheus`) | PASS on correctness |

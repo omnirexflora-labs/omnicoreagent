@@ -1,5 +1,9 @@
 # Governed Execution Specification
 
+This is the original design, from before 0.4.0. For what ships today, read
+`docs/core-concepts/policies.mdx`, `docs/core-concepts/approvals.mdx` and
+`docs/how-to-guides/sandbox-providers.mdx`.
+
 This specification defines the target behavior contract for OmniCoreAgent
 governed execution: policy, approvals, sandbox runtime integration, and
 authority-aware enforcement.

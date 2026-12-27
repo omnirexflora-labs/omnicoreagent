@@ -49,7 +49,8 @@ Forbidden public-doc substitutions:
 
 ## README Contract
 
-`README.md` must contain, in this order:
+This was the 0.4.0 layout; the README has changed since. `README.md` had to
+contain, in this order:
 
 1. logo/name/badges
 2. one-sentence positioning

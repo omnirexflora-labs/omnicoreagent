@@ -530,7 +530,7 @@ Behavior:
 
 | Tool | Behavior |
 |------|----------|
-| `read_artifact` | return full artifact content, or `Error: Artifact '<id>' not found. Check the artifact ID and try again.` |
+| `read_artifact` | return artifact content from `offset`, 32,000 characters by default and 64,000 at most, or `Error: Artifact '<id>' not found. Check the artifact ID and try again.` |
 | `tail_artifact` | return last `lines` lines, default `50`, or `Error: Artifact '<id>' not found.` |
 | `search_artifact` | return matching lines/context, or `Error: Artifact '<id>' not found.` |
 | `list_artifacts` | return current-session artifact ids, source tools, and tokens saved; if empty, return `No artifacts have been offloaded in this session.` |

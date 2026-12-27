@@ -769,8 +769,6 @@ Current remaining runtime internals:
 
 - direct workspace storage internals outside workspace command tools, artifact
   tools, offload, and background run workspace writes
-- approval telemetry paths that are reserved but not fully wired
-- durable telemetry stores beyond in-memory and JSONL
 
 ---
 

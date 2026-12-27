@@ -64,5 +64,6 @@ Postgres, the 2-core budget split as here, `least_conn`.
 
 The peak is 9.4/s against 5.5/s for one process on the same two cores: about
 1.7 times. Each replica's knee is about 24, so the pair bends at about 48.
-1,087 approved refunds made 1,087 ledger rows: each happened exactly once, across
-both replicas.
+In that run 1,087 approved refunds made 1,087 ledger rows across both replicas,
+with the fake model and an approval on each refund. The raw results are not in the
+repository.

@@ -136,7 +136,7 @@ Rules:
 
 - Omitting `task_store` selects `in_memory` for zero-config first-run UX.
 - `in_memory` is ephemeral and intended for local use, examples, and tests.
-- `sql` is the durable local SQLite backend for restart persistence.
+- `sql` is the durable SQL backend: SQLite by default, PostgreSQL for a shared store.
 - `redis` is the durable Redis backend for remote task-store state.
 - `mongodb` is the durable MongoDB backend for remote task-store state.
 - The manager uses one task store for its lifecycle.
@@ -151,15 +151,8 @@ Redis requirements:
   equivalent managed durability setting with an explicit acknowledged-write loss
   bound. RDB-only persistence is not sufficient for strict durable task state.
 - eviction policy must not evict task-store keys.
-- claim, transition, overlap, and schedule-advance operations must be serialized
-  by a backend lock before the state snapshot is read, mutated, and persisted.
-  The lock release must be token-checked so one worker cannot release another
-  worker's lock.
-- the backend lock carries a short lease (30 s by default; a long write
-  refreshes it) and acquisition waits out at least one full lease, so a lock
-  left by a process that died holding it delays the next process by at most
-  the lease and can never stop a restart. A lock still held after that names
-  how long its holder has left. The same holds for the MongoDB lock.
+- each write touches only its own records and is version-checked; no store-wide
+  lock is held.
 
 SQL requirements:
 
@@ -173,11 +166,8 @@ SQL requirements:
 MongoDB requirements:
 
 - deployments must use majority write concern for durable task state.
-- claim, transition, overlap, and schedule-advance operations must be serialized
-  by a backend lock document before the state snapshot is read, mutated, and
-  persisted.
-- lock acquisition must be token and expiry based so a dead worker does not hold
-  the store forever.
+- each write touches only its own records and is version-checked; no store-wide
+  lock is held.
 
 ---
 
@@ -521,6 +511,8 @@ Allowed statuses:
 queued
 claimed
 running
+awaiting_approval
+awaiting_budget
 retrying
 completed
 failed
@@ -1190,8 +1182,8 @@ The implementation satisfies this specification when:
 - `BackgroundAgentManager` uses `AbstractTaskStore` for all operational state.
 - `TaskStoreRouter` supports the shipped `in_memory`, `sql`, `redis`, and `mongodb` stores.
 - `sql` supports local SQLite durability.
-- `redis` supports durable Redis state through a serialized snapshot and backend lock.
-- `mongodb` supports durable MongoDB state through a serialized snapshot and lock document.
+- `redis` supports durable Redis state with one key per entity.
+- `mongodb` supports durable MongoDB state with one document per entity.
 - durable stores survive manager restart.
 - CI runs live Redis and MongoDB manager restart tests; backend-unavailable
   skips are local-development behavior only and must fail in CI.

@@ -42,7 +42,7 @@ print(f"Response tokens: {metrics['total_response_tokens']}")
 ```
 
 **Available Metrics**:
-- `total_requests` — Number of `agent.run()` calls
+- `total_requests` — Number of model calls (a run that uses a tool makes at least two)
 - `total_tokens` — Total tokens used (input + output)
 - `total_request_tokens` — Tokens sent to LLM
 - `total_response_tokens` — Tokens received from LLM
@@ -80,8 +80,8 @@ Set limits to prevent runaway request or token usage:
 
 ```python
 agent_config={
-    "request_limit": 100,        # Max requests per session
-    "total_tokens_limit": 50000, # Max tokens before stopping
+    "request_limit": 100,        # Max model calls per run
+    "total_tokens_limit": 50000, # Max tokens per run
     "max_steps": 10,             # Max reasoning loops
 }
 ```

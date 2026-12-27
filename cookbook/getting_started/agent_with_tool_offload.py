@@ -4,8 +4,8 @@ Agent with Tool Response Offloading
 This example demonstrates how OmniCoreAgent automatically offloads large tool
 responses to the file system, keeping only a preview in the LLM context.
 
-This pattern (inspired by Cursor and Anthropic engineering blogs) can reduce
-context overhead by up to 98% for tool-heavy agents!
+This pattern (inspired by Cursor and Anthropic engineering blogs) keeps one large
+tool result down to a short preview in the model's context.
 
 Key Benefits:
     - Large API responses don't bloat context window

@@ -15,7 +15,7 @@ OmniCoreAgent supports multiple LLM providers:
 
 Unified Configuration:
 Set `LLM_API_KEY` for the provider you are running. The cookbook defaults to
-OpenAI with `OMNICOREAGENT_MODEL=gpt-5.4-mini` so examples stay inexpensive.
+OpenAI's `gpt-5.6-luna`; set `OMNICOREAGENT_MODEL` to use another model.
 
 Build on: first_agent.py
 Next: agent_with_local_tools.py

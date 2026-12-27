@@ -133,7 +133,7 @@ recorder or store.
   in, which the resumed run re-does from its checkpoint; a completed tool is
   never run again, because its result was saved with it. The maintainer was
   offered 11 → 7; it is 11 → 8 for that reason, and the reason is the point.
-- **The durable telemetry store's in-memory mirror stays at 1,000 traces.**
+- **(Changed later: finished traces now move to an archive and leave memory.) At the time, the durable store's in-memory mirror stayed at 1,000 traces.**
   `JsonlTelemetryStore` keeps a copy of up to `memory_max_traces` finished
   traces in memory to serve reads and streams; it plateaus at roughly 150 MB
   per process and does not grow past that. Left as it is and documented here;

@@ -149,8 +149,8 @@ crash or a lost connection: `GET /runs?status=awaiting_approval`.
 - **`/prometheus`:** OmniServe's HTTP counters: requests in total, successes
   and errors, one counter per route (for example
   `omniserve_requests_run_sync_total`), active requests, and the request
-  duration (count, sum and average). It does not yet count runs, model calls,
-  tokens, cost, approvals or budgets; read those from the run and the trace.
+  duration as a histogram. It also counts runs, model calls, approvals and budget
+  refusals. Tokens and cost are in the run and the trace.
 
 ## The fake provider
 

@@ -20,8 +20,8 @@ It acts only on the containers of one Compose project (``--project``), found
 by label and named by service, and only on ``desk``, ``postgres``, ``redis``;
 the model's faults go through the fake provider's ``/_control``.
 
-The runtime does not resume a run whose process died: nothing calls
-``resume`` by itself. A person or a sweeper does. So after the fault the
+OmniServe's orphan sweep resumes a run whose process died. This harness can
+also act as a person on call. So after the fault the
 harness plays that operator (``--no-operator`` turns it off): it resumes
 runs whose lease has lapsed and decides refunds nobody decided. How many
 runs needed it is in the report, because it is the design's cost.

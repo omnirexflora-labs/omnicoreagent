@@ -27,7 +27,7 @@ async def main():
         agent_config={
             "guardrail_config": {
                 "strict_mode": True,  # Block all suspicious inputs
-                "sensitivity": 1.2,  # Higher = more sensitive
+                "sensitivity": 1.2,  # Scales the reported score; it does not change what is blocked
                 "enable_heuristic_analysis": True,
             }
         },
@@ -77,7 +77,7 @@ async def demo_guardrail_config():
             "strict_mode": True,
             "sensitivity": 1.2,
         },
-        "Monitoring Mode (Log but don't block)": {
+        "Less strict (still blocks likely attacks)": {
             "strict_mode": False,
             "sensitivity": 0.5,
         },

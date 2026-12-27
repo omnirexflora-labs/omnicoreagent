@@ -83,15 +83,15 @@ STEWARD_SSH= STEWARD_TOKEN=$OMNICOREAGENT_SERVE_AUTH_TOKEN python3 apps/steward/
 
 Each line the scenario prints is something a person would check by hand; a
 `FAIL` stops it. The trace of every run is at
-`GET /telemetry/runs/{run_id}/trace`, and every pull request the steward opens
-links the run that produced it.
+`GET /telemetry/runs/{run_id}/trace`, and the steward is told to name its run id in
+every pull request it opens.
 
 ## Budgets
 
 Deliberately low while proving, so the cap is hit early and seen: by default
 $1.00 a day for the whole steward and $0.20 per piece of work
 (`STEWARD_DAILY_USD`, `STEWARD_REQUEST_USD` in the env file; the P1 runs cost
-about $0.18 each, so from P2 on the proving deployment sets $5.00 and $1.00).
+about 2 to 8 cents each; the proving deployment set $5.00 and $1.00 from P2 on).
 A run that runs out pauses and waits for a top-up:
 `POST /runs/{run_id}/budget` with `{"decision": "grant", "amount": ..., "approver": ...}`,
 then `POST /runs/{run_id}/resume`.

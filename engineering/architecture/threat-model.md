@@ -129,7 +129,7 @@ Numbering follows the incident record.
   expires
   (`tests/test_run_suspend.py::test_an_unanswered_ask_pauses_the_run_and_nothing_unapproved_runs`,
   `tests/test_run_approvals.py::test_an_approval_applies_once_to_the_exact_request`).
-  A crashed run never repeats a completed call, and an interrupted call that is
+  A resumed run does not repeat a call whose result was saved, and an interrupted call that is
   not idempotent is reported, not re-run
   (`tests/test_run_recovery.py::test_a_killed_process_is_finished_by_another_without_repeating_side_effects`).
 
