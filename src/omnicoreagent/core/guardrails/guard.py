@@ -29,17 +29,19 @@ class PromptInjectionGuard:
         self.detection_engine = DetectionEngine(self.config)
         self.detection_stats = defaultdict(int)
 
-    def check(self, user_input: str) -> DetectionResult:
+    def check(self, user_input: str, *, max_length: int | None = None) -> DetectionResult:
         """
         Analyze input for prompt injection attempts.
 
         Args:
             user_input: The text to analyze
+            max_length: Used in place of ``max_input_length`` for a text whose
+                size is already bounded elsewhere, such as an instructions file
 
         Returns:
             DetectionResult: Structured analysis result
         """
-        result = self.detection_engine.analyze(user_input)
+        result = self.detection_engine.analyze(user_input, max_length=max_length)
 
         self.detection_stats[result.threat_level.value] += 1
         self.detection_stats["total_checks"] += 1
@@ -86,6 +88,20 @@ class PromptInjectionGuard:
     def add_custom_pattern(self, group: str, pattern: str, **kwargs):
         """Add custom detection pattern"""
         self.detection_engine.pattern_manager.add_pattern(group, pattern, **kwargs)
+
+
+def check_bounded_text(guardrail: Any, text: str) -> DetectionResult:
+    """Check a file that has a size limit of its own (AGENTS.md, MEMORY.md).
+
+    ``max_input_length`` bounds a user's message. Applied to these files, it
+    refused every one over 10,000 characters as "too long", well below the
+    limit that each documents, and the agent ran without it. The whole text is
+    checked, at whatever length its own limit let through.
+    """
+    limit = getattr(getattr(guardrail, "config", None), "max_input_length", None)
+    if limit is None or len(text) <= limit:
+        return guardrail.check(text)
+    return guardrail.check(text, max_length=len(text))
 
 
 def create_guard(

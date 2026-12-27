@@ -199,8 +199,7 @@ def build_tool_registry_artifact_tool(
                 f"• {a['id']}\n  Tool: {a['tool']}, Tokens saved: {a['tokens_saved']}\n"
             )
 
-        stats = offloader.get_stats()
-        lines.append(f"\nTotal tokens saved: {stats['tokens_saved']}")
+        lines.append(f"\nTotal tokens saved: {sum(a['tokens_saved'] for a in artifacts)}")
 
         return "\n".join(lines)
     setattr(list_artifacts, ARTIFACT_TOOL_MARKER, True)

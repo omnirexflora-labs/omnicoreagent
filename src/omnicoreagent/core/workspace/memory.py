@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from omnicoreagent.core.credentials import scrub_credentials
+from omnicoreagent.core.guardrails.guard import check_bounded_text
 from omnicoreagent.core.telemetry.redaction import TelemetryConfig, redact_sensitive_text
 
 DEFAULT_MEMORY_INDEX_FILE = "MEMORY.md"
@@ -229,7 +230,7 @@ def _read_governed_memory_file(
     )
 
     if guardrail is not None and clipped:
-        check = guardrail.check(clipped)
+        check = check_bounded_text(guardrail, clipped)
         if not getattr(check, "is_safe", True):
             return (
                 None,

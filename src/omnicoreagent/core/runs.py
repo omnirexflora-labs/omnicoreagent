@@ -163,6 +163,10 @@ class RunTracker:
         self.store = store
         self.run_id = run_id
         self.lease_seconds = lease_seconds
+        # The session this run's saved tool results belong to. A worker has a
+        # session of its own, but what it saves is its lead's to read.
+        lead = current_run()
+        self.artifact_session: str = lead.artifact_session if lead is not None else session_id
         # This process's claim on the run; a recovered run gets a new owner.
         self.owner = f"owner_{uuid4().hex}"
         # The owner stored when this tracker loaded the record (a resume),
@@ -212,6 +216,8 @@ class RunTracker:
             "created_at": _now(),
             "updated_at": None,
         }
+        if self.artifact_session != session_id:
+            self.record["artifact_session"] = self.artifact_session
 
     @classmethod
     def from_record(
@@ -228,6 +234,7 @@ class RunTracker:
             agent_version=record.get("agent_version"),
             lease_seconds=lease_seconds,
         )
+        tracker.artifact_session = record.get("artifact_session") or tracker.artifact_session
         tracker._version = record.pop("version")
         tracker._loaded_owner = record.get("owner")
         tracker.record = {

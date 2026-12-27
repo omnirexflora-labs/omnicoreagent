@@ -1729,10 +1729,9 @@ class OmniCoreAgent:
         next step boundary (or when a run that is interrupted or waiting for
         an approval resumes). A run waiting for a budget cannot be steered.
 
-        The message is user input: an initialized agent checks it with the
-        injection guardrail first, and a blocked message is never queued. A
-        process that only steers must call ``await agent.initialize()`` first,
-        or the message is queued unchecked.
+        The message is user input: it is checked with the injection guardrail
+        first, and a blocked message is never queued. An agent that has not
+        been initialized is initialized here, so the check is never skipped.
         """
         from omnicoreagent.core.runs import update_from_outside
         from uuid import uuid4
@@ -1744,6 +1743,10 @@ class OmniCoreAgent:
             raise LookupError(f"No run {run_id}")
         if record["status"] not in {"running", "awaiting_approval", "interrupted"}:
             raise ValueError(f"Run {run_id} is {record['status']}; it cannot be steered")
+        if not self._initialized:
+            # The guardrail is built when the agent initializes: a process
+            # that only steers queued the message unchecked.
+            await self.initialize()
         if self.guardrail is not None:
             check = self.guardrail.check(message)
             if not check.is_safe:

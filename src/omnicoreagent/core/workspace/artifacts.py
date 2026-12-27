@@ -57,6 +57,17 @@ class OffloadConfig:
         )
 
 
+def _current_owner() -> str | None:
+    """A digest of the session whose run is executing, or None outside a run
+    (an application calling the offloader itself, which may read anything)."""
+    from omnicoreagent.core.runs import current_run
+
+    run = current_run()
+    if run is None:
+        return None
+    return hashlib.sha256(str(run.artifact_session).encode("utf-8")).hexdigest()[:16]
+
+
 @dataclass
 class OffloadedResponse:
     """Represents an offloaded tool response."""
@@ -69,6 +80,8 @@ class OffloadedResponse:
     tool_name: str
     timestamp: str
     storage_key: str | None = None
+    # The session it belongs to (a digest); None when saved outside a run.
+    owner: str | None = None
 
     @property
     def context_message(self) -> str:
@@ -150,9 +163,9 @@ class ToolResponseOffloader:
         if not self.storage.exists(".gitignore"):
             self.storage.write_text(".gitignore", "*\n!.gitignore\n")
 
-    def _generate_artifact_id(self, tool_name: str, content: str) -> str:
+    def _generate_artifact_id(self, tool_name: str, content: str, owner: str | None = None) -> str:
         """Generate a unique but readable artifact ID."""
-        content_hash = hashlib.md5(content.encode()).hexdigest()[:8]
+        content_hash = hashlib.md5(f"{owner or ''}{content}".encode()).hexdigest()[:8]
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
 
         clean_name = "".join(c if c.isalnum() or c == "_" else "_" for c in tool_name)
@@ -238,7 +251,8 @@ class ToolResponseOffloader:
             response = self._privacy_filter.redact(response, boundary="workspace")
             metadata = self._privacy_filter.redact(metadata, boundary="workspace")
         self._ensure_storage_dir()
-        artifact_id = self._generate_artifact_id(tool_name, response)
+        owner = _current_owner()
+        artifact_id = self._generate_artifact_id(tool_name, response, owner)
 
         extension = self._detect_extension(response)
         filename = f"{artifact_id}{extension}"
@@ -258,6 +272,7 @@ class ToolResponseOffloader:
                 "original_tokens": original_tokens,
                 "original_bytes": len(response.encode("utf-8")),
                 "timestamp": timestamp,
+                "owner": owner,
                 "custom": metadata or {},
             }
             self.storage.write_text(
@@ -274,6 +289,7 @@ class ToolResponseOffloader:
             tool_name=tool_name,
             timestamp=timestamp,
             storage_key=filename,
+            owner=owner,
         )
 
         self._artifacts[artifact_id] = offloaded
@@ -311,8 +327,11 @@ class ToolResponseOffloader:
             artifact_id: The artifact ID to read
 
         Returns:
-            Full content string, or None if not found
+            Full content string, or None if not found. Inside a run, one that
+            belongs to another session is not found.
         """
+        if not self._may_read(artifact_id):
+            return None
         if artifact_id in self._artifacts:
             artifact = self._artifacts[artifact_id]
             storage_key = artifact.storage_key
@@ -325,6 +344,29 @@ class ToolResponseOffloader:
                 return self.storage.read_text(storage_key)
 
         return None
+
+    def _may_read(self, artifact_id: str) -> bool:
+        """Whether the run executing now may read this artifact: one agent can
+        serve many users, and an ID in one conversation must not open another's."""
+        reader = _current_owner()
+        if reader is None:
+            return True
+        if artifact_id.endswith(".meta"):
+            return False  # the note beside an artifact, not an artifact
+        known = self._artifacts.get(artifact_id)
+        owner = known.owner if known is not None else self._stored_owner(artifact_id)
+        return owner is None or owner == reader
+
+    def _stored_owner(self, artifact_id: str) -> str | None:
+        """The owner written beside an artifact by an earlier process. None for
+        one saved before owners were kept, or without ``include_metadata``."""
+        note = f"{artifact_id}.meta.json"
+        try:
+            if not self.storage.exists(note):
+                return None
+            return json.loads(self.storage.read_text(note)).get("owner")
+        except (ValueError, AttributeError):
+            return None
 
     def tail_artifact(self, artifact_id: str, lines: int = 50) -> Optional[str]:
         """
@@ -424,7 +466,9 @@ class ToolResponseOffloader:
         }
 
     def list_artifacts(self) -> list:
-        """List all artifacts in current session."""
+        """List the artifacts of the session whose run is executing; outside a
+        run, all that this agent has saved since it started."""
+        reader = _current_owner()
         return [
             {
                 "id": a.artifact_id,
@@ -433,4 +477,5 @@ class ToolResponseOffloader:
                 "timestamp": a.timestamp,
             }
             for a in self._artifacts.values()
+            if reader is None or a.owner == reader
         ]
