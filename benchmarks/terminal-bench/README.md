@@ -44,4 +44,4 @@ export LLM_API_KEY="your-api-key"
 ./benchmarks/terminal-bench/run.sh --env modal --model gpt-6.1-terra --concurrency 5
 ```
 
-For where OmniCoreAgent's governance, crash durability, and hard budget holds decisively separate from an ungoverned loop, see **[Governed Ops Suite](../governed_ops/)**.
+To see what happens when the process is killed right after an approved payment, run **[`crash_after_approval.py`](../crash_after_approval.py)**. It needs no API key.
