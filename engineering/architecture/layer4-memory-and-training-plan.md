@@ -203,7 +203,7 @@ Built entirely on existing `OmniCoreAgent` + `BackgroundAgentManager` +
     human approve -> `MEMORY.md` updated -> Run 2 loads lesson; poisoned draft
     denied before approval).
 - **L4-6 — Docs (`docs/benchmarks.mdx`, `workspace-memory.mdx`, `telemetry-and-training.mdx`), Cookbook & Full CI:**
-  - First-class `docs/benchmarks.mdx` (Harbor + Governed Ops scientific format),
+  - First-class `docs/benchmarks.mdx` (Harbor),
     Layer 4 docs, `cookbook/memory/governed_reflection_loop.py`,
     `scripts/generate_reference.py`, and full CI guard checks (`ruff`, `pytest`,
     `test_docs_code.py`, `test_docs_claims.py`, `test_complete_mediation.py`).

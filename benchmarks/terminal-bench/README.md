@@ -1,8 +1,8 @@
-# Terminal-Bench 2.0 Parity Benchmark
+# Terminal-Bench 2.0: 10 tasks, one run each
 
 **Question:** Does OmniCoreAgent's full governance, durability, and trajectory recording impose an accuracy penalty or excessive cost overhead on real systems/ops engineering tasks compared to a bare shell loop?
 
-**Answer:** **Zero accuracy tax (90% vs. 90%)** and **1.2¢/task governance overhead** (`$0.031` vs. `$0.019` on `gpt-6.1-terra`).
+**Answer:** On one run of 10 tasks, both passed the same 9. OmniCoreAgent cost about 1.3 cents more per task (`$0.031` against `$0.019`, 68% more, on `gpt-6.1-terra`). Ten single runs are too few to say that accuracy is equal in general.
 
 ## Results (`terminal-bench@2.0`, 10 Tasks, `gpt-6.1-terra`, Modal `-n 5`)
 
@@ -24,12 +24,12 @@ Recorded on commit `3d411fff` ([PR #339](https://github.com/omnirexflora-labs/om
 
 ## Reading the Numbers Honestly
 
-- **Zero Accuracy Tax:** Exact 9/10 parity on unmodified official `terminal-bench@2.0` systems/ops tasks, with 0 runtime errors. Both harnesses passed the exact same 9 tasks and failed only `sanitize-git-repo` (proving the subset is non-trivial).
-- **1.2¢/Task Governance Tax:** Adding pre-action policy checks, runtime credential isolation, structured tool schemas, durable checkpoints, redacted trajectories, and ATIF + native export on top of a bare `tmux` loop adds `$0.0126/task` and `+1.0` step/task on average (largely from using discrete policy-checkable tools `ls` / `write_file` / `read_file` instead of a single shell heredoc).
+- **Same score:** both passed 9 of 10 unmodified `terminal-bench@2.0` tasks with 0 runtime errors, and both failed `sanitize-git-repo`. This run came after we fixed four problems that we had found on these same tasks.
+- **About 1.3¢ more per task:** `$0.0127` and one more step per task on average. This is the difference between two whole agents. OmniCoreAgent also runs policy checks, checkpoints and trace recording, and uses separate `ls` / `write_file` / `read_file` tools where `terminus-2` types into one shell; this run does not say how much each part costs.
 - **Four Production Runtime Fixes Surfaced Here ([PR #339](https://github.com/omnirexflora-labs/omnicoreagent/pull/339)):**
   1. Raised Harbor trial `tool_offload` thresholds (`8,000` tokens / `32 KB`), cutting redundant `read_artifact` loops.
   2. Preserved the active user instruction during long-loop context truncation.
-  3. Bounded `read_artifact` to `32,000` chars by default with a **hard `64,000`-char ceiling**, reducing `log-summary-date-ranges` from failed/`$0.92` to passed/`$0.0305` (30× cheaper) and `sanitize-git-repo` from `$0.9863` to `$0.0828` (12× cheaper).
+  3. Bounded `read_artifact` to `32,000` chars by default with a **hard `64,000`-char ceiling**, which stopped the model from pulling whole artifacts back into context.
   4. Auto-provisioned an isolated Python 3.12 venv via standalone `uv` on Python <3.12 task containers (`multi-source-data-merger`).
 
 ## Reproduce
