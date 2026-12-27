@@ -230,7 +230,8 @@ Coins whisper through careful hands
 Future blooms on plans
 ```
 
-The run stopped **before** spending anything and waited. `grant_budget` is a
+The run stopped **before** spending anything and waited. (Versions after 0.8.0
+also count the tools the agent sends, so `needs` is larger there.) `grant_budget` is a
 recorded, one-off exception with a name on it — the policy itself is unchanged —
 and `resume` carried on. To end the run instead, `deny_budget`.
 

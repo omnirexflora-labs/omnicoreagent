@@ -9,6 +9,33 @@ icon: 'clock-rotate-left'
 Every release and its full release notes are also published on
 [GitHub Releases](https://github.com/omnirexflora-labs/omnicoreagent/releases).
 
+<Update label="Unreleased" description="After 0.8.0">
+
+Fixes for payments and crash recovery. They came from checking these docs against the code. Nothing needs to change in your code; approvals carry two new fields.
+
+### Fixed
+
+- **A repeated call says that the first may have gone through.** A process stopped right after an
+  approved payment. On resume the model asked to pay again, and the second approval looked like the
+  first, so a person who said yes again paid twice (30 of 30 runs). An approval now carries `warning`
+  and `earlier_calls` ([Approvals](/docs/core-concepts/approvals#when-the-same-call-may-already-have-run)).
+- **Shutting a background worker down no longer repeats a side effect.** With retries on, a run stopped
+  by `shutdown()` started over without checking what it had already done, so a refund was issued twice.
+  It now ends `failed` with its `side_effects` listed, as other failures do. The same check covers a
+  worker that died just after its agent ended the run.
+- **A tool that raised counts as a possible side effect.** It can act and then raise. Such a call is now
+  in `side_effects` as `unknown`, and stops a background retry from starting over. So is a call whose
+  output the guardrail blocked, and an MCP call that failed on the server or lost its connection.
+- **A budget's hold counts the tools.** The estimate made before a model call left out tool definitions
+  and the arguments of earlier tool calls: one call spent $0.0165 on a $0.005 limit. Holds are now
+  larger, so a very small limit can pause a run that it let through before.
+- **A run's heartbeat survives a failed save.** One failed write stopped it for good, so a live run could
+  look dead and be taken over. It now tries again at the next beat.
+- **`abandon_run` closes a live run.** The run went on in its own process and could end `completed`. That
+  process now loses the run before its next tool call.
+
+</Update>
+
 <Update label="0.8.0" description="December 2026 · Python 3.12+">
 
 ATIF v2.0 as the native trajectory format, Redis Streams publishing, outcomes appended after a run

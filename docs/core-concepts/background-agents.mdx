@@ -286,9 +286,11 @@ timeout | attempts: 2 | error: Run exceeded its 3 second deadline
     `unknown` (see [what is guaranteed](/docs/core-concepts/durable-runs#what-is-guaranteed)).
   - After a **failure** (a run that cannot be resumed), the retry starts over
     from the first step, but only if no call of a non-idempotent tool succeeded
-    or has an unknown outcome. A call that raised an error is not counted, so
-    a tool that acts and then raises can act twice. A worker shut down in the
-    middle of a run is also retried from the first step, with no such check. If a
+    or has an unknown outcome. A tool that raised counts as unknown, because it
+    can act and then raise; one that returned an error of its own does not. The
+    same check covers a worker shut down in the middle of a run, and one that
+    died just after its agent ended the run. (Up to 0.8.0 those cases were
+    retried without it, so a refund could be issued twice.) If a
     call did succeed or has an unknown outcome, the run is **not retried**: it ends `failed`, its `error`
     says it was not retried, and `run.metadata["side_effects"]` lists the calls
     (tool name, call id, `success` or `unknown`) so a person decides whether to
@@ -663,7 +665,8 @@ checkpoint is lost: the run fails, or starts over if retries are left; `list_att
 - `shutdown()` stops the loop, stops the runs it is executing, and closes the
   store. Each stopped attempt is recorded as `failed` with the error
   `worker shutdown`. A task with retries left puts the run back in the queue
-  (`queued`, for the next worker); otherwise the run ends `failed` with that
+  (`queued`, for the next worker), unless the run already had a side effect
+  ([above](#retries-and-timeouts)); otherwise the run ends `failed` with that
   error. It is not `cancelled`: only `cancel_run` cancels. Call `shutdown()`
   before the process exits.
 

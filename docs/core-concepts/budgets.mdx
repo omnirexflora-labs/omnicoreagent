@@ -70,6 +70,9 @@ Budgets matter for agents because they keep actions constrained to available res
   session  model_calls     limit 20  granted 0  spent 1.000000  remaining 19.000000
 ```
 
+This was printed by 0.8.0. Later versions also count the tools the agent sends,
+so `needed` and `short` are larger.
+
 The first call was priced at $0.001628 (its input plus 300 output tokens at
 `max_tokens`), which did not fit in $0.0005. Nothing was spent and no call was
 made: not even the session's call counter moved. Alice granted $0.01, the run
@@ -84,9 +87,11 @@ resumed, and the call really cost $0.001321.
     which.
   </Step>
   <Step title="A model call is held before it is made">
-    The runtime estimates the input from the text of the messages. Tool
-    definitions are not counted, so an agent with many tools can cost more than
-    its hold and pass the limit. It then prices the most the call could return:
+    The runtime estimates the input from the text of the messages, the tool
+    calls in them, and the definitions of the tools it sends. (Up to 0.8.0 only
+    the messages' own text was counted, so an agent with many tools could cost
+    more than its hold and pass the limit.) It is a token count made here, not
+    the provider's, so it can still be a little low. It then prices the most the call could return:
     `model_config["max_tokens"]`, or 4,096 tokens when none is set (sent to the provider as the call's ceiling, so an answer that
     reaches it ends with `termination_reason` `length`). That amount is
     **held**, and the call is counted against `model_calls`. If it does not

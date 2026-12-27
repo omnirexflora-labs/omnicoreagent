@@ -259,7 +259,9 @@ sequenceDiagram
   `list_charges` above is a new call the model chose to make.)
 - Give every tool with side effects either a check tool (`list_charges`) or an
   idempotency key (below), because the model decides what to do after receiving
-  `unknown_outcome`.
+  `unknown_outcome`. With an approval rule on the tool, a repeat waits for a
+  person, and [the approval says that the first call may have taken
+  effect](/docs/core-concepts/approvals#when-the-same-call-may-already-have-run).
 
 ## How it works
 
@@ -355,8 +357,9 @@ after a process dies:
   <Accordion title="Operational guarantees: ownership, budgets, usage, sub-agents, and background retries">
     - **One owner:** Versioned saves ensure only one process advances a run;
       losers receive `RunStateConflict`. Heartbeats keep refreshing during long
-      calls; if a heartbeat write fails during a call longer than the lease, another
-      process can take over while the old tool is still running.
+      calls, and one that cannot be saved is tried again at the next beat (every
+      third of the lease). If the store stays unreachable for longer than the
+      lease, another process can take over while the old tool is still running.
     - **Budgets:** An estimate of the model cost is held before dispatch and actual cost
       committed after. If the process dies in between, the stale hold stays
       until resume or termination and is then released (counted as 1 call,
@@ -370,7 +373,7 @@ after a process dies:
       automatically, except a worker parked on an approval.
     - **Background retries:** A retry after a timeout resumes the same run so
       completed calls do not repeat. A retry after a failure starts over only if
-      no non-idempotent call succeeded or has an unknown outcome; otherwise it ends `failed`,
+      no non-idempotent call succeeded or has an unknown outcome (a tool that raised counts as unknown); otherwise it ends `failed`,
       skips retry, and lists its `side_effects` for a person. A dead worker's run is
       resumed if the agent's memory store is durable.
   </Accordion>
@@ -570,9 +573,11 @@ To disable automatic sweeping in OmniServe, set
 
 `abandon_run(run_id, status=, reason=)` closes a waiting, interrupted, or
 lapsed-lease `running` run from outside (`status` is `cancelled`, `failed`, or
-`timeout`) and releases its budget counters. It does not stop a live run and
-does not refuse one either: to stop a live run, use `interrupt` or cancel its
-task.
+`timeout`) and releases its budget counters. A process that is still running it
+loses the run: its next save is refused with `RunStateConflict`, which happens
+before its next tool call, and the run stays closed. A tool call already in
+progress is not stopped, so to stop a live run cleanly use `interrupt`. (Up to
+0.8.0 a live run went on, and could end `completed` after it was abandoned.)
 
 ```python
 # The run was interrupted, as above, and nobody will resume it.
@@ -650,6 +655,8 @@ timeout TimeoutError
 
 `side_effects` lists each non-idempotent call with `outcome` `success` or
 `unknown` (naming only tool and call ID, never arguments, and omitting reads).
+A call whose tool raised is `unknown`, because it can act and then raise. A call
+that returned an error of its own, or never ran, is not listed.
 OmniServe returns the same list on timeout responses
 ([OmniServe](/docs/how-to-guides/omniserve#the-request-timeout)).
 
