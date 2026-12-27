@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import Any
 
 from omnicoreagent.core.credentials import scrub_credentials
-from omnicoreagent.core.guardrails.guard import check_bounded_text
 from omnicoreagent.core.telemetry.redaction import TelemetryConfig, redact_sensitive_text
 from omnicoreagent.core.workspace.memory import _has_symlink_component
 from omnicoreagent.reflection.models import MemoryPatchProposal, ReflectionConfig
@@ -103,6 +102,8 @@ def validate_patch_draft(
 
     # OWASP ASI06 defense: run prompt-injection guardrail BEFORE ever creating an approval!
     if guardrail is not None and raw_text.strip():
+        from omnicoreagent.core.guardrails.guard import check_bounded_text
+
         check = check_bounded_text(guardrail, raw_text)
         if not getattr(check, "is_safe", True):
             raise ValueError(

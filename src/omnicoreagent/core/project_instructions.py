@@ -24,8 +24,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from omnicoreagent.core.guardrails.guard import check_bounded_text
-
 DEFAULT_MAX_FILES = 5
 DEFAULT_MAX_BYTES = 32 * 1024
 # A directory is read through the first of these it holds.
@@ -135,6 +133,8 @@ def load_project_instructions(
             continue
         text = content.decode("utf-8", errors="replace")
         if guardrail is not None:
+            from omnicoreagent.core.guardrails.guard import check_bounded_text
+
             check = check_bounded_text(guardrail, text)
             if not getattr(check, "is_safe", True):
                 loaded.skipped.append(
