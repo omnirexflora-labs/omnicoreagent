@@ -166,7 +166,7 @@ Durability turns a single-process loop into recoverable infrastructure:
 - **Per-tool WAL Checkpoints & Optimistic Locking** (`core/runs.py`,
   `core/memory_store/`): Writes versioned run records to SQLite, PostgreSQL,
   Redis, or MongoDB before (`started`) and after (`completed`) each tool call,
-  with heartbeat leases so another process can resume a crashed run. The runtime does not re-run an interrupted non-idempotent call; it tells the model the outcome is unknown. The model can still ask for it again, so put an approval rule or an idempotency key on calls that must not repeat.
+  with heartbeat leases so another process can resume a crashed run. The runtime does not re-run an interrupted non-idempotent call; it tells the model the outcome is unknown. If the model asks for it again, a person is asked first ([details](/docs/core-concepts/durable-runs#if-the-model-asks-for-a-lost-call-again)).
 - **Background Workers & Reflection** (`background/`): Schedules and executes
   durable recurring or queued runs (`BackgroundAgentManager`) — including
   nightly `ReflectionWorker` consolidation — with worker leases and

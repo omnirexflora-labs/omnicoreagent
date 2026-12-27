@@ -34,7 +34,7 @@
 
 ## If your agent dies right after it charges a card, what happens when it restarts?
 
-OmniCoreAgent is a Python agent runtime. When it resumes the run, it doesn't repeat that call on its own. It tells the model that the outcome is unknown and to check first. If the tool has an approval rule, a second attempt waits for a person.
+OmniCoreAgent is a Python agent runtime. When it resumes the run, it doesn't repeat that call on its own. It tells the model that the outcome is unknown and to check first. If the model asks for the call again anyway, [a person is asked first](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/durable-runs#if-the-model-asks-for-a-lost-call-again).
 
 One case does run a call again: a tool you mark as safe to repeat. Up to 0.8.0 there was a second: a [background task with retries turned on](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/background-agents) started over if its worker was shut down in the middle of a run.
 
@@ -50,10 +50,12 @@ python benchmarks/crash_after_approval.py        # Linux or macOS
 control     10 runs  killed=False  payments=1  ended=success
 checks      10 runs  killed=True   payments=1  ended=success
 stubborn    10 runs  killed=True   payments=1  ended=awaiting_approval
-no-policy   10 runs  killed=True   payments=2  ended=success
+no-policy   10 runs  killed=True   payments=1  ended=awaiting_approval
 ```
 
-The last line is there on purpose. With no approval rule, a model that ignores the warning can still pay twice. Put an approval rule or an [idempotency key](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/durable-runs#idempotent-tools-and-idempotency-keys) on anything that moves money.
+In the last two cases the model ignores the warning and asks to pay again, so the run waits for a person. In the very last one there isn't even an approval rule. (On 0.8.0 and earlier, that one paid twice.) One setting [turns this off](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/durable-runs#if-the-model-asks-for-a-lost-call-again) or skips the repeat for agents that nobody watches.
+
+A person can still say yes to a second payment, so put an [idempotency key](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/durable-runs#idempotent-tools-and-idempotency-keys) on anything that moves money.
 
 It also does three things you would otherwise build yourself:
 
@@ -191,7 +193,7 @@ atif validate ./out/trajectory.atif.jsonl
 
 ## Benchmarks
 
-- **Crash after an approved payment:** one payment in 20 of 20 crash runs with an approval rule, two payments in 10 of 10 without one. [Rerun it](./benchmarks/crash_after_approval.py) without an API key.
+- **Crash after an approved payment:** one payment in 30 of 30 crash runs, with and without an approval rule. [Rerun it](./benchmarks/crash_after_approval.py) without an API key.
 - **[Terminal-Bench 2.0](./benchmarks/terminal-bench/), 10 of the official tasks:** 9 of 10 passed, the same as Harbor's `terminus-2` baseline on the same model (`gpt-6.1-terra`). It cost about 1.3 cents more per task ($0.031 against $0.019). This is one run of each task, after we fixed four problems found on the same tasks.
 
 ## See it in action

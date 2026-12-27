@@ -159,7 +159,7 @@ With `guardrail_mode: "full"` (the default), every result, structured content in
 
 ### When a connection drops
 
-If a session drops, the runtime reconnects once. The call is retried only when the drop came before the call was sent or the server rejected the stale session. A call that was in flight is not retried: it returns `unknown_outcome`, and the model is told to check before calling again. If reconnecting fails, the call returns an error naming both causes,
+If a session drops, the runtime reconnects once. The call is retried only when the drop came before the call was sent or the server rejected the stale session. A call that was in flight is not retried: it returns `unknown_outcome`, and the model is told to check before calling again. If it calls the tool again anyway, [a person is asked first](/docs/core-concepts/durable-runs#if-the-model-asks-for-a-lost-call-again), unless the server marks the tool with `readOnlyHint` or `idempotentHint`. If reconnecting fails, the call returns an error naming both causes,
 and the server is marked disconnected with its last error. Each reconnect is
 recorded on the tool call it affected.
 

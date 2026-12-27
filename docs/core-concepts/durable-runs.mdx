@@ -259,9 +259,8 @@ sequenceDiagram
   `list_charges` above is a new call the model chose to make.)
 - Give every tool with side effects either a check tool (`list_charges`) or an
   idempotency key (below), because the model decides what to do after receiving
-  `unknown_outcome`. With an approval rule on the tool, a repeat waits for a
-  person, and [the approval says that the first call may have taken
-  effect](/docs/core-concepts/approvals#when-the-same-call-may-already-have-run).
+  `unknown_outcome`. If it asks for the call again instead of checking, [a person
+  is asked first](#if-the-model-asks-for-a-lost-call-again).
 
 ## How it works
 
@@ -346,7 +345,7 @@ after a process dies:
 | State when the process stopped | On resume | Guarantee |
 |---|---|---|
 | Tool call whose result was saved | Its saved result is reused | **Not run again** by the runtime |
-| Non-idempotent tool call, started or finished with result unsaved | Never re-run by runtime; model receives `unknown_outcome` (or lost-result notice) | **At most once per call**; the model may still ask for a new one |
+| Non-idempotent tool call, started or finished with result unsaved | Never re-run by runtime; model receives `unknown_outcome` (or lost-result notice) | **At most once per call**; if the model asks for a new one, [a person is asked first](#if-the-model-asks-for-a-lost-call-again) |
 | Idempotent tool call, started or finished with result unsaved | Run again | **At least once** |
 | Tool call that never started | Runs normally | **Once** |
 | Approved call | Runs once; if interrupted mid-call, rows above apply (idempotent calls ask again) | **At most once** without a new approval |
@@ -413,6 +412,133 @@ after a process dies:
     [`test_budget_stale_holds.py`](https://github.com/omnirexflora-labs/omnicoreagent/blob/main/tests/test_budget_stale_holds.py).
   </Accordion>
 </AccordionGroup>
+
+## If the model asks for a lost call again
+
+A process dies while a payment tool is running. On resume, nobody knows whether
+the money moved. The runtime doesn't repeat the call, and tells the model to check
+first. But the model can still ask to pay again.
+
+When it does, the runtime asks a person before it runs that second payment, even if
+no approval rule covers the tool. It asks **once for each lost call**, and the answer
+settles it. (Up to 0.8.0 it ran the second call, unless an approval rule stopped it.)
+
+```mermaid
+flowchart TD
+    A[A tool call is cut off] --> B[The model is told: outcome unknown, check first]
+    B --> C{What does the model do?}
+    C -->|looks it up with another tool| D[Runs, no question]
+    C -->|asks for the same tool again| E{uncertain_repeat}
+    E -->|ask, the default| F[The run waits for a person]
+    E -->|skip| G[Not run. The model reports the outcome as unknown]
+    E -->|off| H[Runs again]
+    F -->|yes| H
+    F -->|no, or no answer in time| G
+```
+
+### When it asks, and when it doesn't
+
+| It asks when the model repeats | It never asks about |
+|---|---|
+| one of your tools, or an MCP tool, whose process died | a tool registered with `idempotent=True`, or an MCP tool with `readOnlyHint` or `idempotentHint` |
+| one that ran past `tool_call_timeout`, or was cancelled | a tool that returned or raised an error, whose retry is the model's to decide |
+| an MCP call whose connection dropped while it was running | a call that finished, or a different tool |
+| a skill script that was cut off | shell commands (`execute`), workspace files and saved results |
+| a delegation, if its worker may have changed something | a `run_code` program itself; each tool call inside it is checked |
+
+"Repeats" means the same tool, whatever the arguments: a second attempt rarely looks
+identical, and the question says which it is. Your policy still comes first. A deny
+rule stays a no, and an ask rule asks every time, as before.
+
+### What each answer does
+
+| Answer | This call | Later calls to the same tool |
+|---|---|---|
+| **Yes** | Runs once | Run without a question |
+| **No** | Not run; the model hears why, with the person's note, and the run goes on | The same arguments are refused without a new question; other arguments run |
+| **No answer** before the approval expires (24 hours by default) | The same as a no, when the run is next resumed | The same as a no |
+
+If the approved call is cut off too, that is a new lost call, and a new question.
+
+The question is an ordinary [approval](/docs/core-concepts/approvals), so it is decided
+the same way in Python, over HTTP, in a headless run and in a background run. This one
+is from the crash test:
+
+```text
+reason: An earlier pay call with the same arguments (started 2026-12-27 13:16 UTC) was cut off before its result was saved, so it may already have taken effect.
+developer_hint: If pay is safe to repeat, register it with idempotent=True and it is not asked about. governance_config["uncertain_repeat"] changes this for the whole agent: "skip" or "off".
+```
+
+Show `reason` to the person who decides. `developer_hint` is for you.
+
+### Change it, or turn it off
+
+If a tool is safe to repeat, say so on the tool, and it is never asked about:
+
+```python
+@tools.register_tool("web_search", idempotent=True)
+def web_search(query: str) -> dict:
+    """Search the web."""
+    ...
+```
+
+For a whole agent, set `uncertain_repeat`:
+
+```python
+agent_config = {"governance_config": {"uncertain_repeat": "skip"}}
+```
+
+| Value | A repeat of a lost call | Good for |
+|---|---|---|
+| `"ask"` (default) | Waits for a person | Agents with someone to answer |
+| `"skip"` | Is not run, as if a person had said no. The run goes on, and the model is told to say that the outcome is unknown | Background and unattended agents |
+| `"off"` | Runs | Agents whose tools can all be repeated safely |
+
+Workers an agent starts with `spawn_subagents` use its setting. An agent you pass in
+`sub_agents` has its own.
+
+The crash test tries each value with no API key. It kills a real process right after a
+payment, and its scripted model always asks to pay again:
+
+<CodeGroup>
+```bash ask
+python benchmarks/crash_after_approval.py --case no-policy --repeat ask
+```
+
+```bash skip
+python benchmarks/crash_after_approval.py --case no-policy --repeat skip
+```
+
+```bash off
+python benchmarks/crash_after_approval.py --case no-policy --repeat off
+```
+</CodeGroup>
+
+```text
+ask:   no-policy   10 runs  killed=True   payments=1  ended=awaiting_approval
+skip:  no-policy   10 runs  killed=True   payments=1  ended=success
+off:   no-policy   10 runs  killed=True   payments=2  ended=success
+```
+
+### If your agent moves money
+
+This check catches a repeat after a lost call. It can't catch every repeat, so for
+payments, refunds and anything else you can't take back:
+
+1. **Add an [approval rule](/docs/core-concepts/approvals)**, so a person sees every payment and not only a repeat.
+2. **Send an [idempotency key](#idempotent-tools-and-idempotency-keys)** made from the business action, such as the order ID, so the payment service itself refuses a second one.
+3. **Give the model a lookup tool**, such as `list_charges`, so it can check before it acts.
+4. **Use a durable store.** In the default in-memory store, the run's record dies with the process.
+
+What the check does not cover:
+
+- **A tool that raises its own error.** If your payment client times out and raises, the
+  runtime sees an error, not a lost call. The money may still have moved.
+- **A shell command that reaches the network.** `execute` is never asked about by this check.
+  Your policy's [command rules](/docs/core-concepts/policies) still apply.
+- **An agent with governance off.** There are no approvals, so there is nothing to ask with.
+- **A new run.** The check looks at the calls of one run and its resumes.
+- **A second yes.** If a person approves the repeat, it runs.
 
 ## Pause and resume
 
