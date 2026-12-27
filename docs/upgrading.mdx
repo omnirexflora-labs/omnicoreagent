@@ -1,6 +1,6 @@
 ---
 title: Upgrading
-description: 'From 0.3 to 0.4, and each later release up to 0.8.0: what runs unchanged, what was removed, and the defaults and schemas that changed'
+description: 'From 0.3 to 0.4, and each later release up to 0.8.1: what runs unchanged, what was removed, and the defaults and schemas that changed'
 icon: 'arrow-up-right-dots'
 ---
 
@@ -336,9 +336,9 @@ event triggers when ready.
 | **MCP calls after a dropped connection** | A call could be sent again after the connection dropped in the middle of it | A call that was in flight is not sent again: it returns `unknown_outcome` | Nothing, unless you relied on the retry |
 | **Workspace memory & `ReflectionWorker`** | Session memory and workspace files only | Opt-in governed `MEMORY.md` + `memory/*.md` (`WorkspaceMemoryConfig(enabled=True)`) with `write_policy="deny"`, size caps (`200` lines / `24 KiB`), injection screening, and automatic midnight `ReflectionWorker` (`0 0 * * *` UTC) behind developer approval | Opt-in only — existing agents are unaffected until you set `workspace_memory=WorkspaceMemoryConfig(enabled=True)` ([Workspace memory](/docs/core-concepts/workspace-memory)) |
 
-## From 0.8.0 to the next release
+## From 0.8.0 to 0.8.1
 
-| Area | 0.8.0 | Next release | What to do |
+| Area | 0.8.0 | 0.8.1 | What to do |
 |---|---|---|---|
 | **A repeat of a call whose outcome was lost** | Ran, unless an approval rule stopped it | The run waits for a person, once for each lost call | Mark tools that are safe to repeat with `idempotent=True`. For agents nobody watches, set `governance_config={"uncertain_repeat": "skip"}`. To keep the old behaviour, set `"off"` ([details](/docs/core-concepts/durable-runs#if-the-model-asks-for-a-lost-call-again)) |
 | **Artifacts** | Any session of an agent could list and read them | Each session finds only its own; older ones still open by ID | If one deployment serves several users, delete the old files in `workspace/artifacts/` |
