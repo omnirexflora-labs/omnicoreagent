@@ -481,6 +481,7 @@ class AgentLlmStepRunner:
                     llm_connection,
                     messages,
                     max_output_tokens=_max_output_tokens(llm_connection),
+                    tools=tools,
                 )
                 # Tokens are counted once the call answers; a token budget
                 # already spent stops the call before it is made.
