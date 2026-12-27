@@ -69,7 +69,11 @@ def validate_patch_draft(
     if not source_run_ids or not isinstance(source_run_ids, list):
         raise ValueError("source_run_ids must cite at least one inspected run_id")
     cited = [str(r).strip() for r in source_run_ids if str(r).strip()]
-    unknown = [r for r in cited if valid_run_ids and r not in valid_run_ids]
+    unknown = [r for r in cited if r not in valid_run_ids]
+    if unknown and not valid_run_ids:
+        raise ValueError(
+            "no runs were inspected in this cycle, so none can be cited: inspect recent runs first"
+        )
     if unknown:
         raise ValueError(f"source_run_ids not in collected batch: {', '.join(unknown)}")
 
@@ -98,7 +102,9 @@ def validate_patch_draft(
 
     # OWASP ASI06 defense: run prompt-injection guardrail BEFORE ever creating an approval!
     if guardrail is not None and raw_text.strip():
-        check = guardrail.check(raw_text)
+        from omnicoreagent.core.guardrails.guard import check_bounded_text
+
+        check = check_bounded_text(guardrail, raw_text)
         if not getattr(check, "is_safe", True):
             raise ValueError(
                 f"Draft refused by injection guardrail before approval: {check.message}"

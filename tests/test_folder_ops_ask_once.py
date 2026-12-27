@@ -13,10 +13,12 @@ from __future__ import annotations
 import json
 
 import pytest
+from fastapi.testclient import TestClient
 
 from omnicoreagent.core.runtime.omnicore_agent import OmniCoreAgent
 from omnicoreagent.core.tools.local_tools_registry import ToolRegistry
 from omnicoreagent.governance import PolicyEffect, PolicyRule, build_default_policy
+from omnicoreagent.serve import OmniServe, OmniServeConfig
 from test_execute_tool import _MODEL
 from test_run_suspend import RecordingModel
 
@@ -185,3 +187,15 @@ async def test_the_covered_files_are_listed_with_a_cap(tmp_path):
     assert approval["covered_files"][0] == "docs/secret00.txt"
     assert approval["target"]["path"] == "docs/secret00.txt", approval["target"]
     await agent.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_the_covered_files_show_over_http(tmp_path):
+    _files(tmp_path)
+    agent = await _agent(tmp_path, RecordingModel(DELETE_DOCS, "gone"), ask=ASK_SECRET)
+    paused = await agent.run("clear docs", session_id="s1")
+
+    with TestClient(OmniServe(agent, config=OmniServeConfig()).app) as client:
+        (approval,) = client.get(f"/runs/{paused['run_id']}").json()["approvals"]
+
+    assert approval["covered_files"] == ["docs/secret.txt"]

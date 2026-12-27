@@ -258,8 +258,9 @@ Governance decides whether your tool runs, not what it does once it runs.
 - `AGENTS.md` is guidance only; it cannot grant a permission
   ([AGENTS.md](/docs/core-concepts/agents-md)).
 - A policy file inside `workspace_dir` is refused. One inside a `files_dir` you
-  set is not, so keep the policy outside it
-  ([Policies](/docs/core-concepts/policies)).
+  set is used, and the agent's file tools are denied writing, moving or deleting
+  it ([Policies](/docs/core-concepts/policies)). (Up to 0.8.0 they were not, so
+  keep the policy outside `files_dir` there.)
 - A policy is hashed when loaded; the hash is on every
   decision made in a run, and on its trace.
 - Sandbox files come back only as governed, bounded copies (no links, hidden,

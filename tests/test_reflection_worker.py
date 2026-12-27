@@ -562,3 +562,14 @@ async def test_reflection_quiet_night_advances_watermark_and_auto_commit_mode(tm
     mem_text = (files_dir / "MEMORY.md").read_text(encoding="utf-8")
     assert "Run pytest -q." in mem_text
     assert r3["run_id"] in mem_text
+
+
+def test_a_draft_cannot_cite_a_run_when_none_was_inspected(tmp_path):
+    from omnicoreagent.reflection.proposals import validate_and_stage_patch
+
+    with pytest.raises(ValueError, match="no runs were inspected"):
+        validate_and_stage_patch(
+            workspace_dir=tmp_path, files_dir=tmp_path, target_path="MEMORY.md",
+            new_content="- a lesson", rationale="because", source_run_ids=["run_made_up"],
+            valid_run_ids=set(), config=ReflectionConfig(),
+        )

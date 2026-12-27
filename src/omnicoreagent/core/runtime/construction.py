@@ -242,6 +242,66 @@ def _refuse_policy_in_workspace(policy: Any, agent_config: dict[str, Any]) -> No
         )
 
 
+def _protect_authority_files(policy: Any, agent_config: dict[str, Any]) -> Any:
+    """Keep the agent's file tools off its own policy file and instructions.
+
+    ``_refuse_policy_in_workspace`` covers ``workspace_dir``. A ``files_dir``
+    is often the project itself, where the policy file and AGENTS.md belong,
+    so they are not refused there; instead the policy denies writing, moving
+    or deleting them. Without this, an agent could rewrite the rules it runs
+    under, and they applied from its next start.
+    """
+    from glob import escape
+    from pathlib import Path
+
+    from omnicoreagent.core.project_instructions import (
+        DIRECTORY_FILENAMES,
+        ProjectInstructionsConfig,
+    )
+    from omnicoreagent.core.workspace.config import resolve_workspace_config
+    from omnicoreagent.governance.models import PolicyEffect, PolicyRule
+
+    workspace = resolve_workspace_config(agent_config.get("workspace_config"))
+    if workspace.workspace_backend != "local" or workspace.files_dir is None:
+        return policy
+    root = Path(workspace.files_dir).expanduser().resolve()
+    named = []
+    source = getattr(policy.provenance, "source_ref", None)
+    if source:
+        named.append(Path(source))
+    for raw in ProjectInstructionsConfig.from_value(agent_config.get("agents_md")).paths:
+        path = Path(raw).expanduser()
+        # Both names, present or not: a file the agent creates there would be
+        # read as its instructions at the next run.
+        named.extend([path / name for name in DIRECTORY_FILENAMES] if path.is_dir() else [path])
+    inside = {}
+    for path in named:
+        for place in (path.absolute(), path.resolve()):  # a link, and what it points to
+            if place.is_relative_to(root):
+                inside.setdefault(place.relative_to(root).as_posix())
+    rules = [
+        PolicyRule(
+            rule_id=f"protect_authority_{action}_{index}",
+            effect=PolicyEffect.DENY,
+            capability=f"workspace.files.{action}",
+            target={"path": escape(path)},
+            reason=f"{path} is this agent's own policy or instructions; it may not change it.",
+        )
+        for index, path in enumerate(inside)
+        for action in ("write", "delete", "move")
+    ]
+    if not rules:
+        return policy
+    import copy
+
+    from omnicoreagent.governance.hashing import attach_policy_hash
+
+    updated = copy.deepcopy(policy)
+    updated.rules.deny[:0] = rules
+    attach_policy_hash(updated)
+    return updated
+
+
 def _apply_configured_budgets(policy: Any, budgets: Any) -> None:
     """Budgets set in ``governance_config``, for applications with no policy file.
 
@@ -318,6 +378,7 @@ def build_governance_engine(agent_config: dict[str, Any], telemetry_recorder: An
     _refuse_policy_in_workspace(policy, agent_config)
     _apply_configured_budgets(policy, governance_config.get("budgets"))
     policy = _apply_workspace_memory_policy(policy, agent_config)
+    policy = _protect_authority_files(policy, agent_config)
     sandbox_runtime = governance_config.get("sandbox_runtime")
     if sandbox_runtime is None and governance_config.get("sandbox_config") is not None:
         from omnicoreagent.sandbox import build_sandbox_runtime

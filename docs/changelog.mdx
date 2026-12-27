@@ -11,7 +11,7 @@ Every release and its full release notes are also published on
 
 <Update label="Unreleased" description="After 0.8.0">
 
-Fixes for payments and crash recovery. They came from checking these docs against the code. Nothing needs to change in your code; approvals carry two new fields.
+Fixes for payments, crash recovery, and what one session or an agent's own tools could reach. They came from checking these docs against the code. Nothing needs to change in your code; approvals carry two new fields.
 
 ### Fixed
 
@@ -33,6 +33,26 @@ Fixes for payments and crash recovery. They came from checking these docs agains
   look dead and be taken over. It now tries again at the next beat.
 - **`abandon_run` closes a live run.** The run went on in its own process and could end `completed`. That
   process now loses the run before its next tool call.
+- **Saved tool results stay in their session.** `list_artifacts` and `read_artifact` covered the whole
+  agent, so with one agent serving several users, one session could read what another had saved. They
+  now find only the session's own. Artifacts saved before this have no owner and still open by ID:
+  delete old files in `workspace/artifacts/` if you serve several users
+  ([Context engineering](/docs/core-concepts/context-engineering)).
+- **An agent can't change its own policy or instructions through `files_dir`.** A policy file or
+  `AGENTS.md` there was writable by the agent's file tools. Both are still used, and writing, moving or
+  deleting them is denied. The policy's hash changes for agents in this setup, so register
+  their background tasks again: a schedule bound to the old hash is paused
+  ([Background agents](/docs/core-concepts/background-agents)).
+- **`steer` always checks the message.** A process that had not initialized the agent queued a steering
+  message without the injection check.
+- **Long `AGENTS.md` and `MEMORY.md` files are used.** With the guardrail on, one over 10,000 characters was
+  dropped whole, below the documented limits. The whole text is now checked, and used.
+- **Reflection can't cite runs it didn't read.** A proposal naming a made-up run was accepted when the
+  worker had inspected nothing.
+- **Event consumers survive a Redis restart.** A dropped connection stopped a consumer for good. It now
+  tries again, and creates its consumer group again if Redis lost it.
+- **`covered_files` shows over HTTP.** An approval for a folder operation listed them everywhere but in
+  OmniServe's run and decision answers.
 
 </Update>
 

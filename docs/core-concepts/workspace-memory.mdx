@@ -105,9 +105,8 @@ Every run reads workspace memory fresh once at run start with four checks:
    `<workspace>/files/` is refused and recorded in
    `trajectory["harness"]["workspace_memory"]`.
 3. **Hard size bounds:** `MEMORY.md` is cut at `200` lines and `24 KiB` by
-   default. With the guardrail on, what is left must also be under 10,000
-   characters (`guardrail_config["max_input_length"]`), or the whole file is
-   skipped and the skip is recorded in the run's header.
+   default, and the cut is recorded in the run's header. (Up to 0.8.0, with the
+   guardrail on, a file still over 10,000 characters was skipped whole.)
 4. **Prompt-injection guardrail & credential scrubbing:** With
    `guardrail_mode: "full"` (the default), loaded text is scanned with
    `PromptInjectionGuard` and an unsafe file is skipped. In `input_only` or
@@ -235,7 +234,7 @@ asyncio.run(main())
    approval argument overrides (`edited_arguments`).
 2. **`propose_memory_patch` (`ALLOW`):** Validates the target path (strictly
    `MEMORY.md`, `memory/<slug>.md`, or `memory/proposals/<slug>.md`—never
-   `policy.json` or live code), checks cited `source_run_ids` against the runs it inspected in this cycle (skipped if it inspected none), enforces size
+   `policy.json` or live code), checks cited `source_run_ids` against the runs it inspected in this cycle, enforces size
    caps, runs `PromptInjectionGuard` + credential scrubbing, computes a unified
    diff, and stages the patch under `<workspace>/reflection/pending/`.
 3. **`commit_memory_patch` (`ASK`-gated by default):** Parks durably in
@@ -273,7 +272,7 @@ archives.
 | `index_file` | `"MEMORY.md"` | Primary index file loaded on every run |
 | `topics_dir` | `"memory"` | Directory for on-demand `memory/*.md` topic notes |
 | `max_lines` | `200` | Line truncation cap for `MEMORY.md` |
-| `max_bytes` | `24576` | Byte truncation cap (24 KiB) for `MEMORY.md`; the guardrail's 10,000-character limit applies first |
+| `max_bytes` | `24576` | Byte truncation cap (24 KiB) for `MEMORY.md` |
 | `write_policy` | `"deny"` | Live-run write protection: `"deny"`, `"ask"`, or `"allow"` |
 | `max_topic_files_listed` | `32` | Max topic filenames listed in the system prompt |
 | `reflection_enabled` | `True` | Auto-register nightly `ReflectionWorker` in `BackgroundAgentManager` / `OmniServe` |

@@ -229,7 +229,9 @@ def _read_governed_memory_file(
     )
 
     if guardrail is not None and clipped:
-        check = guardrail.check(clipped)
+        from omnicoreagent.core.guardrails.guard import check_bounded_text
+
+        check = check_bounded_text(guardrail, clipped)
         if not getattr(check, "is_safe", True):
             return (
                 None,

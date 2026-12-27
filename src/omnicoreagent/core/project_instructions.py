@@ -133,7 +133,9 @@ def load_project_instructions(
             continue
         text = content.decode("utf-8", errors="replace")
         if guardrail is not None:
-            check = guardrail.check(text)
+            from omnicoreagent.core.guardrails.guard import check_bounded_text
+
+            check = check_bounded_text(guardrail, text)
             if not getattr(check, "is_safe", True):
                 loaded.skipped.append(
                     {"path": str(path), "reason": f"refused by the injection guardrail: {check.message}"}

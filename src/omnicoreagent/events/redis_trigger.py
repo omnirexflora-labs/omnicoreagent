@@ -31,6 +31,9 @@ DEFAULT_STREAM_PREFIX = "omnicoreagent:events"
 DEFAULT_DLQ_PREFIX = "omnicoreagent:events:dlq"
 DEFAULT_GROUP_PREFIX = "omnicoreagent:group"
 DEFAULT_RETRY_PREFIX = "omnicoreagent:events:retries"
+# How long a consumer waits before it asks a Redis that failed again.
+RECONNECT_FIRST_SECONDS = 0.5
+RECONNECT_MAX_SECONDS = 30.0
 
 
 def _load_redis_asyncio():
@@ -262,6 +265,7 @@ class RedisStreamTrigger:
     ) -> None:
         client = await self.connect()
         semaphore = self._semaphores[handle.group]
+        delay = RECONNECT_FIRST_SECONDS
         try:
             while self._running:
                 try:
@@ -275,17 +279,22 @@ class RedisStreamTrigger:
                 except asyncio.CancelledError:
                     break
                 except Exception as exc:
-                    err_text = str(exc).lower()
-                    if "nogroup" in err_text or "connection closed" in err_text:
-                        logger.info(
-                            f"[RedisStreamTrigger] stopping consume loop for {handle.group}: {exc}"
-                        )
+                    if not self._running:
                         break
-                    logger.exception(
-                        f"[RedisStreamTrigger] xreadgroup error on {handle.stream}: {exc}"
+                    # Redis restarted or dropped the connection. The client
+                    # connects again on its next command, so keep asking: this
+                    # loop used to stop here for good, and events piled up
+                    # unread with nothing to show for it.
+                    logger.warning(
+                        f"[RedisStreamTrigger] reading {handle.stream} failed, "
+                        f"trying again in {delay:g} s: {exc}"
                     )
-                    await asyncio.sleep(0.5)
+                    await asyncio.sleep(delay)
+                    delay = min(delay * 2, RECONNECT_MAX_SECONDS)
+                    if "nogroup" in str(exc).lower():
+                        await self._restore_group(handle)
                     continue
+                delay = RECONNECT_FIRST_SECONDS
 
                 if not entries:
                     continue
@@ -302,6 +311,31 @@ class RedisStreamTrigger:
                         task.add_done_callback(self._in_flight_tasks.discard)
         except asyncio.CancelledError:
             pass
+
+    async def _restore_group(self, handle: SubscriptionHandle) -> None:
+        """Create the consumer group again after Redis lost it (a restart
+        without persistence).
+
+        A stream that is gone too is new, so everything published to it from
+        now on is unread and the group starts at its beginning. One that is
+        still there may hold events this group already handled, so the group
+        starts where the subscription was told to (``start_id``).
+        """
+        try:
+            client = await self.connect()
+            fresh = not await client.exists(handle.stream)
+            await client.xgroup_create(
+                handle.stream,
+                handle.group,
+                id="0" if fresh else handle.config.start_id,
+                mkstream=True,
+            )
+            logger.warning(
+                f"[RedisStreamTrigger] Redis had lost the consumer group {handle.group}; "
+                "it was created again"
+            )
+        except Exception as exc:  # noqa: BLE001 - another consumer did it, or the next read tries again.
+            logger.debug(f"[RedisStreamTrigger] could not restore {handle.group}: {exc}")
 
     async def _dispatch_initial(
         self,
@@ -344,9 +378,7 @@ class RedisStreamTrigger:
                 except asyncio.CancelledError:
                     break
                 except Exception as exc:
-                    err_text = str(exc).lower()
-                    if "nogroup" in err_text or "connection closed" in err_text:
-                        break
+                    # The consume loop restores a lost group and says so.
                     logger.debug(
                         f"[RedisStreamTrigger] xpending_range failed for {handle.group}: {exc}"
                     )

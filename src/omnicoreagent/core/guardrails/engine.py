@@ -52,7 +52,7 @@ class DetectionEngine:
             getattr(logging, self.config.log_level),
         )
 
-    def analyze(self, user_input: str) -> DetectionResult:
+    def analyze(self, user_input: str, *, max_length: int | None = None) -> DetectionResult:
         """Main analysis pipeline"""
         start_time = datetime.now()
 
@@ -66,7 +66,7 @@ class DetectionEngine:
             if not user_input:
                 return self._create_safe_result(input_hash, 0, start_time)
 
-            if len(user_input) > self.config.max_input_length:
+            if len(user_input) > (max_length or self.config.max_input_length):
                 return self._create_result(
                     threat_level=ThreatLevel.SUSPICIOUS,
                     flags=["input_too_long"],

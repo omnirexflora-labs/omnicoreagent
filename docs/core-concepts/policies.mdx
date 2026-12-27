@@ -320,8 +320,10 @@ for profile in ("permissive-dev", "interactive-dev", "strict-production"):
 
     The file must be inside `project_root` (default: current directory), and
     not in `workspace_dir` or under a directory named `workspace(s)`,
-    `artifact(s)`, `output(s)`, `tmp` or `temp`. A `files_dir` you set is not
-    checked: keep the policy file out of it.
+    `artifact(s)`, `output(s)`, `tmp` or `temp`. A file inside a
+    `files_dir` you set is used, and the agent's file tools are denied writing,
+    moving or deleting it (up to 0.8.0 they were not). Those added rules are part
+    of the policy, so they change its hash.
   </Tab>
 </Tabs>
 

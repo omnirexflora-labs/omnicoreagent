@@ -312,3 +312,60 @@ async def test_redis_trigger_reclaims_transient_failures_and_dlqs_after_max_retr
         assert dlq[0].permanent is False
         assert dlq[0].retry_count == 2
         assert entry_id in redis.groups[(sub.stream, sub.group)]["acked"]
+
+
+@pytest.mark.asyncio
+async def test_a_consumer_goes_on_after_redis_restarts(monkeypatch):
+    """A dropped connection stopped the consumer for good, with one info line."""
+    monkeypatch.setattr("omnicoreagent.events.redis_trigger.RECONNECT_FIRST_SECONDS", 0.02)
+    redis = FakeAsyncRedisStreams()
+    received: list[str] = []
+    down = {"reads": 0}
+    read = redis.xreadgroup
+
+    async def flaky(*args, **kwargs):
+        if down["reads"] > 0:
+            down["reads"] -= 1
+            raise ConnectionError("Connection closed by server.")
+        return await read(*args, **kwargs)
+
+    redis.xreadgroup = flaky
+
+    async def handler(event: EventEnvelope, entry_id: str) -> None:
+        received.append(event.id)
+
+    async with RedisStreamTrigger(client=redis) as trigger:
+        sub = await trigger.subscribe(
+            "orders", handler, config=TriggerConfig(block_ms=10, reclaim_interval_seconds=0.05)
+        )
+        down["reads"] = 3
+        await _wait_until(lambda: down["reads"] == 0)
+        await trigger.publish(EventEnvelope(id="after", topic="orders", payload={}))
+        await _wait_until(lambda: received == ["after"])
+        assert not any(task.done() for task in sub._tasks)
+
+
+@pytest.mark.asyncio
+async def test_a_group_redis_lost_is_created_again_and_misses_nothing(monkeypatch):
+    monkeypatch.setattr("omnicoreagent.events.redis_trigger.RECONNECT_FIRST_SECONDS", 0.02)
+    redis = FakeAsyncRedisStreams()
+    received: list[str] = []
+
+    async def exists(name: str) -> int:
+        return int(name in redis.streams)
+
+    redis.exists = exists
+
+    async def handler(event: EventEnvelope, entry_id: str) -> None:
+        received.append(event.id)
+
+    async with RedisStreamTrigger(client=redis) as trigger:
+        await trigger.subscribe(
+            "orders", handler, config=TriggerConfig(block_ms=10, reclaim_interval_seconds=0.05)
+        )
+        # A restart without persistence: nothing is left.
+        redis.streams.clear()
+        redis.groups.clear()
+        await _wait_until(lambda: bool(redis.groups))
+        await trigger.publish(EventEnvelope(id="after", topic="orders", payload={}))
+        await _wait_until(lambda: received == ["after"])
