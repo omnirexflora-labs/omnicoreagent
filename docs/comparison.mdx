@@ -1,6 +1,6 @@
 ---
 title: How It Compares
-description: 'OmniCoreAgent compared with the OpenAI Agents SDK, LangGraph, Pydantic AI, the Claude Agent SDK, CrewAI, and Agno, capability by capability with sourced cells'
+description: 'OmniCoreAgent compared with the OpenAI Agents SDK, LangGraph, Pydantic AI, the Claude Agent SDK, CrewAI, and Agno, capability by capability, with sources'
 icon: 'scale-balanced'
 ---
 
@@ -8,33 +8,36 @@ icon: 'scale-balanced'
 
 ## The short version
 
-**What OmniCoreAgent does differently.** Three runtime guarantees built in from
-day one, plus four production capabilities wired into the same control plane:
+**What OmniCoreAgent does.**
 
-- **Every action is checked before it runs.** One policy covers each tool,
-  command, network request, MCP server, delegation, and background run: allow,
-  ask a person, or deny, by name. It is on by default. Limits are checked
-  before a call is made: a budget holds a model call's price first and, when it
-  runs out, pauses for a person instead of failing. Pydantic AI and the Claude
-  Agent SDK check cost after the response, so one call can overshoot.
-- **A run survives a crash without silently redoing anything.** It resumes
-  from its checkpoint, even in another process, and a tool call that was
-  interrupted is reported to the model, not run again (unless the tool is
-  marked safe to repeat). LangGraph re-runs an unfinished task and asks you to
-  make it idempotent.
+- **Every tool call is checked before it runs.** One policy covers each tool,
+  sandbox command, sandbox network setting, MCP server, delegation, and
+  background run: allow, ask a person, or deny, by name. A policy is on by
+  default, but the default profile allows your own tools and the MCP servers you
+  configure; you add the rules that ask or deny. It does not see network calls
+  made inside your own Python tools.
+- **Limits are checked before a call is made.** A budget holds an estimate of a
+  model call's price (messages plus the output ceiling, not tool schemas) and,
+  when it does not fit, pauses for a person instead of failing. The estimate can
+  be low, so leave headroom. Pydantic AI and the Claude Agent SDK stop after the
+  response that crosses the limit; Pydantic AI can also check the input cost
+  first.
+- **With a durable store, a run can continue after a crash, and the runtime does
+  not repeat an interrupted call.** It resumes from its checkpoint, even in
+  another process, and the call is reported to the model as `unknown_outcome`
+  (tools marked safe to repeat do run again). The model can still ask for the
+  call again, so put an approval rule or an idempotency key on tools that must
+  not run twice. LangGraph restores finished tasks and may run an unfinished one
+  again; its docs say to make those effects idempotent
+  ([fault tolerance](https://docs.langchain.com/oss/python/langgraph/fault-tolerance)).
 - **Every step is on the record,** locally, with no service to sign up for:
   what the model saw, what it did, what the policy decided and who approved,
-  what it cost, and outcomes that arrive later, to evaluate and train on.
-  Runs export natively to **ATIF v2.0** (`.atif-e.jsonl`, `.atif.jsonl`, and
-  optional Redis Streams) with an `atif.adapters` plugin for Harbor
-  (`--atif-version 2`), `atif validate`, and Google Agent Command Center
-  (`agents-cli ui`).
-- **Production extensions on the same engine:**
-  - [Governed operational workspace memory](/docs/core-concepts/workspace-memory) (`MEMORY.md` + `memory/*.md` with write-deny & prompt-injection guards, consolidated nightly by `ReflectionWorker` behind developer approval).
-  - [Monty Code Mode](/docs/core-concepts/code-mode) (`run_code`), where model-written Python calls your tools inside Monty 1.x with mid-script policy enforcement and approval pauses.
-  - Native [Redis Streams triggers + Dead Letter Queue](/docs/core-concepts/background-agents) (`omnicoreagent[events]`) with consumer groups, stale reclaim, and idempotent event deduplication.
-  - Reproducible [benchmarks](/docs/benchmarks): 9 of 10 on a Terminal-Bench 2.0 subset, the same as Harbor's `terminus-2`, and a crash test you can rerun without an API key.
+  what it cost, and outcomes that arrive later. Runs can be exported to
+  **ATIF v2.0**.
 
+It also has opt-in [workspace memory](/docs/core-concepts/workspace-memory),
+[code mode](/docs/core-concepts/code-mode), and
+[Redis Streams triggers](/docs/core-concepts/background-agents).
 Sandboxes, human approval, MCP, sub-agents, scheduling, and an HTTP server come
 with it too; most runtimes now have their own.
 
@@ -45,7 +48,8 @@ with it too; most runtimes now have their own.
   AI has `pydantic-graph`, and Agno has Workflows. OmniCoreAgent has no graph
   API: you compose runs in Python, or give an agent sub-agents.
 - **Sandbox breadth.** The OpenAI Agents SDK supports local, Docker, and seven
-  hosted sandbox providers. OmniCoreAgent has **four** hosted providers (`e2b`,
+  hosted sandbox providers, and Pydantic AI's Harness package documents more
+  than ten. OmniCoreAgent has **four** hosted providers (`e2b`,
   `modal`, `daytona`, `vercel`), plus `http` (your own service), `docker`, and
   `local`. The Claude Agent SDK isolates commands at the operating system level
   with no container at all.
@@ -54,19 +58,15 @@ with it too; most runtimes now have their own.
   own durable run record instead.
 - **Hosted tracing and evaluation.** LangSmith, Logfire, OpenAI Traces, CrewAI
   AMP, and Agno's AgentOS control plane each come from the same vendor as the
-  framework. OmniCoreAgent exports to OTLP, LangSmith, Opik, JSONL, and native
-  ATIF v2.0 (`.atif-e.jsonl`, `.atif.jsonl`, and Redis Streams for Harbor
-  `--atif-version 2` and Google `agents-cli ui`), with no vendor-locked hosted
-  product.
+  framework. OmniCoreAgent exports to OTLP, LangSmith, Opik, JSONL, and ATIF v2.0,
+  and has no hosted product.
 - **TypeScript.** The OpenAI Agents SDK, LangGraph, and the Claude Agent SDK
   have TypeScript versions. OmniCoreAgent is Python only.
 - **Ecosystem size.** LangChain's integrations and community are far larger.
 
 <Info>
-OmniCoreAgent capabilities updated **2026-12-19**. Other frameworks were checked
-against their own documentation and repositories on **2026-09-26** (Row 18, the
-Pydantic AI budget cell, and the Agno column on **2026-09-29**). Every cell
-links to its source in [Sources](#sources); if one is out of date, please
+All columns were checked against each project's own documentation and repository
+on **2026-12-27**. Sources are in [Sources](#sources); if a cell is out of date, please
 [open an issue](https://github.com/omnirexflora-labs/omnicoreagent/issues).
 
 **Legend:** **Yes** = documented and built in. **Partial** = part of it, a
@@ -78,35 +78,33 @@ separate package, or a paid product. **No** = docs say or show it is not there.
 
 | | OmniCoreAgent | OpenAI Agents SDK | LangGraph | Pydantic AI | Claude Agent SDK | CrewAI | Agno |
 |---|---|---|---|---|---|---|---|
-| **1. One policy that allows, asks or denies each action** | Yes, on by default | Partial: per-tool approval and guardrails | Partial: per-tool approval (`langchain` middleware) | Partial: a guard you write (Harness package) | Yes: rules, modes, hooks | Partial: hooks you write | Partial: per-tool confirmation and `@approval`; guardrails check input |
+| **1. One policy that allows, asks or denies each action** | Yes; on by default, and the default allows your own tools | Partial: per-tool approval and guardrails | Partial: per-tool approval (`langchain` middleware); allow, deny or interrupt rules for file tools (Deep Agents) | Partial: allow, ask and deny rules by tool, argument and command (`Permissions`, Harness package); opt-in | Yes: rules, modes, hooks | Partial: hooks you write; `tools_requiring_approval` in conversations | Partial: per-tool confirmation and `@approval`; guardrails check input |
 | **2. A person's approval pauses the run; it resumes later, in another process** | Yes (durable store) | Yes: `RunState` | Yes: `interrupt()` + checkpointer | Yes: deferred tools | Yes: `defer` hook (one tool call per turn) | Yes: Flows `@human_feedback` | Yes: `continue_run(run_id)` with the same database and session |
-| **3. Dollar budget enforced before a model call** | Yes: holds the call's price first; pauses for a person | Not documented (tokens and turns) | No in open source; LangSmith gateway (paid, beta) | Partial: `cost_limit` is checked after each response, so one call can overshoot | Partial: `max_budget_usd` stops after the call that crosses it | No: paid Cost Limit only emails | No: cost is recorded, not enforced |
-| **4. Built-in sandboxed command execution** | Yes: Docker, E2B, Modal, Daytona, Vercel, HTTP (your own), local | Yes: local, Docker, 7 hosted | Partial: Docker or Codex policy (`langchain`); providers via Deep Agents | Partial: Modal, Monty (Harness) | Yes: OS-level, opt-in | Partial: E2B and Daytona tools | Partial: Daytona, E2B, Superserve toolkits; local shell tools run on the host |
-| **5. Sandbox network off by default** | Yes, and verified on E2B, Daytona, Modal, Vercel | No: Docker keeps its default network | Partial: yes for the Docker policy; the default runs on the host | Not documented | Partial: sandbox opt-in; new hosts are asked about | No (E2B tool) | Not documented |
-| **6. A run survives a process crash and resumes** | Yes (durable store) | Partial: save state yourself, or Temporal and others | Yes: checkpoints | Yes: Temporal, DBOS, Prefect, Restate... | Partial: resumes the conversation | Yes: `checkpoint=True` | Partial: AgentOS durable queue; a crashed run fails by default, a retry re-runs it whole |
-| **7. Every run recorded locally, no service needed** | Yes, on by default (JSONL + native ATIF v2.0 `.atif-e.jsonl`/`.atif.jsonl`) | Partial: default exporter sends to OpenAI | Partial: checkpoint history; tracing needs LangSmith | Partial: opt-in | Yes: JSONL transcripts | Partial: opt-in log files | Yes: sessions, runs and traces in your own database |
-| **8. OpenTelemetry & standard trajectory export** | Yes (OTLP, LangSmith, Opik, native ATIF v2.0 + `atif.adapters` + Redis Streams for Harbor `--atif-version 2` & `agents-cli ui`) | Not documented | Yes (via `langsmith`) | Yes | Yes (traces in beta) | Yes | Yes |
+| **3. Dollar budget enforced before a model call** | Yes: holds an estimate first (tool schemas not counted, so a call can overshoot; no effect on unpriced models); pauses for a person | Not documented (tokens and turns) | No in open source; LangSmith gateway (hosted, beta) blocks the next request after the cap is crossed | Partial: `cost_limit` stops after the response that crosses it, with an optional input-cost check before the request; Harness `SpendLimits` adds day, month and tenant budgets | Partial: `max_budget_usd` stops after the call that crosses it | No: CrewAI AMP's Cost Limit only sends an email | No: cost is recorded, not enforced |
+| **4. Built-in sandboxed command execution** | Yes: Docker, E2B, Modal, Daytona, Vercel, HTTP (your own), local | Yes: local, Docker, 7 hosted | Partial: Docker or Codex policy (`langchain`); providers via Deep Agents | Partial (Harness package): Docker, Modal, E2B, Daytona, Kubernetes and more; Monty for Python | Yes: OS-level, opt-in | Partial: E2B and Daytona tools | Partial: Daytona, E2B, Superserve toolkits; Docker or AgentCore for coding agents; local shell tools run on the host |
+| **5. Sandbox network off by default** | Yes; each new E2B, Daytona, Modal or Vercel sandbox is checked from inside and refused if it can reach the internet (not the `local` provider) | No: Docker keeps its default network unless you set `network_mode="none"` | Partial: yes for the Docker policy; the default runs on the host | Partial: off for smolvm, BoxLite and bubblewrap; on for Docker, Modal, E2B, Daytona (one option turns it off) | Partial: sandbox opt-in; new hosts are asked about | No (E2B tool) | No: the Docker coding sandbox can make outbound requests; the toolkits do not say |
+| **6. A run survives a process crash and resumes** | Yes (durable store) | Partial: save state yourself, or Temporal and others | Yes: checkpoints | Yes: Temporal, DBOS, Prefect, Restate and others, or Harness `StepPersistence` with no engine | Partial: resumes the conversation | Yes: `checkpoint=True` | Yes: opt-in `checkpoint="tool-batch"`, continued with `continue_run`; by default the AgentOS queue marks a crashed run failed |
+| **7. Every run recorded locally, no service needed** | Yes, on by default (JSONL); ATIF v2.0 is an optional export | Partial: default exporter sends to OpenAI | Partial: checkpoint history; tracing needs LangSmith | Partial: opt-in | Yes: JSONL transcripts | Partial: opt-in log files | Yes: sessions, runs and traces in your own database |
+| **8. OpenTelemetry export** | Yes (OTLP, LangSmith, Opik) | Not documented; custom trace processors and many third-party integrations | Yes (via `langsmith`) | Yes | Yes (traces in beta) | Partial: through CrewAI AMP or third-party libraries | Yes |
 | **9. MCP client, local and remote** | Yes (+ OAuth) | Yes | Yes (`langchain`) | Yes | Yes | Yes | Yes: stdio and Streamable HTTP |
 | **10. Sub-agents / delegation** | Yes (+ worker profiles) | Yes: handoffs, agents as tools | Yes | Yes | Yes | Yes | Yes: Teams |
-| **11. Scheduled / background runs built in** | Yes: cron, interval, event triggers, durable task store | Not documented | Partial: LangSmith Deployment | Partial: via Prefect and others | Partial: session-scoped scheduling | Not documented | Yes: AgentOS scheduler, background runs, durable queue |
-| **12. HTTP server built in** | Yes (OmniServe) | Not documented | Partial: dev server; production is LangSmith Deployment | Partial: dev web UI; adapters for your app | No | Partial: AG-UI package; paid hosted API | Yes: AgentOS (FastAPI) |
+| **11. Scheduled / background runs built in** | Yes: cron, interval, event triggers, durable task store | Not documented | Partial: LangSmith Deployment | Partial: via Prefect and others | Partial: session-scoped scheduling; Claude Code also has cloud and desktop scheduled tasks | Not documented | Yes: AgentOS scheduler, background runs, durable queue |
+| **12. HTTP server built in** | Yes (OmniServe) | Partial: A2A extension; you write the app | Partial: dev server; production is LangSmith Deployment | Partial: dev web UI; adapters for your app | No | Partial: AG-UI package; paid hosted API | Yes: AgentOS (FastAPI) |
 | **13. Model providers** | Many (LiteLLM) | Many (OpenAI default; adapters in beta) | Many | Many | Claude only, on several clouds | Many | Many |
 | **14. Workflow graphs** | No: compose in Python | Partial: Python orchestration | Yes: the core of it | Yes: pydantic-graph | Partial: Workflow tool | Yes: Flows | Yes: Workflows |
 | **15. Hosted tracing / evaluation from the same vendor** | No | Yes: OpenAI Traces | Yes: LangSmith | Yes: Logfire | Not documented | Yes: AMP | Yes: AgentOS control plane |
 | **16. Languages** | Python | Python; TypeScript (separate) | Python, TypeScript | Python | Python, TypeScript | Python | Python |
 | **17. License** | MIT | MIT | MIT (library) | MIT | Commercial terms (Python repo MIT) | MIT | Apache-2.0 |
-| **18. After a crash, an interrupted tool call is reported, not re-run** | Yes, unless the tool is marked idempotent | No: reconciling side effects is left to your app | No: an unfinished task may run again; make it idempotent | Partial: opt-in Harness `StepPersistence` marks it `unknown_after_crash` | Not documented | No: resume restarts from the last checkpoint; only completed tasks are skipped | Partial: the durable queue fails a crashed run by default; no per-call record |
-| **19. Governed operational workspace memory + nightly reflection** | Yes: `MEMORY.md` with write-deny & injection guard; midnight `ReflectionWorker` behind approval | Partial: sessions and external memory integrations; no built-in reflection worker | Partial: Store API / LangMem (separate); no write-deny or approval-gated reflection | Not documented (message history) | Partial: `CLAUDE.md` and auto-memory files; no built-in approval-gated reflection | Partial: built-in entity memory; no write-deny or approval-gated reflection | Partial: DB-backed agent/user memory; no write-deny or approval-gated reflection |
-| **20. Monty Code Mode (`run_code`) with mid-script approvals** | Yes: Monty 1.x; every tool call governed, traced, and pauseable mid-script | Not documented (sandbox shell/code only) | Not documented (sandbox tools) | Partial: Monty code mode in Harness; no mid-script policy pause/resume documented | Not documented (Bash/sandbox execution) | Not documented (`CodeInterpreterTool` in Docker/E2B) | Not documented (Python/sandbox toolkits) |
-| **21. Native event-driven Redis Streams triggers + DLQ** | Yes: consumer groups, stale reclaim, idempotent dedupe, DLQ (`omnicoreagent[events]`) | Not documented | Partial: webhooks/triggers in LangSmith Deployment (paid) | Not documented (via external engines) | Not documented | Partial: automation triggers in CrewAI AMP (paid) | Partial: AgentOS durable queue; no native Redis Streams DLQ trigger documented |
-| **22. Reproducible zero-LLM-judge benchmarks** | Yes: Terminal-Bench 2.0 subset (90% vs. 90%) and a crash test | Not documented | Not documented | Not documented | Not documented | Not documented | Not documented |
+| **18. After a crash, an interrupted tool call is reported, not re-run** | Yes, unless the tool is marked idempotent (durable store; the model can still ask again) | No: reconciling side effects is left to your app | No: an unfinished task may run again; make it idempotent | Partial: opt-in Harness `StepPersistence` marks it `unknown_after_crash` | Not documented | Partial: an agent checkpointed at each model or tool event reports it as interrupted; the default per-task checkpoint starts the unfinished task again | Partial: fails a crashed run by default; with `checkpoint="tool-batch"` it resumes after the last finished batch. The call in flight is not documented |
+| **19. Long-term memory, consolidated in the background** | Yes, opt-in: `MEMORY.md`, protected from the agent's own file tools; a nightly worker proposes changes and a person approves them | Yes (sandbox agents): a consolidation agent updates `MEMORY.md` when the session closes; no approval step | Yes (Deep Agents): memory files with read-only or ask-first rules; a documented consolidation agent on a cron (cron needs LangSmith's server) | Partial (Harness): `MEMORY.md` notebook across runs; no background consolidation documented | Partial: `CLAUDE.md` and auto memory, written during sessions; no background consolidation documented | Partial: one memory system with read-only views; similar records are merged on save, not in the background | Partial: learned memory; Propose mode asks the user before saving (by instruction, not enforced); no background consolidation documented |
+| **20. Code mode: a model-written program calls your tools** | Yes: Python in Monty; each call is checked and traced, and the program can pause for approval | Yes: Programmatic Tool Calling (JavaScript, supported OpenAI models only); approvals can pause it | Partial (Deep Agents): JavaScript in QuickJS; approval rules do not apply to those calls | Yes (Harness): Python in Monty; an approval inside a program is answered inline by a handler you add | Not documented for the SDK (Claude Code has an experimental Code Mode) | Not documented | Partial: `CodeMode` toolkit (IPython, not a sandbox) |
+| **21. Runs started by outside events** | Yes: Redis Streams with consumer groups, retries and a dead-letter queue (`omnicoreagent[events]`) | Not documented | Partial: HTTP and Slack channels in LangSmith Managed Agents (beta) | Not documented (via external engines) | Partial: API and GitHub triggers and channels in Claude Code (previews) | Partial: automation triggers in CrewAI AMP (paid) | Partial: HTTP API with a durable queue, idempotency keys, retries and requeue of failed jobs |
 
 ## Sources
 
-Read on 2026-09-26: only each project's own docs and repository, no
-third-party comparisons. Row 18, the Pydantic AI budget cell, and the Agno
-column were read on 2026-09-29; OmniCoreAgent's capabilities (including rows
-19–22) were updated on 2026-12-19. The method is in the repository, in
+Read on 2026-12-27: only each project's own docs and repository, no
+third-party comparisons. Agno's docs were read as fetched copies, some a few
+weeks old. The method is in the repository, in
 `engineering/architecture/comparison-plan.md`.
 
 **OmniCoreAgent:** this documentation.
@@ -122,10 +120,9 @@ column were read on 2026-09-29; OmniCoreAgent's capabilities (including rows
 [Models](/docs/how-to-guides/models) (13),
 [Upgrading](/docs/upgrading) (14),
 [Workspace memory](/docs/core-concepts/workspace-memory) (19),
-[Code mode](/docs/core-concepts/code-mode) (20),
-[Benchmarks](/docs/benchmarks) (22).
+[Code mode](/docs/core-concepts/code-mode) (20).
 
-**OpenAI Agents SDK** (openai-agents 0.22.3):
+**OpenAI Agents SDK** (openai-agents 0.30.0):
 [guardrails](https://openai.github.io/openai-agents-python/guardrails/),
 [human in the loop](https://openai.github.io/openai-agents-python/human_in_the_loop/) (1, 2);
 [usage](https://openai.github.io/openai-agents-python/usage/) (3);
@@ -136,10 +133,14 @@ column were read on 2026-09-29; OmniCoreAgent's capabilities (including rows
 [handoffs](https://openai.github.io/openai-agents-python/handoffs/) (10);
 [models](https://openai.github.io/openai-agents-python/models/) (13);
 [multi-agent](https://openai.github.io/openai-agents-python/multi_agent/) (14);
+[A2A executor](https://github.com/openai/openai-agents-python/blob/main/docs/a2a/executor.md) (12);
+[sandbox memory](https://openai.github.io/openai-agents-python/sandbox/memory/) (19);
+[Programmatic Tool Calling](https://github.com/openai/openai-agents-python/blob/main/docs/tools.md) (20);
 [repository](https://github.com/openai/openai-agents-python) (16, 17).
 
 **LangGraph:**
-[human in the loop](https://docs.langchain.com/oss/python/langchain/human-in-the-loop) (1);
+[human in the loop](https://docs.langchain.com/oss/python/langchain/human-in-the-loop),
+[Deep Agents permissions](https://docs.langchain.com/oss/python/deepagents/permissions) (1);
 [interrupts](https://docs.langchain.com/oss/python/langgraph/interrupts) (2);
 [built-in middleware](https://docs.langchain.com/oss/python/langchain/middleware/built-in),
 [LLM gateway spend policies](https://docs.langchain.com/langsmith/llm-gateway-spend-policies) (3, 4);
@@ -153,16 +154,20 @@ column were read on 2026-09-29; OmniCoreAgent's capabilities (including rows
 [models](https://docs.langchain.com/oss/python/langchain/models) (13);
 [graph API](https://docs.langchain.com/oss/python/langgraph/graph-api) (14);
 [observability](https://docs.langchain.com/oss/python/langgraph/observability) (15);
+[Deep Agents memory](https://docs.langchain.com/oss/python/deepagents/memory) (19);
+[interpreters](https://docs.langchain.com/oss/python/deepagents/interpreters) (20);
+[Managed Agents channels](https://docs.langchain.com/langsmith/managed-agents-channels-http) (21);
 [repository](https://github.com/langchain-ai/langgraph) (16, 17).
 
 **Pydantic AI:**
-[guardrails (Harness)](https://pydantic.dev/docs/ai/harness/guardrails/) (1);
+[permissions (Harness)](https://pydantic.dev/docs/ai/harness/permissions/) (1);
 [deferred tools](https://pydantic.dev/docs/ai/tools-toolsets/deferred-tools/) (2);
-[agents: usage limits](https://pydantic.dev/docs/ai/core-concepts/agent/) (3);
-[Modal sandbox](https://pydantic.dev/docs/ai/harness/modal-sandbox/),
+[agents: usage limits](https://pydantic.dev/docs/ai/core-concepts/agent/),
+[spend limits](https://pydantic.dev/docs/ai/harness/spend/) (3);
+[sandboxes (Harness)](https://github.com/pydantic/pydantic-ai/tree/main/docs/harness),
 [code mode](https://pydantic.dev/docs/ai/harness/code-mode/) (4, 5, 20);
 [durable execution](https://pydantic.dev/docs/ai/capabilities/durable_execution/overview/) (6);
-[step persistence](https://pydantic.dev/docs/ai/harness/step-persistence/) (7);
+[step persistence](https://pydantic.dev/docs/ai/harness/step-persistence/) (6, 7);
 [Logfire and OpenTelemetry](https://pydantic.dev/docs/ai/integrations/logfire/) (8, 15);
 [MCP client](https://pydantic.dev/docs/ai/mcp/client/) (9);
 [multi-agent](https://pydantic.dev/docs/ai/guides/multi-agent-applications/) (10);
@@ -170,6 +175,7 @@ column were read on 2026-09-29; OmniCoreAgent's capabilities (including rows
 [web UI](https://pydantic.dev/docs/ai/guides/web/) (12);
 [models](https://pydantic.dev/docs/ai/models/overview/) (13);
 [graphs](https://pydantic.dev/docs/ai/graph/graph/) (14);
+[memory](https://pydantic.dev/docs/ai/harness/memory/) (19);
 [repository](https://github.com/pydantic/pydantic-ai) (16, 17).
 
 **Claude Agent SDK:**
@@ -185,34 +191,42 @@ column were read on 2026-09-29; OmniCoreAgent's capabilities (including rows
 [hosting](https://code.claude.com/docs/en/agent-sdk/hosting) (12);
 [quickstart](https://code.claude.com/docs/en/agent-sdk/quickstart) (13);
 [TypeScript reference](https://code.claude.com/docs/en/agent-sdk/typescript) (14);
+[memory](https://code.claude.com/docs/en/memory) (19);
+[code mode](https://code.claude.com/docs/en/code-mode) (20);
+[routines](https://code.claude.com/docs/en/routines),
+[channels](https://code.claude.com/docs/en/channels) (21);
 [overview and license](https://code.claude.com/docs/en/agent-sdk/overview) (16, 17).
 
 **CrewAI:**
-[tool hooks](https://docs.crewai.com/en/learn/tool-hooks) (1);
+[tool hooks](https://docs.crewai.com/en/learn/tool-hooks),
+[tool approval](https://docs.crewai.com/en/guides/agents/standalone-agent-projects) (1);
 [human feedback in Flows](https://docs.crewai.com/en/learn/human-feedback-in-flows) (2);
 [AMP policies](https://docs-platform.crewai.com/platform/en/features/agent-control-plane/policies) (3);
-[code execution](https://docs.crewai.com/en/tools/ai-ml/codeinterpretertool),
 [E2B tool](https://github.com/crewAIInc/crewAI/blob/main/lib/crewai-tools/src/crewai_tools/tools/e2b_sandbox_tool/README.md) (4, 5);
 [checkpointing](https://docs.crewai.com/en/concepts/checkpointing) (6);
 [crews](https://docs.crewai.com/en/concepts/crews) (7);
-[tracing](https://docs.crewai.com/en/observability/tracing) (8);
+[AMP telemetry export](https://docs-platform.crewai.com/platform/en/guides/capture_telemetry_logs),
+[OpenLIT](https://docs.crewai.com/en/observability/openlit) (8);
 [MCP](https://docs.crewai.com/en/mcp/overview) (9);
 [collaboration](https://docs.crewai.com/en/concepts/collaboration) (10);
 [automation triggers](https://docs-platform.crewai.com/platform/en/guides/automation-triggers) (11, 21);
 [frontend](https://docs.crewai.com/en/guides/frontend/overview) (12);
 [LLMs](https://docs.crewai.com/en/concepts/llms) (13);
 [Flows](https://docs.crewai.com/en/concepts/flows) (14);
+[memory](https://docs.crewai.com/en/concepts/memory) (19);
 [AMP traces](https://docs-platform.crewai.com/platform/en/features/traces) (15);
 [repository](https://github.com/crewAIInc/crewAI) (16, 17).
 
-**Agno** (agno 3.0.11, read 2026-09-29):
+**Agno** (agno 3.3.6):
 [human in the loop](https://docs.agno.com/hitl/overview),
 [guardrails](https://docs.agno.com/guardrails/overview) (1, 2);
-[metrics](https://docs.agno.com/sessions/metrics) (3);
+[metrics](https://docs.agno.com/sessions/metrics/overview) (3);
 [E2B](https://docs.agno.com/tools/toolkits/others/e2b),
 [Superserve](https://docs.agno.com/tools/toolkits/others/superserve),
-[workspace](https://docs.agno.com/tools/toolkits/local/workspace) (4, 5);
-[durable queue](https://docs.agno.com/agent-os/background-execution/durable-queue) (6, 18, 21);
+[workspace](https://docs.agno.com/tools/toolkits/local/workspace),
+[coding sandboxes](https://docs.agno.com/features/coding-agents/sandboxes) (4, 5);
+[durable queue](https://docs.agno.com/agent-os/background-execution/durable-queue),
+[crash recovery](https://docs.agno.com/examples/agents/checkpointing/crash-recovery) (6, 18, 21);
 [tracing](https://docs.agno.com/tracing/overview) (7, 8);
 [MCP](https://docs.agno.com/tools/mcp/overview) (9);
 [teams](https://docs.agno.com/teams/overview) (10);
@@ -222,12 +236,16 @@ column were read on 2026-09-29; OmniCoreAgent's capabilities (including rows
 [models](https://docs.agno.com/models/providers/model-index) (13);
 [workflows](https://docs.agno.com/workflows/overview) (14);
 [control plane](https://docs.agno.com/agent-os/control-plane) (15);
+[learning modes](https://docs.agno.com/learning/learning-modes) (19);
+[code mode toolkit](https://github.com/agno-agi/agno/blob/main/libs/agno/agno/tools/code/code_mode.py) (20);
 [repository](https://github.com/agno-agi/agno) (16, 17).
 
 **Row 18, the others:**
 OmniCoreAgent: [what is guaranteed](/docs/core-concepts/durable-runs#what-is-guaranteed);
 OpenAI Agents SDK: [human in the loop](https://openai.github.io/openai-agents-python/human_in_the_loop/);
-LangGraph: [functional API](https://docs.langchain.com/oss/python/langgraph/functional-api);
+LangGraph: [fault tolerance](https://docs.langchain.com/oss/python/langgraph/fault-tolerance),
+[functional API](https://docs.langchain.com/oss/python/langgraph/functional-api);
 Pydantic AI: [step persistence](https://pydantic.dev/docs/ai/harness/step-persistence/);
 Claude Agent SDK: [sessions](https://code.claude.com/docs/en/agent-sdk/sessions);
-CrewAI: [checkpointing](https://docs.crewai.com/en/concepts/checkpointing).
+CrewAI: [checkpointing](https://docs.crewai.com/en/concepts/checkpointing);
+Agno: [crash recovery](https://docs.agno.com/examples/agents/checkpointing/crash-recovery).
