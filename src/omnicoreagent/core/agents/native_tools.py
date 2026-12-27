@@ -15,6 +15,7 @@ from omnicoreagent.core.model_protocol import ModelTurn
 from omnicoreagent.core.runs import RunSuspended, current_run, waiting_for_approval
 from omnicoreagent.governance.calls import current_tool_call
 from omnicoreagent.core.tools.call_start import call_began, may_have_acted
+from omnicoreagent.core.tools.uncertain_repeat import repeat_scope
 from omnicoreagent.core.tools.local_tool_handler import LocalToolHandler
 from omnicoreagent.governance.calls import tool_call_metadata
 from omnicoreagent.governance.errors import GovernanceError, PolicyDeniedError
@@ -246,6 +247,8 @@ async def execute_native_turn(
                 arguments=arguments,
                 parent_tool_call_id=parent,
                 idempotent=bool(getattr(binding, "idempotent", False)),
+                server=binding.server,
+                repeat_scope=repeat_scope(binding.provider, arguments),
             )
             started["flag"] = True
         # The runner holds the deadline, starting it once the call is
@@ -323,15 +326,27 @@ async def execute_native_turn(
                     arguments=kwargs,
                 )
                 started = {"flag": False}
+                outcome: dict = {}
                 try:
                     result, _ = await dispatch(
                         call_id,
                         resolved_binding,
                         arguments,
-                        outcome={},
+                        outcome=outcome,
                         started=started,
                         parent=parent_id,
                     )
+                except asyncio.TimeoutError:
+                    # Recorded as a plain error, the call read as one that had
+                    # answered, and its repeat was never questioned.
+                    result = {
+                        "status": "error",
+                        "error_type": "timeout",
+                        "message": (
+                            f"{binding.name} timed out; it may still take effect. "
+                            "Check before calling it again."
+                        ),
+                    }
                 except Exception as exc:
                     result = {"status": "error", "message": str(exc)}
                     if isinstance(exc, GovernanceError):
@@ -355,7 +370,9 @@ async def execute_native_turn(
                     )
                     raise _PauseHere(call_id, number)
                 if started["flag"]:
-                    await _record_tool_outcome(call_id, result)
+                    await _record_tool_outcome(
+                        call_id, result, acted=may_have_acted(outcome.get("call_start"))
+                    )
                 if result.get("status", "success") == "success":
                     return result.get("data")
                 raise RuntimeError(result.get("message") or f"{binding.name} failed")

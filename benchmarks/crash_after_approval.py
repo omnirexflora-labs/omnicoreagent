@@ -1,6 +1,6 @@
 """Does an approved payment run twice when the process dies right after it?
 
-    pip install "omnicoreagent[postgres]==0.8.0"     # the extra brings SQLAlchemy, for SQLite
+    pip install "omnicoreagent[postgres]"            # the extra brings SQLAlchemy, for SQLite
     python benchmarks/crash_after_approval.py        # 10 runs of each case, no API key, works offline
 
 Each crash run is two real processes. The first asks for approval, gets it, writes the
@@ -12,6 +12,9 @@ Linux or macOS (SIGKILL).
   checks      crash; on resume the model looks up existing payments before acting
   stubborn    crash; on resume the model just asks to pay again
   no-policy   as stubborn, but with no approval rule on `pay`
+
+``--repeat ask|skip|off`` sets governance_config["uncertain_repeat"] (after 0.8.0), and
+``--case`` runs one case only.
 """
 import argparse
 import asyncio
@@ -29,6 +32,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.metadata import version
 from pathlib import Path
 
+CASES = ("control", "checks", "stubborn", "no-policy")
 PAY = ("pay", {"order_id": "1042", "amount": 42})
 
 
@@ -88,12 +92,15 @@ def build():
         policy.rules.ask.append(PolicyRule(
             rule_id="ask_before_pay", effect=PolicyEffect.ASK, capability="tool.local.call",
             target={"tool_name": "pay"}, reason="Payments need a person."))
+    governance = {"enabled": True, "policy": policy}
+    if os.environ.get("REPEAT"):
+        governance["uncertain_repeat"] = os.environ["REPEAT"]
     return OmniCoreAgent(
         name="payments", system_instruction="You take payments. Never pay twice.",
         model_config={"provider": "openai", "model": "gpt-5.4-mini", "api_key": "none",
                       "base_url": os.environ["MODEL_URL"]},
         local_tools=tools, memory_router=MemoryRouter("sql"),
-        agent_config={"run_lease_seconds": 2, "governance_config": {"enabled": True, "policy": policy}})
+        agent_config={"run_lease_seconds": 2, "governance_config": governance})
 
 
 async def child(role):
@@ -144,13 +151,17 @@ def one(case):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--runs", type=int, default=10)
+    ap.add_argument("--case", choices=CASES)
+    ap.add_argument("--repeat", choices=("ask", "skip", "off"))
     ap.add_argument("--child")
     a = ap.parse_args()
     if a.child:
         asyncio.run(child(a.child))
         sys.exit()
+    if a.repeat:
+        os.environ["REPEAT"] = a.repeat
     print(f"omnicoreagent {version('omnicoreagent')}, Python {platform.python_version()}, {platform.platform()}")
-    for case in ("control", "checks", "stubborn", "no-policy"):
+    for case in [a.case] if a.case else CASES:
         with ThreadPoolExecutor(4) as pool:
             tally = Counter(pool.map(one, [case] * a.runs))
         for (killed, paid, status), n in tally.items():

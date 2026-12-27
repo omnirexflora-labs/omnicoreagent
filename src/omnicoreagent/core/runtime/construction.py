@@ -409,4 +409,5 @@ def build_governance_engine(agent_config: dict[str, Any], telemetry_recorder: An
         allow_static_high_risk_approvals=governance_config.get(
             "allow_static_high_risk_approvals", False
         ),
+        uncertain_repeat=governance_config.get("uncertain_repeat", "ask"),
     )
