@@ -196,10 +196,17 @@ four tools to reach the rest:
 | `read_artifact(artifact_id, offset=0, max_chars=32000)` | Reads a bounded slice (default 32,000 chars, hard ceiling 64,000 chars). Paginate larger artifacts with `offset`. |
 | `tail_artifact(artifact_id, lines=50)` | Returns the last `lines` lines — ideal for logs. |
 | `search_artifact(artifact_id, query)` | Returns case-insensitive matching lines with surrounding context. |
-| `list_artifacts()` | Lists what this agent has offloaded since it started, from every session, and tokens saved. |
+| `list_artifacts()` | Lists what this session has offloaded since the agent started, and tokens saved. |
 
-Artifacts belong to the agent, not to a session or a user. When one deployment
-serves several users, give each user their own agent, or turn `tool_offload` off.
+An artifact belongs to the session whose run saved it. In another session's run
+the four tools don't find it, even with its ID; a worker's artifacts belong to its
+lead's session. Your own code, outside a run, can read them all. An artifact saved
+with `include_metadata` off keeps its owner only until the process restarts.
+
+Up to 0.8.0, artifacts were not separated: every session of an agent could list
+and read them. Artifacts saved by those versions have no owner, so their IDs still
+open them. If one deployment serves several users, delete the old files in
+`workspace/artifacts/` when you upgrade.
 
 **Context management.** Before every model call, `AgentLoopContextManager`
 measures the run's messages: in `token_budget` mode, tokens against

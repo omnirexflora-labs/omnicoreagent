@@ -412,7 +412,7 @@ async def steer(run_id: str, message: str, *, sender: Optional[str] = None) -> D
 
 Send a message to a run; it arrives as a user message at the run's next step boundary (or when a run that is interrupted or waiting for an approval resumes). A run waiting for a budget cannot be steered.
 
-The message is user input: an initialized agent checks it with the injection guardrail first, and a blocked message is never queued. A process that only steers must call `await agent.initialize()` first, or the message is queued unchecked.
+The message is user input: it is checked with the injection guardrail first, and a blocked message is never queued. An agent that has not been initialized is initialized here, so the check is never skipped.
 
 ### `stream`
 

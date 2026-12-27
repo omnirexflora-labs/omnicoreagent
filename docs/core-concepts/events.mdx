@@ -483,9 +483,11 @@ default is a random one.
     entry pending in the PEL for reclaim and retry up to `max_retries` before
     writing a `DeadLetterRecord` and acknowledging it.
 
-    If Redis restarts or drops the connection, the consumer loop can stop and
-    does not reconnect by itself. Watch for that, and call `subscribe` again or
-    restart the process.
+    If Redis restarts or drops the connection, the consumer logs a warning and
+    tries again, first after half a second and then at most every 30 seconds.
+    If Redis came back without its data, the consumer group is created again;
+    events that were only in Redis are gone. (Up to 0.8.0 the consumer stopped
+    for good.)
 
     | `DeadLetterRecord` field | Type | Description |
     |---|---|---|

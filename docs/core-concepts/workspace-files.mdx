@@ -156,7 +156,8 @@ step 2 -> read_file {'path': 'app.py'} success
 
 `myproject/app.py` is `app.py` to the tools, and nothing of the runtime's was
 written into `myproject`. `files_dir` is for a local workspace; with S3 or R2
-it is refused. The Harbor integration uses it to put the agent's files in the
+it is refused. If your policy file or `AGENTS.md` is in `files_dir`, the file
+tools can't change it. The Harbor integration uses it to put the agent's files in the
 task's own directory.
 
 ## How it works
