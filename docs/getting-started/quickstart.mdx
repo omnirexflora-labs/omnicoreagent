@@ -298,7 +298,7 @@ OmniCoreAgent gave your script these safeguards. Governance, the local trace and
     inspection step by step.
   </Card>
   <Card title="Durable runs" icon="rotate-right" href="/docs/core-concepts/durable-runs">
-    Resume after a crash from a durable store. An interrupted non-idempotent call is never re-run by the runtime; add an approval rule so that a second attempt waits for a person.
+    Resume after a crash from a durable store. When the run resumes, the runtime doesn't re-run an interrupted non-idempotent call; add an approval rule so that a second attempt waits for a person.
   </Card>
   <Card title="Outcomes & ATIF v2.0" icon="graduation-cap" href="/docs/how-to-guides/outcomes-and-training">
     Stream ATIF v2.0 to disk or Redis Streams, attach delayed rewards, and build

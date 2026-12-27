@@ -34,7 +34,9 @@
 
 ## If your agent dies right after it charges a card, what happens when it restarts?
 
-OmniCoreAgent is a Python agent runtime that never repeats that call on its own. It tells the model that the outcome is unknown and to check first (a tool you mark as safe to repeat does run again). If the tool has an approval rule, a second attempt waits for a person.
+OmniCoreAgent is a Python agent runtime. When it resumes the run, it doesn't repeat that call on its own. It tells the model that the outcome is unknown and to check first. If the tool has an approval rule, a second attempt waits for a person.
+
+Two cases do run a call again: a tool you mark as safe to repeat, and a [background task with retries turned on](https://docs-omnicoreagent.omnirexfloralabs.com/docs/core-concepts/background-agents), which starts over if its worker is shut down in the middle of a run.
 
 You can test this yourself, with no API key. The script kills a real process right after it pays, resumes the run in a new one, and counts the payments:
 
