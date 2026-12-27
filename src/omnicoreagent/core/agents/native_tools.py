@@ -14,7 +14,7 @@ from omnicoreagent.core.budgets import BudgetExhaustedForRun, RunAwaitingBudget
 from omnicoreagent.core.model_protocol import ModelTurn
 from omnicoreagent.core.runs import RunSuspended, current_run, waiting_for_approval
 from omnicoreagent.governance.calls import current_tool_call
-from omnicoreagent.core.tools.call_start import call_began
+from omnicoreagent.core.tools.call_start import call_began, may_have_acted
 from omnicoreagent.core.tools.local_tool_handler import LocalToolHandler
 from omnicoreagent.governance.calls import tool_call_metadata
 from omnicoreagent.governance.errors import GovernanceError, PolicyDeniedError
@@ -603,7 +603,9 @@ async def execute_native_turn(
                 await current_run().note_continuation(request.id)
                 awaiting_budget.append(mirrored)
             else:
-                await _record_tool_outcome(request.id, result)
+                await _record_tool_outcome(
+                    request.id, result, acted=may_have_acted(outcome.get("call_start"))
+                )
         # Loop signatures use normalized, guarded contents before artifact IDs
         # and governed-history redaction can change their representation.
         signature_result = {
@@ -970,8 +972,9 @@ def _is_governed(child: Any) -> bool:
     return bool(config.get("enabled"))
 
 
-async def _record_tool_outcome(tool_call_id: str, result: dict) -> None:
-    """Mark a call finished; a cancelled or timed-out call's effect is unknown."""
+async def _record_tool_outcome(tool_call_id: str, result: dict, *, acted: bool = False) -> None:
+    """Mark a call finished; a cancelled or timed-out call's effect is unknown,
+    and so is that of one that failed after its tool began (``acted``)."""
     run = current_run()
     if run is None:
         return
@@ -994,4 +997,8 @@ async def _record_tool_outcome(tool_call_id: str, result: dict) -> None:
         outcome = "denied"
     else:
         outcome = "error"
-    await run.tool_finished(tool_call_id=tool_call_id, outcome=outcome)
+    await run.tool_finished(
+        tool_call_id=tool_call_id,
+        outcome=outcome,
+        may_have_acted=acted and outcome == "error",
+    )

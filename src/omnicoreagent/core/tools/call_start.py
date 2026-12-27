@@ -39,3 +39,16 @@ def current_start_box() -> dict | None:
 
 def call_began(box: dict | None) -> bool:
     return bool(box and box.get("began"))
+
+
+def note_may_have_acted() -> None:
+    """The call being made now ends in an error, and its tool had begun: it
+    may have acted first. Not for a call refused before the tool ran (bad
+    arguments, no such tool)."""
+    box = _BOX.get()
+    if box is not None:
+        box["may_have_acted"] = True
+
+
+def may_have_acted(box: dict | None) -> bool:
+    return bool(box and box.get("may_have_acted"))

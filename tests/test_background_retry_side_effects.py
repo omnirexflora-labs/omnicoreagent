@@ -129,3 +129,67 @@ async def test_a_failed_job_that_only_read_is_retried_as_before(tmp_path):
     assert len(await manager.task_store.list_attempts(finished.run_id)) == 2
     assert "side_effects" not in finished.metadata
     await manager.shutdown()
+
+
+class AskThenHang(Script):
+    """Asks for the calls, then hangs, every time it is started from step 1."""
+
+    async def llm_call(self, messages, tools=None, **kwargs):
+        if not any(m.get("role") == "tool" for m in messages if isinstance(m, dict)):
+            self.calls += 1
+            return ModelTurn(tool_calls=self.first_calls, finish_reason="tool_calls")
+        if not self.broken:
+            self.broken = True
+            await asyncio.sleep(30)
+        return "done"
+
+
+async def _shut_down_after(tmp_path, calls, done):
+    """Start the job with a live worker, and shut the worker down once
+    ``done()`` holds. Returns what the task store says about the run then."""
+    ledger, reads = [], []
+    agent = _agent(ledger, reads)
+    await agent.initialize()
+    agent.llm_connection = AskThenHang(calls, "hang")
+    workspace = Workspace.from_config(
+        {"workspace_backend": "local", "workspace_dir": str(tmp_path / "bg")}
+    ).ensure()
+    manager = BackgroundAgentManager(task_store="in_memory", workspace=workspace, lease_seconds=30)
+    await manager.register_agent("desk", agent)
+    await manager.register_task(
+        task_id="job", agent_id="desk", query="refund 2001", schedule={"type": "manual"},
+        retry_policy={"max_retries": 1, "initial_delay_seconds": 0},
+    )
+    run = await manager.run_now("job")
+    waiting = asyncio.create_task(manager.run_until_terminal(run.run_id, timeout_seconds=30))
+    for _ in range(200):
+        if done(ledger, reads):
+            break
+        await asyncio.sleep(0.05)
+    store = manager.task_store
+    await asyncio.sleep(0.2)
+    await manager.shutdown()
+    await asyncio.gather(waiting, return_exceptions=True)
+    return store, run.run_id, ledger, reads
+
+
+@pytest.mark.asyncio
+async def test_a_worker_shut_down_after_a_refund_does_not_queue_the_refund_again(tmp_path):
+    store, run_id, ledger, _ = await _shut_down_after(tmp_path, REFUND, lambda led, _: led)
+
+    run = await store.get_run(run_id)
+    assert ledger == ["2001"]
+    assert run.status == RunStatus.FAILED
+    assert run.metadata["side_effects"] == [
+        {"tool_name": "refund", "tool_call_id": "c1", "outcome": "success"}
+    ]
+    assert "worker shutdown" in run.error and "refund" in run.error
+
+
+@pytest.mark.asyncio
+async def test_a_worker_shut_down_after_only_a_read_queues_the_run_again(tmp_path):
+    store, run_id, _, reads = await _shut_down_after(tmp_path, READ, lambda _, r: r)
+
+    run = await store.get_run(run_id)
+    assert reads == ["2001"]
+    assert run.status == RunStatus.QUEUED

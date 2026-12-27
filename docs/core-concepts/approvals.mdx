@@ -98,6 +98,9 @@ status: awaiting_approval
   target: {'path': None, 'host': None, 'resource': None, 'tool_name': 'issue_refund', 'mcp_server': None}
   arguments: {'order_id': '1042', 'amount': 42}
   command: None
+  covered_files: None
+  warning: None
+  earlier_calls: []
   risk_level: low
   reason: Refunds need a person.
   expires_at: 2026-09-27T16:26:21.045398+00:00
@@ -116,6 +119,29 @@ issue_refund {'order_id': '1042', 'amount': 30.0} success
   the commands the call would run ([below](#the-three-decisions)).
 - `arguments=` replaced the model's: 30 was refunded, not 42.
 - On `resume`, the call was asked again and allowed by the recorded decision.
+
+### When the same call may already have run
+
+If a process stops right after an approved payment, the run resumes, and the
+model asks to pay again, that second approval is a real question: the first
+payment may have gone through. The approval says so in two fields:
+
+- `warning`: a sentence to show to whoever decides, or `None`.
+- `earlier_calls`: the calls it is about, each with `tool_call_id`, `outcome`
+  (`unknown` or `success`), `same_arguments`, and `started_at`.
+
+```text
+An earlier pay call in this run, with the same arguments, may already have taken
+effect: its outcome is unknown. Check before you approve this one.
+```
+
+It is set when an earlier call to the same tool in this run has an unknown
+outcome (it was interrupted, or its tool raised), or finished with the same
+arguments. It never decides anything: approving still runs the call. If you
+built your own approval screen, show `warning` in it. The fields are in the
+result of `run()` and `resume()`, in `get_run`, and in every OmniServe answer
+that lists approvals. A headless run that decides by itself records the warning
+beside its decision. New after 0.8.0.
 
 A run can pause again after a resume, so decide in a loop:
 
@@ -382,7 +408,8 @@ issue_refund allow approved on-call:dana
 ```
 
 - `ApprovalRequest` has `capability`, `target`, `risk_level`, `reason`,
-  `expires_at`, and `metadata["tool_name"]`; not the call's arguments.
+  `expires_at`, `metadata["tool_name"]` and `metadata["warning"]`
+  ([above](#when-the-same-call-may-already-have-run)); not the call's arguments.
 - Returning `None` or `approved=False` refuses the call; nothing is saved
   for later.
 - `StaticApprovalResolver(approved=True)` approves everything (tests); not
@@ -457,6 +484,9 @@ curl -s -X POST localhost:8765/run/sync -H "Content-Type: application/json" \
                 "amount": 42
             },
             "command": null,
+            "covered_files": null,
+            "warning": null,
+            "earlier_calls": [],
             "risk_level": "low",
             "reason": "Matched ask policy rule.",
             "expires_at": "2026-09-27T16:31:43.848500+00:00",

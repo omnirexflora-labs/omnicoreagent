@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 import random
 import time
 from contextlib import asynccontextmanager
@@ -547,8 +548,9 @@ def _totals_or_refusal(key: str, result: dict[str, Any] | None) -> dict[str, flo
 class ModelCallEstimate:
     """The most one model call could cost, priced before it is made.
 
-    The input is counted from the messages that were just assembled, so it is
-    exact. The output is not known, but it cannot exceed ``max_tokens``, so
+    The input is counted from what is about to be sent: the messages, the tool
+    calls they carry, and the tools' own definitions, which the provider bills
+    as input too. The output is not known, but it cannot exceed ``max_tokens``, so
     that is what is priced. Without ``max_tokens``, DEFAULT_ASSUMED_OUTPUT_TOKENS
     is priced and sent as the call's ceiling (``OUTPUT_TOKEN_CEILING``), so
     the output is never an under-count either way. ``cost_usd`` is
@@ -562,7 +564,11 @@ class ModelCallEstimate:
 
 
 def estimate_model_call(
-    llm_connection: Any, messages: Any, *, max_output_tokens: int | None
+    llm_connection: Any,
+    messages: Any,
+    *,
+    max_output_tokens: int | None,
+    tools: Any = None,
 ) -> ModelCallEstimate:
     # Imported here: building an agent should not load the tokenizer or the
     # usage types when nothing is budgeted.
@@ -574,6 +580,11 @@ def estimate_model_call(
         try:
             input_tokens += count_tokens(_render_for_counting(message))
         except Exception:  # a message shape the counter cannot render
+            continue
+    for tool in tools or ():
+        try:
+            input_tokens += count_tokens(json.dumps(tool, default=str))
+        except Exception:  # a tool shape the counter cannot render
             continue
     output_tokens = int(max_output_tokens or DEFAULT_ASSUMED_OUTPUT_TOKENS)
     estimate = getattr(llm_connection, "estimate_cost", None)
@@ -594,10 +605,14 @@ def estimate_model_call(
 
 
 def _render_for_counting(message: Any) -> str:
-    content = message.get("content") if isinstance(message, dict) else getattr(message, "content", None)
-    if isinstance(content, str):
-        return content
-    return str(content or "")
+    def of(name: str) -> Any:
+        return message.get(name) if isinstance(message, dict) else getattr(message, name, None)
+
+    content = of("content")
+    text = content if isinstance(content, str) else str(content or "")
+    calls = of("tool_calls")
+    # The arguments of a call the model made earlier are sent back to it.
+    return f"{text}\n{json.dumps(calls, default=str)}" if calls else text
 
 
 # --- the budgets covering one run --------------------------------------------

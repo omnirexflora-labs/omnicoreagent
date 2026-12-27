@@ -425,6 +425,11 @@ class RunTracker:
                 # Another process took the run over; this one must not write.
                 logger.warning(f"Run {self.run_id} was taken over by another process")
                 return
+            except Exception as exc:  # noqa: BLE001 - the next beat tries again.
+                # A store that restarted or dropped a connection. Stopping
+                # here left a live run looking dead, for another process to
+                # take over while this one was still working on it.
+                logger.warning(f"Heartbeat for run {self.run_id} failed: {exc}")
 
     async def step(self, number: int) -> None:
         async with self._lock:
@@ -489,12 +494,21 @@ class RunTracker:
             await self._save()
 
     async def tool_finished(
-        self, *, tool_call_id: str, outcome: str, state: str = "completed"
+        self,
+        *,
+        tool_call_id: str,
+        outcome: str,
+        state: str = "completed",
+        may_have_acted: bool = False,
     ) -> None:
+        """Record how a call ended. ``may_have_acted`` marks a failed call
+        whose tool had begun: an error can come after the effect."""
         async with self._lock:
             for call in self.record["tool_calls"]:
                 if call["tool_call_id"] == tool_call_id:
                     call.update(state=state, outcome=outcome, ended_at=_now())
+                    if may_have_acted:
+                        call["may_have_acted"] = True
             await self._save()
 
     async def finish(
@@ -806,28 +820,90 @@ def decided_waiting(
 SIDE_EFFECT_STATUSES = frozenset({"timeout", "failed"})
 
 
+def _effect_of(call: dict[str, Any]) -> str | None:
+    """``success``, ``unknown``, or None for a call that changed nothing."""
+    outcome = call.get("outcome")
+    if outcome == "success":
+        return "success"
+    if (
+        outcome in {"unknown", "cancelled", "timeout"}
+        or call.get("state") == "started"
+        or call.get("may_have_acted")
+    ):
+        return "unknown"
+    return None
+
+
+def earlier_calls(
+    record: dict[str, Any],
+    *,
+    tool_name: str | None,
+    tool_call_id: str | None,
+    arguments_digest: str | None,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """The calls of this run that a person approving this one must know about,
+    and the sentence that says so.
+
+    A call to the same tool whose outcome is unknown always counts: approving
+    the repeat may do the work twice, and the repeat rarely looks different
+    from the first (a second approval after a crash was answered yes, and paid
+    twice, in 30 of 30 runs: 2026-12-27). One that finished counts only when
+    its arguments were the same. A call still running is not named: two calls
+    of one turn are two questions.
+    """
+    found = []
+    for call in record.get("tool_calls") or []:
+        if (
+            call.get("idempotent")
+            or call.get("tool_name") != tool_name
+            or call.get("tool_call_id") == tool_call_id
+            or call.get("state") == "started"
+        ):
+            continue
+        same = arguments_digest is not None and call.get("arguments_digest") == arguments_digest
+        kind = _effect_of(call)
+        if kind == "unknown" or (kind == "success" and same):
+            found.append(
+                {
+                    "tool_call_id": call.get("tool_call_id"),
+                    "outcome": kind,
+                    "same_arguments": same,
+                    "started_at": call.get("started_at"),
+                }
+            )
+    unknown = [call for call in found if call["outcome"] == "unknown"]
+    if unknown:
+        which = "the same" if any(call["same_arguments"] for call in unknown) else "different"
+        return found, (
+            f"An earlier {tool_name} call in this run, with {which} arguments, may already "
+            "have taken effect: its outcome is unknown. Check before you approve this one."
+        )
+    if found:
+        return found, (
+            f"An earlier {tool_name} call in this run, with the same arguments, already "
+            "completed. Approving this one runs it again."
+        )
+    return found, None
+
+
 def side_effects(record: dict[str, Any]) -> list[dict[str, str]]:
     """The calls of a run that may have changed something outside it.
 
     Only calls whose tool is not idempotent count: a read changes nothing. A
     call that completed is ``success``; one that started and did not finish
     (cancelled by a deadline, timed out, or cut off) is ``unknown``, the word
-    the durable-run rules use. A call that failed, was refused or never began
-    is left out. Arguments are not repeated: a call is named by its tool and
-    id. Found by the support desk chaos run (2026-10-07): a refund, then a
+    the durable-run rules use. So is one whose tool raised after it began: a
+    refund can go out before the error. A call that returned an error of its
+    own, was refused or never began is left out. Arguments are not repeated: a
+    call is named by its tool and id. Found by the support desk chaos run (2026-10-07): a refund, then a
     timeout, and a response that said nothing about the refund.
     """
     found = []
     for call in record.get("tool_calls") or []:
         if call.get("idempotent"):
             continue
-        outcome = call.get("outcome")
-        state = call.get("state")
-        if outcome == "success":
-            kind = "success"
-        elif outcome in {"unknown", "cancelled", "timeout"} or state == "started":
-            kind = "unknown"
-        else:
+        kind = _effect_of(call)
+        if kind is None:
             continue
         found.append(
             {

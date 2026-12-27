@@ -5,7 +5,7 @@ from collections.abc import Callable
 from typing import Any, Literal, Union, get_args, get_origin, get_type_hints
 from types import UnionType
 
-from omnicoreagent.core.tools.call_start import current_start_box
+from omnicoreagent.core.tools.call_start import current_start_box, note_may_have_acted
 
 
 # Built-in tool families governance classifies by their own capabilities.
@@ -48,6 +48,13 @@ class Tool:
         except TypeError as exc:
             raise ValueError(f"Invalid tool arguments: {exc}") from exc
         bound.apply_defaults()
+        try:
+            return await self._call(bound)
+        except Exception:
+            note_may_have_acted()
+            raise
+
+    async def _call(self, bound: inspect.BoundArguments) -> Any:
         if self.is_async:
             return await self.function(*bound.args, **bound.kwargs)
         # The thread reports into this call's box when the function really

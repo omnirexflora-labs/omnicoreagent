@@ -30,6 +30,7 @@ from omnicoreagent.background.recovery import BackgroundRunRecovery
 from omnicoreagent.background.run_helpers import (
     build_run_context,
     is_run_due,
+    not_retried,
     release_lease_patch,
     result_preview,
     retries_spent,
@@ -207,6 +208,9 @@ class BackgroundSupervisor:
                 running.attempt,
                 "exception",
                 RuntimeError("worker shutdown"),
+                # Its record says what the attempt already did: without it, a
+                # refund it had issued was issued again by the retry.
+                agent=running.agent,
             )
             return False
         finally:
@@ -861,8 +865,7 @@ class BackgroundSupervisor:
                 await self.mark_terminal(
                     run,
                     RunStatus.FAILED,
-                    f"{exc} Not retried: the run has side effects "
-                    f"({_describe_effects(found)}); a person decides whether to run it again.",
+                    not_retried(str(exc), found),
                     metadata={"side_effects": found},
                 )
                 return
@@ -1015,12 +1018,6 @@ async def _failed_run_side_effects(agent: Any, run_id: str) -> list[dict[str, st
     if not isinstance(record, dict):
         return []
     return side_effects(record)
-
-
-def _describe_effects(found: list[dict[str, str]]) -> str:
-    return ", ".join(
-        f"{item['tool_name']} {item['tool_call_id']}: {item['outcome']}" for item in found
-    )
 
 
 def _accepts_keyword(signature: inspect.Signature, name: str) -> bool:

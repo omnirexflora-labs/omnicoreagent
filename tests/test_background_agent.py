@@ -2775,6 +2775,38 @@ async def test_recovery_without_a_resumable_checkpoint_keeps_retry_accounting(re
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["completed", "failed", "timeout"])
+async def test_recovery_does_not_start_over_a_run_that_ended_after_a_side_effect(status):
+    """The agent ended the run and its worker died before recording it. A
+    retry would start from the first step and issue the refund again. A
+    timed-out run is resumed by its retry, so it is queued as before."""
+    refund = {"tool_name": "refund", "tool_call_id": "c1", "state": "completed", "outcome": "success"}
+    store = InMemoryTaskStore()
+    manager = BackgroundAgentManager(task_store=store, worker_id="recovery")
+    record = {**_checkpoint(status=status), "tool_calls": [refund]}
+    await manager.register_agent("agent", CheckpointedAgent(record=record))
+    await manager.register_task(
+        task_id="task",
+        agent_id="agent",
+        query="do work",
+        schedule={"type": "manual"},
+        retry_policy=RetryPolicy(max_retries=1, initial_delay_seconds=0),
+    )
+    run = await manager.run_now("task", wait=False)
+    await _lose_running_attempt(manager, store, run)
+
+    await manager.recover_expired_runs()
+
+    after = await manager.get_run(run.run_id)
+    if status == "timeout":
+        assert after.status == RunStatus.QUEUED
+        return
+    assert after.status == RunStatus.FAILED
+    assert "Not retried" in after.error and "refund" in after.error
+    assert after.metadata["side_effects"][0]["tool_call_id"] == "c1"
+
+
+@pytest.mark.asyncio
 async def test_recovery_service_requeues_expired_running_run_directly():
     store = InMemoryTaskStore()
     await store.save_agent(agent_spec())

@@ -314,6 +314,46 @@ async def test_a_call_whose_price_is_unknown_holds_nothing():
     assert estimate.cost_usd is None and estimate.input_tokens > 0
 
 
+def test_the_estimate_counts_the_tools_and_the_arguments_that_are_sent():
+    """Both are billed as input. One call spent $0.0165 on a $0.005 limit,
+    because the hold left out the tool definitions (2026-12-27)."""
+    from omnicoreagent.core.budgets import estimate_model_call
+
+    message = {"role": "user", "content": "refund it"}
+    tool = {
+        "type": "function",
+        "function": {"name": "refund", "description": "word " * 500, "parameters": {}},
+    }
+    call = {
+        "id": "c1", "type": "function",
+        "function": {"name": "refund", "arguments": '{"why": "' + "word " * 500 + '"}'},
+    }
+
+    def tokens(messages, **kwargs):
+        return estimate_model_call(
+            PricedModel(), messages, max_output_tokens=10, **kwargs
+        ).input_tokens
+
+    alone = tokens([message])
+    assert tokens([message], tools=[tool]) > alone + 400
+    assert tokens([message, {"role": "assistant", "content": None, "tool_calls": [call]}]) > alone + 400
+
+
+@pytest.mark.asyncio
+async def test_a_run_whose_tools_alone_cost_more_than_its_budget_makes_no_call():
+    model = PricedModel()
+    model.llm_config["max_tokens"] = 1
+    agent = await _agent(
+        model, budgets={"request": [{"meter": "model_cost_usd", "limit": 0.3}]}
+    )
+    agent.local_tools.get_tool("lookup").description = "word " * 5000
+
+    result = await agent.run("hi", session_id="s", run_id="r")
+
+    assert result["status"] != "success"
+    assert model.calls == 0
+
+
 # --- the meters that are not the model ---------------------------------------
 
 
