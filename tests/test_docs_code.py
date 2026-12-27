@@ -182,8 +182,8 @@ def test_short_paths_redirect_to_real_pages():
 
 TAGLINE = "Give your agent real work. Keep control."
 SUBLINE = (
-    "Every action checked before it runs. Every run survives a crash without "
-    "silently redoing anything. Every step on the record."
+    "Every tool call is checked before it runs. Runs can resume after a crash. "
+    "Every step is on the record."
 )
 
 
