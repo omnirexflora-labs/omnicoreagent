@@ -55,6 +55,9 @@ class ReasonCode(str, Enum):
     SANDBOX_REQUIRED = "sandbox_required"
     BUDGET_EXCEEDED = "budget_exceeded"
     EXPIRED_POLICY = "expired_policy"
+    # Allowed by the policy, but it may repeat a call whose outcome was lost:
+    # a person is asked (governance_config["uncertain_repeat"]).
+    UNCERTAIN_REPEAT = "uncertain_repeat"
     # A shell command whose effect could not be proven (a parse error, eval,
     # piping into a shell...): no command rule could allow it.
     COMMAND_OPAQUE = "command_opaque"

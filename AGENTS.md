@@ -23,7 +23,7 @@ Everything is under `src/omnicoreagent/`.
 |---|---|---|
 | `core/runtime/` | `OmniCoreAgent`, its configuration (`AgentConfig` and friends) | `omnicore_agent.py`, `config.py` |
 | `core/agents/` | the loop: steps, model calls, tool calls, the final answer | `base.py`, `llm_step.py`, `native_tools.py` |
-| `core/tools/` | local tools, the `execute` tool, code mode (Monty), result offloading | `local_tools_registry.py`, `code_mode.py` |
+| `core/tools/` | local tools, the `execute` tool, code mode (Monty), result offloading, the question before a call repeats one whose outcome was lost | `local_tools_registry.py`, `code_mode.py`, `uncertain_repeat.py` |
 | `core/telemetry/` | traces, the trajectory builder, stores, exporters, redaction | `recorder.py`, `trajectory.py` |
 | `core/telemetry/atif/` | native ATIF v2.0 translator, `AtifTelemetryExporter`, `atif.adapters` plugin, Redis Streams publisher, append-only outcomes | `exporter.py`, `translator.py`, `adapter.py` |
 | `core/budgets.py` | atomic budget meters, pre-call holds, and stale-reservation release across memory, SQL, Redis, and MongoDB | |

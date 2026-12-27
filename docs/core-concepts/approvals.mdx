@@ -101,6 +101,7 @@ status: awaiting_approval
   covered_files: None
   warning: None
   earlier_calls: []
+  developer_hint: None
   risk_level: low
   reason: Refunds need a person.
   expires_at: 2026-09-27T16:26:21.045398+00:00
@@ -122,9 +123,11 @@ issue_refund {'order_id': '1042', 'amount': 30.0} success
 
 ### When the same call may already have run
 
-If a process stops right after an approved payment, the run resumes, and the
-model asks to pay again, that second approval is a real question: the first
-payment may have gone through. The approval says so in two fields:
+If a process stops right after a payment, the run resumes, and the model asks to
+pay again, that approval is a real question: the first payment may have gone
+through. A person is asked even if no rule covers the tool
+([If the model asks for a lost call again](/docs/core-concepts/durable-runs#if-the-model-asks-for-a-lost-call-again)
+says when, and how to turn it off). The approval says so in two fields:
 
 - `warning`: a sentence to show to whoever decides, or `None`.
 - `earlier_calls`: the calls it is about, each with `tool_call_id`, `outcome`
@@ -433,6 +436,8 @@ issue_refund denied {'type': 'ApprovalRequiredError', 'message': 'Matched ask po
 The tool did not run, and its `outcome` is `denied`. The model was told the
 call was refused because it needs a person's approval and none can be asked.
 (0.4.1 reported it as `awaiting_approval` and told the model it was waiting.)
+A repeat of a lost call is refused in the same way, as with
+[`uncertain_repeat: "skip"`](/docs/core-concepts/durable-runs#if-the-model-asks-for-a-lost-call-again).
 
 ## Expiry
 
@@ -487,6 +492,7 @@ curl -s -X POST localhost:8765/run/sync -H "Content-Type: application/json" \
             "covered_files": null,
             "warning": null,
             "earlier_calls": [],
+            "developer_hint": null,
             "risk_level": "low",
             "reason": "Matched ask policy rule.",
             "expires_at": "2026-09-27T16:31:43.848500+00:00",
@@ -540,6 +546,7 @@ In `agent_config["governance_config"]`:
 |---|---|---|
 | `approval_mode` | `"suspend"` | `suspend` pauses, `fail` refuses |
 | `approval_resolver` | `None` | Answers each ask in the moment |
+| `uncertain_repeat` | `"ask"` | What happens when the model repeats a call whose outcome was lost: `ask`, `skip` or `off` ([details](/docs/core-concepts/durable-runs#if-the-model-asks-for-a-lost-call-again)) |
 | `allow_static_high_risk_approvals` | `False` | Static approvals for high-risk requests |
 | rule `constraints.approval_expires_seconds` | 24 hours | How long an approval waits |
 

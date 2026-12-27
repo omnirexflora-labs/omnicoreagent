@@ -224,6 +224,10 @@ class RunApprovalResolver:
                 # (a crash cut it off), for the person deciding.
                 "warning": metadata.get("warning"),
                 "earlier_calls": list(metadata.get("earlier_calls") or []),
+                # The lost calls this one may repeat, when that is why it was
+                # asked, and how a developer stops the question.
+                "repeat_of": list(metadata.get("repeat_of") or []),
+                "developer_hint": metadata.get("developer_hint"),
                 "created_at": now.isoformat(),
                 "expires_at": (approval.expires_at or now + DEFAULT_APPROVAL_TTL).isoformat(),
                 "approver": None,

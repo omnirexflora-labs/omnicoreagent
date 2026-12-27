@@ -420,6 +420,11 @@ completed | Freshly baked warmth in every bite.
   `session_policy={"mode": "run"}`.
 - In another process, build the agent with the same memory store to decide
   ([Approvals: from another process](/docs/core-concepts/approvals)).
+- If a call is cut off and the model asks for it again, the run waits for a
+  person. When nobody watches the task, give its agent
+  `{"governance_config": {"uncertain_repeat": "skip"}}`: the repeat is not run, and
+  the run goes on and finishes
+  ([details](/docs/core-concepts/durable-runs#if-the-model-asks-for-a-lost-call-again)).
 
 ## Reading a run
 

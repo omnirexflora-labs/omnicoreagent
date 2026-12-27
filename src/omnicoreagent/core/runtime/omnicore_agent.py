@@ -3484,6 +3484,8 @@ def _public_approval(approval: dict[str, Any], record: dict[str, Any]) -> dict[s
         # Set when an earlier call of this run may already have done this.
         "warning": approval.get("warning"),
         "earlier_calls": list(approval.get("earlier_calls") or []),
+        # For the developer, not the person deciding: how to stop this question.
+        "developer_hint": approval.get("developer_hint"),
         "risk_level": approval.get("risk_level"),
         "reason": approval.get("reason"),
         "expires_at": approval.get("expires_at"),

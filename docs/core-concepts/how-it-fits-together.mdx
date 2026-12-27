@@ -120,7 +120,7 @@ can call `resume(run_id)` once the dead process's heartbeat lapses:
 |---|---|
 | Finished, result saved | Never run again |
 | Never started | Runs normally |
-| Interrupted, tool not idempotent | The runtime does not re-run it; the model receives `unknown_outcome` and is told to check. It can still ask for the call again unless a rule stops it |
+| Interrupted, tool not idempotent | The runtime does not re-run it; the model receives `unknown_outcome` and is told to check. If it asks for the call again, [a person is asked first](/docs/core-concepts/durable-runs#if-the-model-asks-for-a-lost-call-again) |
 | Interrupted, tool idempotent (then and now) | Re-run safely |
 
 ## Where each feature sits

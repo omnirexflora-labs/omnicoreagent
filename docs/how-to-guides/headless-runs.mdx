@@ -117,6 +117,7 @@ exits 3. `out/result.json` says what it is waiting for:
       "covered_files": null,
       "warning": null,
       "earlier_calls": [],
+      "developer_hint": null,
       "risk_level": "low",
       "reason": "A person approves pull requests.",
       ...
@@ -230,6 +231,11 @@ before the pause, one after), the same totals `trajectory.json` holds.
 A rule matches on `tool_name`, `capability`, or both, and has a `decision`
 (`approve` or `deny`) and an optional `note`. The file's `default` is
 `approve`, `deny` (when omitted) or `stop`.
+
+A run can also ask when no rule does: if a call was cut off and the model asks for it
+again. With `stop`, the command then exits 3. For an agent nobody watches, set
+`uncertain_repeat` to `"skip"`, and the run goes on without the repeat
+([details](/docs/core-concepts/durable-runs#if-the-model-asks-for-a-lost-call-again)).
 
 ### Exit codes
 

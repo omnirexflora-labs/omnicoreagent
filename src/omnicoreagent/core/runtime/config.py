@@ -160,6 +160,10 @@ def _default_governance_config() -> dict[str, Any]:
         # With no resolver: "suspend" pauses the run until a person decides,
         # "fail" refuses the call (the behaviour before durable runs).
         "approval_mode": "suspend",
+        # A call that may repeat one whose outcome was lost (the process died,
+        # or it was cut off): "ask" a person once, "skip" it and go on, or
+        # "off" to run it like any other.
+        "uncertain_repeat": "ask",
         "sandbox_runtime": None,
         "sandbox_config": None,
         # What each run's sandbox is (network, image, working directory).
@@ -189,8 +193,8 @@ def _default_privacy_config() -> dict[str, Any]:
 GOVERNANCE_CONFIG_KEYS = frozenset(_default_governance_config())
 # Built-in sandbox providers whose options are checked when the agent is built.
 _PROVIDERS_CHECKED_AT_BUILD = frozenset({"docker", "local", "e2b", "daytona", "modal", "vercel"})
-# The profile of an agent that never chose governance: it never pauses for a
-# person, and refuses raw secrets, unrestricted host files and network, package
+# The profile of an agent that never chose governance: it pauses for a
+# person only before a repeat of a lost call (uncertain_repeat), and refuses raw secrets, unrestricted host files and network, package
 # installs and shell commands on the host. Someone who enabled governance
 # themselves keeps interactive-dev, as before 0.5.0, so no one's policy loosens.
 DEFAULT_PROFILE = "permissive-dev"
@@ -301,7 +305,8 @@ class AgentConfig:
     # model gets a preview and an artifact it can read in full.
     tool_offload: dict[str, Any] = field(default_factory=_default_tool_offload)
     # The policy (a profile, a policy, or a policy file), budgets, the sandbox
-    # provider and its manifest, and how unanswered approvals are handled. On
+    # provider and its manifest, how unanswered approvals are handled, and what
+    # happens when the model repeats a call whose outcome was lost. On
     # by default with the permissive-dev profile; {"enabled": False} turns it
     # off, and is refused alongside a policy, profile or budgets it would drop.
     # Enabling it without a profile means interactive-dev.
@@ -729,6 +734,11 @@ def _validate_governance_config(value: dict[str, Any]):
         )
     if value.get("approval_mode", "suspend") not in {"suspend", "fail"}:
         raise ValueError("governance_config.approval_mode must be 'suspend' or 'fail'")
+    if value.get("uncertain_repeat", "ask") not in ("ask", "skip", "off"):
+        raise ValueError(
+            "governance_config.uncertain_repeat must be 'ask', 'skip' or 'off', "
+            f"got {value['uncertain_repeat']!r}"
+        )
     if not isinstance(value.get("allow_test_sandbox_runtime", False), bool):
         raise ValueError("governance_config.allow_test_sandbox_runtime must be a boolean")
     budgets = value.get("budgets")

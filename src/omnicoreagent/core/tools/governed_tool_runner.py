@@ -12,6 +12,7 @@ from omnicoreagent.core.types import (
 )
 from omnicoreagent.core.tools.call_start import call_began, note_may_have_acted, tracking_call_start
 from omnicoreagent.core.tools.tool_observation_guardrail import scrub_tool_results
+from omnicoreagent.core.tools.uncertain_repeat import RepeatRefused, authorize_repeat
 from omnicoreagent.governance.calls import on_behalf_of
 from omnicoreagent.governance.capabilities import tool_authority_requests
 from omnicoreagent.governance.errors import (
@@ -392,7 +393,8 @@ class GovernedToolRunner:
                 tool_call_id=single_tool.tool_call_id,
             )
             requests = self._with_folder_coverage(single_tool, requests)
-            await self.governance_engine.authorize_all(requests)
+            if not await authorize_repeat(self.governance_engine, single_tool, requests):
+                await self.governance_engine.authorize_all(requests)
         except (GovernanceError, ValueError) as exc:
             if isinstance(exc, GovernanceError):
                 return exc
@@ -487,6 +489,8 @@ class GovernedToolRunner:
                 and (getattr(governance_error, "metadata", None) or {}).get("resolved_by")
                 else f"Refused: this call needs a person's approval and none can be asked: {governance_error}"
                 if isinstance(governance_error, ApprovalRequiredError)
+                else str(governance_error)
+                if isinstance(governance_error, RepeatRefused)
                 else f"Invalid arguments for {single_tool.tool_name}: {governance_error}"
                 if isinstance(governance_error, ToolArgumentsInvalid)
                 else f"Governance denied tool execution: {governance_error}"

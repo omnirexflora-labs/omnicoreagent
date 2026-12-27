@@ -11,7 +11,18 @@ Every release and its full release notes are also published on
 
 <Update label="Unreleased" description="After 0.8.0">
 
-Fixes for payments, crash recovery, and what one session or an agent's own tools could reach. They came from checking these docs against the code. Nothing needs to change in your code; approvals carry two new fields.
+Fixes for payments, crash recovery, and what one session or an agent's own tools could reach. They came from checking these docs against the code. Your code runs unchanged, but one default is new: a run can now wait for a person where it used to go on ([below](#changed)). Approvals carry three new fields.
+
+### Changed
+
+- **A person is asked before a lost call is repeated.** When a tool call was cut off (its process died, or
+  it ran past its time limit) and the model asked for the same tool again, the call ran unless an approval
+  rule stopped it, and a payment was made twice in 10 of 10 runs. The run now waits for a person, once for
+  each lost call. A no lets the run go on without the repeat. Tools marked `idempotent=True`, shell commands,
+  workspace files, and tools that raised an error are not asked about.
+  `governance_config["uncertain_repeat"]` is `"ask"` by default. Set `"skip"` for agents that nobody watches,
+  or `"off"` for the old behaviour
+  ([Durable runs](/docs/core-concepts/durable-runs#if-the-model-asks-for-a-lost-call-again)).
 
 ### Fixed
 

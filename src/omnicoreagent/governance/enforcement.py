@@ -69,6 +69,7 @@ class GovernanceEngine:
         workspace_bridge: dict | None = None,
         allow_test_sandbox_runtime: bool = False,
         allow_static_high_risk_approvals: bool = False,
+        uncertain_repeat: str = "ask",
     ) -> None:
         self.policy = policy
         if not self.policy.provenance.policy_hash:
@@ -83,6 +84,9 @@ class GovernanceEngine:
         self.workspace_bridge = dict(workspace_bridge or {})
         self.allow_test_sandbox_runtime = allow_test_sandbox_runtime
         self.allow_static_high_risk_approvals = allow_static_high_risk_approvals
+        # What happens to an allowed call that may repeat one whose outcome was
+        # lost: "ask", "skip" or "off" (core/tools/uncertain_repeat.py).
+        self.uncertain_repeat = uncertain_repeat
         self._budget_lock = asyncio.Lock()
 
     async def evaluate(
@@ -112,6 +116,11 @@ class GovernanceEngine:
                 decision.reason,
                 metadata=_decision_metadata(decision),
             ) from exc
+        repeat = request.metadata.get("uncertain_repeat")
+        if repeat and decision.effect == PolicyEffect.ALLOW:
+            decision.effect = PolicyEffect.ASK
+            decision.reason_code = ReasonCode.UNCERTAIN_REPEAT
+            decision.reason = repeat
         audited = decision.constraints.strict_telemetry or decision.constraints.audit_required
         if not record_allow:
             if decision.effect == PolicyEffect.ALLOW and not audited:

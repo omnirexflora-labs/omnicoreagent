@@ -177,6 +177,8 @@ class RunTracker:
         self.enabled = supports_run_state(store)
         self._version: int | None = None
         self._lock = asyncio.Lock()
+        # Held while a call that may repeat a lost one is decided.
+        self.repeat_lock = asyncio.Lock()
         self.record: dict[str, Any] = {
             "run_id": run_id,
             "session_id": session_id,
@@ -476,6 +478,8 @@ class RunTracker:
         arguments: Any,
         parent_tool_call_id: str | None = None,
         idempotent: bool = False,
+        server: str | None = None,
+        repeat_scope: str | None = None,
     ) -> None:
         async with self._lock:
             entry = {
@@ -484,7 +488,11 @@ class RunTracker:
                 "parent_tool_call_id": parent_tool_call_id,
                 "tool_name": tool_name,
                 "provider": provider,
+                "server": server,
                 "arguments_digest": arguments_digest(arguments),
+                # Which skill script it ran, for telling whether a later call
+                # repeats it.
+                "repeat_scope": repeat_scope,
                 # Whether the tool was idempotent when the call was made: at
                 # resume this and the current flag must both say so before
                 # the call runs again, so a deploy that flips the flag cannot
@@ -517,6 +525,24 @@ class RunTracker:
                     if may_have_acted:
                         call["may_have_acted"] = True
             await self._save()
+
+    async def note_repeat_answer(
+        self, lost_call_ids: list[str], *, decision: str, by: str, digest: str | None
+    ) -> None:
+        """These calls were lost, and ``by`` might have repeated them: whether it
+        was let run. It settles them, so nobody is asked about them again."""
+        async with self._lock:
+            for call in self.record["tool_calls"]:
+                if call["tool_call_id"] in lost_call_ids:
+                    call["repeat_answer"] = {"decision": decision, "by": by, "digest": digest}
+            await self._save()
+
+    async def wait_with(self, approval_id: str, tool_call_id: str) -> None:
+        """Have a call wait for an approval another call asked for."""
+        for approval in self.record.get("approvals") or []:
+            waiting = list(approval.get("also_waiting") or [])
+            if approval["approval_id"] == approval_id and tool_call_id not in waiting:
+                await self.update_approval(approval_id, also_waiting=[*waiting, tool_call_id])
 
     async def finish(
         self,
@@ -841,6 +867,13 @@ def _effect_of(call: dict[str, Any]) -> str | None:
     return None
 
 
+def cut_off_with_its_program(call: dict[str, Any], by_id: dict[str, dict[str, Any]]) -> bool:
+    """A call a ``run_code`` program was making when the program was stopped:
+    nothing was left to record how it ended, and it still reads "started"."""
+    parent = by_id.get(call.get("parent_tool_call_id") or "")
+    return call.get("state") == "started" and parent is not None and parent.get("state") != "started"
+
+
 def earlier_calls(
     record: dict[str, Any],
     *,
@@ -859,12 +892,14 @@ def earlier_calls(
     of one turn are two questions.
     """
     found = []
-    for call in record.get("tool_calls") or []:
+    calls = record.get("tool_calls") or []
+    by_id = {call.get("tool_call_id"): call for call in calls}
+    for call in calls:
         if (
             call.get("idempotent")
             or call.get("tool_name") != tool_name
             or call.get("tool_call_id") == tool_call_id
-            or call.get("state") == "started"
+            or (call.get("state") == "started" and not cut_off_with_its_program(call, by_id))
         ):
             continue
         same = arguments_digest is not None and call.get("arguments_digest") == arguments_digest

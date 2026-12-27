@@ -14,8 +14,8 @@ Terminal-Bench results are in
 <div className="oca-kpi-grid">
   <div className="oca-kpi-card">
     <div className="oca-kpi-label">Crash after an approved payment</div>
-    <div className="oca-kpi-value">Paid once, 20 of 20</div>
-    <div className="oca-kpi-sub">With an approval rule. With no rule, a model that asks again pays twice.</div>
+    <div className="oca-kpi-value">Paid once, 30 of 30</div>
+    <div className="oca-kpi-sub">The process is killed right after the payment. If the model asks to pay again, the run waits for a person.</div>
   </div>
   <div className="oca-kpi-card">
     <div className="oca-kpi-label">Terminal-Bench 2.0, 10 tasks</div>
@@ -32,18 +32,18 @@ returns. A new process then resumes the run. The model is a script on localhost,
 API key, and the only thing under test is the runtime.
 
 ```text
-omnicoreagent 0.8.0, Python 3.12.3, Linux x86_64
 control     10 runs  killed=False  payments=1  ended=success
 checks      10 runs  killed=True   payments=1  ended=success
 stubborn    10 runs  killed=True   payments=1  ended=awaiting_approval
-no-policy   10 runs  killed=True   payments=2  ended=success
+no-policy   10 runs  killed=True   payments=1  ended=awaiting_approval
 ```
 
 - **checks:** the model looks up existing payments after the restart, finds one, and finishes.
 - **stubborn:** the model asks to pay again, so the run stops for a second approval.
-- **no-policy:** the same model with no approval rule. The runtime reports the first call as
-  `unknown_outcome` and does not repeat it, but it does not block a new call either. Use an approval
-  rule or an [idempotency key](/docs/core-concepts/durable-runs#idempotent-tools-and-idempotency-keys).
+- **no-policy:** the same model with no approval rule. The run stops too, because
+  [a repeat of a lost call asks a person](/docs/core-concepts/durable-runs#if-the-model-asks-for-a-lost-call-again).
+  If that person says yes, it pays again. On 0.8.0 and earlier nobody was asked, and this case
+  paid twice in 10 of 10 runs.
 
 This is one machine, one tool, one crash point and a scripted model.
 
