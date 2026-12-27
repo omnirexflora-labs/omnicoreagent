@@ -13,7 +13,7 @@ Linux or macOS (SIGKILL).
   stubborn    crash; on resume the model just asks to pay again
   no-policy   as stubborn, but with no approval rule on `pay`
 
-``--repeat ask|skip|off`` sets governance_config["uncertain_repeat"] (0.8.1 and later), and
+``--repeat ask|skip|off`` sets governance_config["uncertain_repeat"] (0.8.2 and later), and
 ``--case`` runs one case only.
 """
 import argparse

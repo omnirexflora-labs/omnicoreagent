@@ -17,7 +17,7 @@
         "decoration": "grid"
     },
     "banner": {
-        "content": "v0.8.1 is out: a person is asked before a call that was cut off runs again → [See what changed](/docs/changelog)",
+        "content": "v0.8.2 is out: a person is asked before a call that was cut off runs again → [See what changed](/docs/changelog)",
         "dismissible": true
     },
     "navbar": {
