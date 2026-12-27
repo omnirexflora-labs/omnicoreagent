@@ -1,19 +1,19 @@
 ---
 title: Quickstart
-description: 'Go from pip install to a governed, checkpointed run with native ATIF v2.0 trajectory export in two minutes'
+description: 'Go from pip install to a governed, checkpointed run with native ATIF v2.0 trajectory export'
 icon: 'bolt'
 ---
 
 # Quickstart
 
-In two minutes you will run an agent with a local tool, a pre-action human
+You will run an agent with a local tool, a pre-action human
 approval gate, a `$0.25` spend cap, checkpointed resume with an argument
 override, and a native ATIF v2.0 trajectory with a delayed outcome.
 
 <Note>
 **Requires Python 3.12–3.14** (`python --version`). On Python 3.10 or 3.11, the
-install stops cleanly and tells you. Every output below is from a real run; the
-model's exact wording will vary on yours.
+install stops cleanly and tells you. The outputs below show the shape of a
+run; the wording, tokens and cost will differ on yours.
 </Note>
 
 <Steps>
@@ -224,26 +224,23 @@ model's exact wording will vary on yours.
     asyncio.run(main())
     ```
 
-    Inspect `./atif_runs/` directly in Google Agent Command Center
-    (`agents-cli ui`), evaluate against Harbor 0.31+
+    Check the files with `atif validate`, open them in a tool that reads ATIF v2.0
+    such as Google's Agent Command Center (`agents-cli ui`), run on Harbor 0.31+
     ([Harbor and Terminal-Bench](/docs/how-to-guides/harbor)), or pass
-    `"redis_url": "redis://localhost:6379/0"` to stream ATIF v2.0 events live
-    over Redis Streams
+    `"redis_url": "redis://localhost:6379/0"` to also publish each run's ATIF v2.0 events to Redis Streams when the run ends
     ([Outcomes and training records](/docs/how-to-guides/outcomes-and-training)).
   </Step>
 </Steps>
 
 ## What ran under the hood
 
-Even without extra setup, OmniCoreAgent gave your script four production
-safeguards out of the box:
+OmniCoreAgent gave your script these safeguards. Governance, the local trace and the guardrail are on by default; the budget is there because the script set one:
 
 - **Pre-action governance:** Every agent starts governed (`permissive-dev` by
-  default), refusing raw secret reads, host shell execution, unrestricted
-  network, and package installs unless your policy allows them
+  default). That policy allows your own tools and refuses shell commands on the
+  host; you add the rules that ask or deny
   ([the defaults](/docs/core-concepts/security-model#the-defaults)).
-- **Pre-call budget holds:** Dollar and token caps are reserved *before* a model
-  call executes and pause cleanly instead of overspending.
+- **Pre-call budget holds:** Dollar and token caps are reserved *before* a model call; if the hold does not fit, the run pauses instead of making the call. The real cost can settle a little above the hold.
 - **Workspace & local evidence:** Look in `./workspace/` after running. You will
   find `files/` (agent workspace), `artifacts/` (offloaded large tool outputs),
   and `telemetry/` (redacted run traces). Move it with
@@ -301,16 +298,15 @@ safeguards out of the box:
     inspection step by step.
   </Card>
   <Card title="Durable runs" icon="rotate-right" href="/docs/core-concepts/durable-runs">
-    Survive SIGKILL crashes and restarts without repeating non-idempotent side
-    effects.
+    Resume after a crash from a durable store. An interrupted non-idempotent call is never re-run by the runtime; add an approval rule so that a second attempt waits for a person.
   </Card>
   <Card title="Outcomes & ATIF v2.0" icon="graduation-cap" href="/docs/how-to-guides/outcomes-and-training">
     Stream ATIF v2.0 to disk or Redis Streams, attach delayed rewards, and build
     RL training records.
   </Card>
   <Card title="Harbor & Terminal-Bench" icon="flask" href="/docs/how-to-guides/harbor">
-    Run OmniCoreAgent on Harbor 0.31+ tasks and inspect trajectories in Google
-    Agent Command Center.
+    Run OmniCoreAgent on Harbor 0.31+ tasks and read the ATIF v2.0
+    trajectories.
   </Card>
   <Card title="Policies" icon="shield-check" href="/docs/core-concepts/policies">
     Write allow, ask, and deny rules across local tools, MCP servers, shell

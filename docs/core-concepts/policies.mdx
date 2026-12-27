@@ -319,8 +319,9 @@ for profile in ("permissive-dev", "interactive-dev", "strict-production"):
     when the rules or the file's location do.
 
     The file must be inside `project_root` (default: current directory), and
-    not in the workspace or under a directory named `workspace(s)`,
-    `artifact(s)`, `output(s)`, `tmp` or `temp`.
+    not in `workspace_dir` or under a directory named `workspace(s)`,
+    `artifact(s)`, `output(s)`, `tmp` or `temp`. A `files_dir` you set is not
+    checked: keep the policy file out of it.
   </Tab>
 </Tabs>
 
@@ -395,7 +396,7 @@ All settings: [agent settings reference](/docs/reference/agent-config).
     read from the current directory.
   </Accordion>
 
-  <Accordion title="PolicyLoadError: YAML policy loading is not enabled">
+  <Accordion title="PolicyLoadError: YAML policies are not supported">
     Only JSON policy files are read:
 
     ```text

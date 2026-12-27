@@ -59,7 +59,7 @@ omniserve run --agent my_agent.py --port 8771
 
 ==================================================
 OmniServe
-OmniCoreAgent 0.7.0
+OmniCoreAgent 0.8.0
 ==================================================
 Agent: support
 Server: http://0.0.0.0:8771
@@ -465,7 +465,7 @@ store, which is not conversation memory (that stays in the agent's
 `MemoryRouter`). The default is in-memory: fine for development, gone on
 restart. Pick one backend for a deployment:
 
-- Use SQL for local durability with SQLite, or PostgreSQL or MySQL when several processes share one store.
+- Use SQL for local durability with SQLite, or PostgreSQL when several processes share one store. MySQL should work through SQLAlchemy but is not tested, and you install its driver yourself.
 - Use Redis when your deployment already operates Redis with persistence and no eviction for task-store keys.
 - Use MongoDB when MongoDB is your durable operational store (it writes with majority concern).
 
@@ -717,8 +717,7 @@ client's address, not the proxy's.
 Flags on `omniserve run`: `--agent`, `--host`, `--port`, `--workers` (must
 be 1), `--auth-token`, `--rate-limit N` (requests per minute per client IP),
 `--cors-origins`, `--no-docs`. Everything else is an environment variable
-or an `OmniServeConfig` field of the same name, lower-cased without the
-prefix (`OMNICOREAGENT_SERVE_REQUEST_TIMEOUT` is `request_timeout`). With
+or an `OmniServeConfig` field, usually the same name lower-cased without `OMNICOREAGENT_SERVE_` (`request_timeout`). Exceptions: `run_admission_wait_seconds`, the `background_*` fields, and `OMNICOREAGENT_SERVE_MALLOC_ARENAS`, which has no field. A misspelt field is ignored, not refused. With
 none set, the defaults serve on `0.0.0.0:8000` with no auth, and the
 background API and its worker run with an in-memory task store.
 
@@ -766,7 +765,7 @@ background API and its worker run with an in-memory task store.
 A durable task store; pick one backend:
 
 <CodeGroup>
-```bash SQL (SQLite / Postgres / MySQL)
+```bash SQL (SQLite / Postgres)
 export OMNICOREAGENT_BACKGROUND_TASK_STORE=sql
 export OMNICOREAGENT_BACKGROUND_TASK_STORE_URL=sqlite:///.omnicoreagent/background.db
 ```
@@ -798,14 +797,16 @@ SQL needs `omnicoreagent[postgres]` (SQLAlchemy, for SQLite too), Redis
 - `/run` (SSE) sends `event: error` with `"error": "Request timed out"`
   and closes the stream.
 - After a timeout or a failure, **look at `side_effects`** before doing
-  anything else. It is in the `504`'s `detail`, in the SSE `error` event (and
+  anything else. It is in the `/run/sync` `504`'s `detail` (not in a resume's: read
+  `GET /runs/{run_id}`), in the SSE `error` event (and
   the `complete` event of a run that ended in `error`), in a `/run/sync`
   answer with `status: error`, and in `GET /runs/{run_id}`: the calls the run
   already made that may have changed something outside it, as
   `{"tool_name", "tool_call_id", "outcome"}` with `outcome` `success` or
   `unknown`. It lists only tools that are not idempotent, and never their
-  arguments. To continue, **resume** the run (`POST /runs/{run_id}/resume`): it
-  does not repeat a completed call. A new run starts over and can repeat them.
+  arguments. After a timeout, **resume** the run (`POST /runs/{run_id}/resume`): it
+  does not repeat a completed call. A run that ended `failed` cannot be resumed.
+  A new run starts over and can repeat them, so check `side_effects` first.
 - `/background/tasks/{task_id}/run` with `"wait": true` waits a little less
   than the timeout, then answers `504` with the `run_id`. The run is **not**
   stopped: it carries on in the background. A run that pauses for a person or
@@ -824,7 +825,8 @@ grow with the CPU count: more CPUs means more processes (see
 **What was measured.** One OmniServe process on a 2-CPU cap, with the limit
 lifted, on the support desk app with a Postgres memory store. The model was the
 fake provider at 0.8 to 3 seconds a call. Users ask, ask for refunds, and wait
-for approval, then start again.
+for approval, then start again. Measured once, on 2026-10-07. The raw results are
+not in the repository; the harness to repeat it is `apps/support_desk/load/`.
 
 | Concurrent users | Throughput | p95 |
 | --- | --- | --- |
@@ -836,7 +838,7 @@ for approval, then start again.
 | 64 | 5.0/s | 22.8 s |
 
 The knee is about 24. There the process gives about 93% of its peak throughput,
-and p95 is within 16% of idle. Past 32, throughput falls while latency climbs.
+and p95 is 8.9 s, against 7.5 s at 8 users. Past 32, throughput falls while latency climbs.
 A real model is usually slower than 0.8 to 3 seconds, so each run waits longer
 and uses less of the process: with a slower model, more runs fit before the knee.
 
@@ -850,8 +852,9 @@ help it. Raising the cap does not raise the knee.
   started for it, so retrying is safe. An SSE request gets the same answer
   before the stream starts.
 - **What counts:** `/run`, `/run/sync`, `/runs/{run_id}/resume` and
-  `/background/tasks/{task_id}/run`. A slot is held while the run executes (for
-  `/run`, until the stream ends). Health, readiness, `/prometheus`, reads,
+  `/background/tasks/{task_id}/run`. A slot is held until the request is answered (for
+  `/run`, until the stream ends). Background runs started with `"wait": false`
+  or by a schedule, and runs the orphan sweep resumes, run outside this limit. Health, readiness, `/prometheus`, reads,
   approvals and steering never wait.
 - **To see it,** `/prometheus` has `omniserve_runs_in_flight`,
   `omniserve_runs_waiting`, `omniserve_runs_limit` and
@@ -894,13 +897,12 @@ The same 2-core budget, split into two replicas of 1 CPU each, behind nginx
 
 The peak was 9.4/s against 5.5/s for one process: about 1.7 times the
 throughput on the same cores. Each replica bends at about 24, so the pair bends
-at about 48. In that run, 1,087 approved refunds made 1,087 ledger rows: each
-happened once, across both replicas.
+at about 48. In that run, with the fake model and an approval on
+each refund, 1,087 approved refunds made 1,087 ledger rows across both replicas.
 
 Durability is what makes this safe. A run's lease says which replica owns it.
 The orphan sweep resumes a run whose replica died. Saves are version-checked, so
-two replicas cannot overwrite each other's work. A request does not need to
-return to the replica that started the run.
+two replicas cannot overwrite each other's work. A request to read, approve or resume a run can go to any replica. Following a run's live events needs the replica that is running it.
 
 The support desk has a working example: `apps/support_desk/scale/`.
 
@@ -924,9 +926,7 @@ knee is the stage where throughput stops rising. Set the limit there.
 
 On the same 2-core container, with 10 concurrent users and a fake model, the
 runtime's own time per step (the step's time minus the model's) was 81 ms at
-p50 and 182 ms at p95. Most of it is CPU in the event loop: about 100 ms a
-step, mostly in the model client library and the telemetry write. A real model
-call takes 1 to 10 seconds, so the runtime is a few percent of a run. It is also
+p50 and 182 ms at p95. Most of it is CPU in the event loop, mostly in the model client library and the telemetry write (about 100 ms a step when profiled on a slower, shared machine). Against a model call of 1 to 10 seconds, the median is about 1% to 8% of the step. It grows under load: p95 was 504 ms at 100 users on one process. It is also
 why one process bends at about 24 concurrent runs: the event loop is the limit,
 not the database.
 
@@ -949,7 +949,7 @@ and the like, in any subfolder) and the configured workspace folder (at the root
 image (the image copies the build context); an existing one that does not exclude
 `**/.env` is named. The
 generated Dockerfile installs `omnicoreagent[serve]`, pinned to the
-release that generated it (`==0.7.0`), on
+release that generated it (`==0.8.0`), on
 `python:3.12-slim`, copies the build context to `/app`, runs as a non-root
 user, checks `/health`, and keeps the workspace in `/tmp/workspace` (gone
 with the container unless you mount a volume). Its `HEALTHCHECK` allows a

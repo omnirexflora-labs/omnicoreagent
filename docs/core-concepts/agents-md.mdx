@@ -118,10 +118,18 @@ someone who only sends a pull request.
 | Not used | Why | Reason recorded |
 |---|---|---|
 | A path with no file there | Nothing to read | `no instructions file there` |
-| A file inside the agent's (local) workspace | The agent can write there, so it could write its own instructions | `inside the agent's workspace, where the agent can write` |
+| A file inside the agent's (local) `workspace_dir` | The agent can write there, so it could write its own instructions | `inside the agent's workspace, where the agent can write` |
 | A file larger than `max_bytes` | Bounded, like any untrusted input | `too large (… bytes; the limit is 32768)` |
 | Files beyond the first `max_files` | Bounded | `at most 5 files are read` |
-| A file the injection guardrail refuses | It is untrusted text, checked like any other | `refused by the injection guardrail: …` |
+| A file the injection guardrail refuses (`guardrail_mode: "full"` only) | It is untrusted text, checked like any other | `refused by the injection guardrail: …` |
+
+Two limits to know:
+
+- With the guardrail on (the default), a file over 10,000 characters is refused
+  whatever `max_bytes` says. Raise `guardrail_config["max_input_length"]` to use
+  a larger one.
+- If you set `files_dir` to your project, the agent can write there, and an
+  `AGENTS.md` in it is still used. Deny writes to that file in the policy.
 
 ## Options
 
@@ -177,6 +185,6 @@ The rest of the agent's settings are in the [agent settings reference](/docs/ref
     What does grant permission: the policy.
   </Card>
   <Card title="Guardrails" icon="shield" href="/docs/core-concepts/guardrails">
-    The injection check every instruction file passes.
+    The injection check instruction files pass in the default mode.
   </Card>
 </CardGroup>

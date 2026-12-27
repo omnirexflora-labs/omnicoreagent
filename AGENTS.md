@@ -10,7 +10,7 @@ work here. People are welcome too; the [README](./README.md) is the tour.
 | You want to know | Look in |
 |---|---|
 | How to use a feature | [`docs/`](./docs) — the published docs; start at `docs/index.mdx`; the nav is [`docs.json`](./docs.json) at the repository root, not in `docs/` |
-| What an option does, exactly | the source it is defined in (below); every setting has a comment |
+| What an option does, exactly | the source it is defined in (below); every `agent_config` and `telemetry_config` setting has a comment |
 | Why something is built the way it is | [`engineering/architecture/`](./engineering/architecture) — one plan per piece of work, with the decisions |
 | What broke in real use and how it was fixed | [`engineering/validation/production-proving.md`](./engineering/validation/production-proving.md) |
 | A complete, runnable example | [`cookbook/`](./cookbook) and [`apps/steward/`](./apps/steward) |
@@ -27,7 +27,8 @@ Everything is under `src/omnicoreagent/`.
 | `core/telemetry/` | traces, the trajectory builder, stores, exporters, redaction | `recorder.py`, `trajectory.py` |
 | `core/telemetry/atif/` | native ATIF v2.0 translator, `AtifTelemetryExporter`, `atif.adapters` plugin, Redis Streams publisher, append-only outcomes | `exporter.py`, `translator.py`, `adapter.py` |
 | `core/budgets.py` | atomic budget meters, pre-call holds, and stale-reservation release across memory, SQL, Redis, and MongoDB | |
-| `core/memory_store/`, `core/workspace/` | session memory backends; governed workspace files (`MEMORY.md`) and `ReflectionWorker` | |
+| `core/memory_store/`, `core/workspace/` | session memory backends; governed workspace files and `MEMORY.md` | `memory.py` |
+| `reflection/` | `ReflectionWorker`: proposes `MEMORY.md` changes from past runs | `worker.py` |
 | `core/guardrails/`, `core/skills/`, `core/summarizer/` | prompt-injection guard; skills; context summaries | |
 | `core/credentials.py` | the runtime's own credentials, kept from the model and every record | |
 | `governance/` | policies (allow, ask, deny), approvals, budgets, capability descriptors | `defaults.py`, `capabilities.py` |

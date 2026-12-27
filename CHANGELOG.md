@@ -1,5 +1,10 @@
 # Changelog
 
+Releases from 0.4.0 on are in [docs/changelog.mdx](docs/changelog.mdx), published at
+<https://docs-omnicoreagent.omnirexfloralabs.com/docs/changelog>. This file keeps the
+notes from before that. For 0.1.23 to 0.3.9 see
+[GitHub Releases](https://github.com/omnirexflora-labs/omnicoreagent/releases).
+
 ## 0.4.0
 
 The release notes: <https://docs-omnicoreagent.omnirexfloralabs.com/docs/changelog>.
@@ -78,7 +83,7 @@ The entries below were written as 0.4.0 was built.
 - Return explicit success/error termination status through serving and background
   outcomes. Dynamic spawn accepts a `subagents` array, replacing `subagents_json`.
 - Breaking: removed RouterAgent, ParallelAgent and SequentialAgent APIs, examples
-  and documentation, with no fallback. Normal, deep and background runs remain.
+  and documentation, with no fallback. (`DeepAgent` was removed before the release too.)
 
 
 
@@ -99,14 +104,14 @@ The entries below were written as 0.4.0 was built.
   including their package exports, examples, and documentation. These APIs have no
   compatibility aliases or fallback implementations.
 
-## [0.1.18] - 2025-06-19
+## [0.1.22] - 2025-08-15
 
 ### Changed
 - **BREAKING CHANGE**: Removed local ChromaDB support for performance optimization
   - Local ChromaDB fallback system has been completely removed
   - Users must now explicitly configure a vector database provider
   - No more automatic fallback to local storage
-  - This eliminates the 81+ second startup delay from ChromaDB Rust bindings
+  - This removes a long startup delay from local ChromaDB
 - **Performance Improvement**: Vector database modules now load only when explicitly needed
   - Lazy loading prevents unnecessary imports during package initialization
   - Faster startup when vector DB is disabled

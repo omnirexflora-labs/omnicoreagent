@@ -173,7 +173,7 @@ Session memory, run records and budget counters share one store:
 | `"redis"` | `REDIS_URL`, e.g. `redis://host:6379/0` | `omnicoreagent[redis]` | Every server |
 | `"mongodb"` | `MONGODB_URI`; optional `MONGODB_DB_NAME`, `MONGODB_COLLECTION` | `omnicoreagent[mongodb]` | Every server |
 
-Records and counters are saved with compare-and-swap on every backend, so two
+Records are saved with compare-and-swap, and budget counters change in one atomic step, on every backend, so two
 processes cannot both take over one run or both spend the last of a budget.
 Build one router per process and share it between agents: an agent built
 without one gets its own in-memory store, which no other agent sees.
@@ -331,8 +331,7 @@ agents](/docs/core-concepts/background-agents).
 | Background tasks | `in_memory` | `sql` with SQLite | `sql` with PostgreSQL, `redis` or `mongodb` |
 | Workspace files | Local | Local, one directory | S3 or R2 |
 
-Why more processes: one process runs the runtime's own work on one core, so
-it tops out near 15 runs a second of that work. Concurrent runs in one process
+Why more processes: one process runs the runtime's own work on one core, so it has a ceiling: about 15 runs a second for a small run (3 model calls, instant scripted model, in-memory store), fewer for longer runs or a database store ([measured](/docs/how-to-guides/omniserve#how-many-runs-one-process-takes): 5.5 a second on Postgres). Concurrent runs in one process
 mostly wait on the model, so it serves many at once; past that ceiling, add
 processes. A resumed or recovered run can land on any of them, provided they
 share the stores above.
@@ -414,7 +413,7 @@ Every agent key: [Agent settings](/docs/reference/agent-config). The manager:
     ValueError: Invalid memory store type: postgres. Use one of: in_memory, sql, redis, mongodb
     ```
 
-    PostgreSQL, MySQL and SQLite are all `"sql"`; `DATABASE_URL` picks the
+    PostgreSQL and SQLite are both `"sql"` (so is MySQL, untested); `DATABASE_URL` picks the
     database. A background task store says the same in its own words:
     `InvalidTaskStoreError: task_store must be 'in_memory', 'sql', 'redis', or 'mongodb'`.
   </Accordion>

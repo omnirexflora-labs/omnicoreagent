@@ -17,8 +17,7 @@ long.
 To read a run back step by step, see [Read a run](/docs/how-to-guides/read-a-run).
 
 <Info>
-Every output on this page is what the code printed when it was run with
-`gpt-6.1-terra`. The model's wording, token counts, times and IDs will differ
+Every output on this page is what the code printed when it was run with `gpt-5.4-mini` in September 2026. The model's wording, token counts, times and IDs will differ
 on your run.
 </Info>
 
@@ -69,7 +68,7 @@ def get_weather(city: str) -> dict:
 agent = OmniCoreAgent(
     name="weather",
     system_instruction="Use get_weather. Answer in plain text, in one sentence.",
-    model_config={"provider": "openai", "model": "gpt-6.1-terra"},
+    model_config={"provider": "openai", "model": "gpt-5.4-mini"},
     local_tools=tools,
     telemetry_exporters=[
         {"destination": "otlp", "endpoint": "http://localhost:4318", "service_name": "weather-agent"},
@@ -184,7 +183,7 @@ from omnicoreagent import OmniCoreAgent
 agent = OmniCoreAgent(
     name="support",
     system_instruction="Answer in plain text.",
-    model_config={"provider": "openai", "model": "gpt-6.1-terra"},
+    model_config={"provider": "openai", "model": "gpt-5.4-mini"},
     telemetry_config={
         "capture": "full",
         "record_tool_results": False,  # keep everything but what the tools returned
@@ -242,7 +241,7 @@ from omnicoreagent import OmniCoreAgent
 agent = OmniCoreAgent(
     name="weather",
     system_instruction="Use get_weather. Answer in plain text, in one sentence.",
-    model_config={"provider": "openai", "model": "gpt-6.1-terra"},
+    model_config={"provider": "openai", "model": "gpt-5.4-mini"},
 )
 
 async def main():
@@ -291,8 +290,7 @@ after the last cursor: []
 
 ## The live event stream
 
-Every event gets a `stream_cursor`, an opaque string that increases with
-every event. Keep the last one you saw to carry on from there.
+Every event gets a `stream_cursor`, an opaque string that increases within a trace, a run and a session. Keep the last one you saw to carry on from there.
 
 | Call | Does |
 |---|---|
@@ -351,7 +349,7 @@ from omnicoreagent import OmniCoreAgent, build_telemetry_exporter
 agent = OmniCoreAgent(
     name="weather",
     system_instruction="Use get_weather. Answer in plain text, in one sentence.",
-    model_config={"provider": "openai", "model": "gpt-6.1-terra"},
+    model_config={"provider": "openai", "model": "gpt-5.4-mini"},
 )
 
 async def main():
@@ -408,7 +406,7 @@ from omnicoreagent import OmniCoreAgent
 agent = OmniCoreAgent(
     name="research-agent",
     system_instruction="You are a research assistant.",
-    model_config={"provider": "openai", "model": "gpt-6.1-terra"},
+    model_config={"provider": "openai", "model": "gpt-5.4-mini"},
     telemetry_exporters=[
         {"destination": "langsmith", "project_name": "production-agents"},  # key from LANGSMITH_API_KEY
         {"destination": "opik", "workspace": "your-workspace", "project_name": "production-agents"},
@@ -432,8 +430,7 @@ the same capture policy and redaction.
 Configure `"destination": "atif"` (backed by `AtifTelemetryExporter` and
 `RedisAtifStreamPublisher` in `omnicoreagent.core.telemetry`) to write
 spec-compliant `.atif-e.jsonl` event streams and consolidated `.atif.jsonl`
-trajectories after every run, with optional real-time publishing to Redis
-Streams (`pip install "omnicoreagent[events]"`):
+trajectories after every run, with optional publishing to Redis Streams when each trace ends (`pip install "omnicoreagent[events]"`):
 
 ```python
 import asyncio
@@ -443,7 +440,7 @@ from omnicoreagent.core.telemetry import AtifTelemetryExporter, RedisAtifStreamP
 agent = OmniCoreAgent(
     name="ops-agent",
     system_instruction="Answer in plain text, in one sentence.",
-    model_config={"provider": "openai", "model": "gpt-6.1-terra"},
+    model_config={"provider": "openai", "model": "gpt-5.4-mini"},
     telemetry_exporters=[
         {
             "destination": "atif",
@@ -469,11 +466,12 @@ asyncio.run(main())
 
 Each ATIF v2.0 trajectory carries per-step `cache_read_tokens` and
 `cache_write_tokens` (rolled up into `final_metrics.total_cache_write_tokens`),
-WAL reconciliation metadata, and `com.omnicoreagent.governance.runtime_status`
-(`awaiting_budget`, `awaiting_approval`, or `suspended` for paused runs).
+and `com.omnicoreagent.governance.runtime_status` (`suspended` for a paused run).
+Per-call WAL state is only in files written by `export_run_atif`, not in the ones
+the exporter writes after each trace.
 OmniCoreAgent registers an `atif.adapters` entry point (`omnicoreagent`), so
-exported files work directly with `atif validate`, `atif inspect`, and Google
-Agent Command Center (`agents-cli ui`).
+exported files work with `atif validate` and `atif inspect`. Google's Agent
+Command Center (`agents-cli ui`) reads ATIF v2.0 files too.
 
 ## Portable execution evidence
 
@@ -501,7 +499,7 @@ async def main():
     agent = OmniCoreAgent(
         name="weather",
         system_instruction="Answer in plain text, in one sentence.",
-        model_config={"provider": "openai", "model": "gpt-6.1-terra"},
+        model_config={"provider": "openai", "model": "gpt-5.4-mini"},
     )
     trace = await agent.get_trace(run_id="run-weather-1")
 
@@ -541,7 +539,7 @@ def read_log() -> str:
 agent = OmniCoreAgent(
     name="logs",
     system_instruction="Read the log with read_log. Answer in plain text, in one sentence.",
-    model_config={"provider": "openai", "model": "gpt-6.1-terra"},
+    model_config={"provider": "openai", "model": "gpt-5.4-mini"},
     local_tools=tools,
     telemetry_config={"max_payload_bytes": 1000, "offload_large_payloads": True},
 )
@@ -591,7 +589,7 @@ from omnicoreagent import OmniCoreAgent
 agent = OmniCoreAgent(
     name="weather",
     system_instruction="Answer in plain text.",
-    model_config={"provider": "openai", "model": "gpt-6.1-terra"},
+    model_config={"provider": "openai", "model": "gpt-5.4-mini"},
     telemetry_config={"retention_days": 7, "payload_retention_days": 7},
 )
 
@@ -629,7 +627,7 @@ kept](/docs/core-concepts/durable-runs#how-long-a-runs-evidence-is-kept).
     capture policy, `redact_keys`, the privacy filter, and the payload size
     limit.
   </Step>
-  <Step title="Writes are batched and never block a run">
+  <Step title="Writes are batched, on a thread of their own">
     Records reach the store once per tick of the loop, on a writer thread,
     and the trace is flushed to disk before the run returns.
   </Step>

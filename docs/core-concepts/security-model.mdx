@@ -32,7 +32,8 @@ flowchart TD
     R --> B
 ```
 
-Every step is recorded in the run's trace, redacted for privacy.
+Every step is recorded in the run's trace, with the personal data it recognises
+redacted.
 
 | Piece | Does | Page |
 |---|---|---|
@@ -42,7 +43,7 @@ Every step is recorded in the run's trace, redacted for privacy.
 | Budgets | caps spend per request, session, agent, app | [Budgets](/docs/core-concepts/budgets) |
 | Guardrail | screens for prompt injection | [Guardrails](/docs/core-concepts/guardrails) |
 | Privacy | redacts personal data | [Privacy](/docs/core-concepts/privacy) |
-| Evidence | every decision in the trace | [Observability](/docs/how-to-guides/observability) |
+| Evidence | every decision made during a run, in its trace | [Observability](/docs/how-to-guides/observability) |
 
 Two independent layers: **governance decides** (every call passes the
 policy before it runs) and **the sandbox contains** (`execute` commands run
@@ -59,11 +60,14 @@ profile. What it does with each kind of request:
 - **Asked of a person first:** leaving a sandbox's containment, that is,
   turning the **sandbox's** network on (`ask_sandbox_network`) or mounting host
   files into it (`ask_sandbox_host_mount`). Nothing else pauses.
-- **Refused without asking:** reading raw secrets, host files outside the
-  workspace, network access from the **host** (any `network.*` request, rule
-  `deny_unrestricted_network_egress`), installing packages as a capability (a
-  `package.install` request, rule `deny_unrestricted_package_install`), and
-  shell commands on the host.
+- **Refused without asking:** shell commands on the host. The profile also
+  denies `network.*`, `package.install`, `filesystem.*` and `secret.read`, but
+  the runtime never makes those requests itself: they apply only when your own
+  code asks the policy about them.
+
+A Python tool or MCP server of yours that opens a connection, reads a host file
+or reads a secret is judged only as a tool call (`tool.local.call` or
+`tool.mcp.call`). To control it, write an `ask` or `deny` rule for that tool.
 
 Inside a sandbox, `pip install` is not a `package.install` request: it is an
 ordinary command, allowed like any other command there. What contains it is
@@ -82,14 +86,13 @@ policy of your own), it selects `interactive-dev`, as it did before 0.5.0.
 | A run record, kept 30 days | `run_retention_days` |
 | 50 steps per run, 180 s per tool call | `max_steps`, `tool_call_timeout` |
 | File tools confined to the workspace | `workspace_config` |
-| No API keys passed to host skill scripts | `skill_script_env` |
+| No API keys in the environment of host skill scripts | `skill_script_env` |
 
 Every setting is in the [agent settings reference](/docs/reference/agent-config).
 
 ## Choose a profile
 
-Pick a built-in profile (`interactive-dev` asks a person before network, MCP
-calls, sub-agents and background runs; `strict-production` denies what no rule
+Pick a built-in profile (`interactive-dev` asks a person before turning on a sandbox's network, MCP calls, sub-agents and background runs; `strict-production` denies what no rule
 allows), or write [your own policy](/docs/core-concepts/policies):
 
 ```python
@@ -159,9 +162,9 @@ Install the Docker extra with `pip install "omnicoreagent[docker]"`.
 | MCP tools | allow | ask | deny |
 | Sandboxed commands | allow | allow | deny |
 | Commands on the host | deny | ask | deny |
-| Network, host files, package installs | deny | ask | deny |
+| Network, host files, package installs (only when your own code asks the policy) | deny | ask | deny |
 | Sub-agents, background runs | allow | ask | deny |
-| Reading secrets | deny | deny | deny |
+| Reading secrets (only when your own code asks the policy) | deny | deny | deny |
 
 Every rule: [policy reference](/docs/reference/policy). Your own rules:
 [Policies](/docs/core-concepts/policies).
@@ -194,9 +197,7 @@ allowed and only these two pause the run
 Three layers, each with one job:
 
 1. **The sandbox decides what a command can touch.** It is the boundary.
-2. **Capability rules decide what the agent's own tools may do**, such as
-   reading a file, an HTTP request, an MCP tool or spawning a worker, where
-   the target is exact.
+2. **Capability rules decide which tools the agent may call**, such as reading a workspace file, calling an MCP tool or spawning a worker, where the target is exact.
 3. **Command rules decide when to ask about a shell command.** They are a
    convenience, not a boundary ([Rules on shell
    commands](/docs/reference/policy#rules-on-shell-commands)).
@@ -244,7 +245,7 @@ For a boundary that does not share your host kernel, install gVisor and set
 | --- | --- | --- | --- |
 | `execute` commands | Yes | Yes (sandbox) | No |
 | Skill scripts, with a sandbox | Yes | Yes (sandbox) | No |
-| Skill scripts, no sandbox | Yes | No (your host) | No ([Skills](/docs/core-concepts/skills)) |
+| Skill scripts, no sandbox | Yes | No (your host) | Not passed, but reachable ([Skills](/docs/core-concepts/skills)) |
 | Your own tools | Yes | No (your process) | Yes |
 | MCP tools | Yes | The server's call | The server's call |
 | `AGENTS.md` | n/a (text) | n/a | No |
@@ -253,13 +254,14 @@ Governance decides whether your tool runs, not what it does once it runs.
 
 ## Built-in protections
 
-- Sub-agents of a governed agent are governed, under a policy derived from
-  its own.
+- Workers a governed agent spawns run under a policy derived from its own. An agent you pass in `sub_agents` must be governed too, but runs under its own policy, not the lead's.
 - `AGENTS.md` is guidance only; it cannot grant a permission
   ([AGENTS.md](/docs/core-concepts/agents-md)).
-- A policy file the agent could write to is refused
+- A policy file inside `workspace_dir` is refused. One inside a `files_dir` you
+  set is not, so keep the policy outside it
   ([Policies](/docs/core-concepts/policies)).
-- A policy is hashed when loaded; the hash is on every decision and trace.
+- A policy is hashed when loaded; the hash is on every
+  decision made in a run, and on its trace.
 - Sandbox files come back only as governed, bounded copies (no links, hidden,
   oversized or non-text files).
 - The trace header lists `security_warnings`, such as

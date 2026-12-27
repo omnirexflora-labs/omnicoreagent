@@ -128,8 +128,7 @@ them. Reads use their own pool of the same size, so up to twice as many
 connections can be open when both are busy. The pool does not test a
 connection before each use. If the database closes one (a restart, a failover,
 an idle timeout), the operation that finds it is run once more on a new
-connection, so a dropped connection costs one retry and loses no message. A
-write is never repeated once its commit has started.
+connection, so a connection dropped before the commit costs one retry. A write is not repeated once its commit has started: a drop during the commit is raised as an error, and whether that write was saved is not known.
 
 A router you create keeps its connections open until you close it. Build one
 per process and share it across agents; if you build one per request, close it
@@ -291,7 +290,8 @@ logging.basicConfig(level=logging.WARNING)
     ValueError: Invalid memory store type: postgres. Use one of: in_memory, sql, redis, mongodb
     ```
 
-    PostgreSQL, MySQL and SQLite are all `"sql"`; the URL picks the database.
+    PostgreSQL and SQLite are both `"sql"` (so is MySQL, untested); the URL picks the
+    database.
   </Accordion>
 
   <Accordion title="Invalid memory mode">

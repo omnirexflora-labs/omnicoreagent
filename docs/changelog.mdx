@@ -11,10 +11,9 @@ Every release and its full release notes are also published on
 
 <Update label="0.8.0" description="December 2026 · Python 3.12+">
 
-Pure native ATIF v2.0 cutover across core telemetry, WAL crash-recovery lineage, Redis Streams
-publishing, delayed append-only `record_outcome()` extensions, `atif.adapters` plugin auto-discovery,
-Harbor 0.31+ integration, governed workspace memory with automated `ReflectionWorker`, and four
-production durability fixes caught in live `kill -9` audits.
+ATIF v2.0 as the native trajectory format, Redis Streams publishing, outcomes appended after a run
+(`record_outcome()`), an `atif.adapters` plugin, Harbor 0.31+ support, opt-in workspace memory with a
+scheduled `ReflectionWorker`, and four crash-recovery and MCP retry fixes.
 
 ### Added
 
@@ -22,46 +21,43 @@ production durability fixes caught in live `kill -9` audits.
   streaming and consolidated `.atif.jsonl` trajectories backed directly by `atif>=2.0.0,<2.1`,
   mapping WAL continuation/retry segments, `run_code` child actions, native `Action.approval`,
   `SandboxMetadata`, `Step.compaction`, SHA-256 `BlobReference` payloads over 16 KiB, RL
-  `prompt_token_ids`/`completion_token_ids`/`logprobs`, `cache_write_tokens` / `total_cache_write_tokens`,
+  `logprobs` (when the provider returns them), `cache_write_tokens` / `total_cache_write_tokens`,
   and canonical action overlays (`shell_command`, `script_exec`, `file_read`, `file_write`, `mcp_tool`,
   `subagent`, etc.).
-- **Append-only delayed outcomes & live Redis Streams.** `AtifTelemetryExporter` (`kind="atif"`)
-  and `RedisAtifStreamPublisher` (`omnicoreagent:atif:events`) emit live ATIF v2.0 events and append
-  `com.omnicoreagent.outcome` extension rows when `agent.record_outcome()` fires later, leaving
+- **Append-only delayed outcomes & Redis Streams.** `AtifTelemetryExporter` (`kind="atif"`)
+  and `RedisAtifStreamPublisher` (`omnicoreagent:atif:events`) publish a run's
+  ATIF v2.0 events when its trace finishes, and append `com.omnicoreagent.outcome` extension rows when `agent.record_outcome()` fires later, leaving
   original trajectory bytes untouched.
 - **Official `atif.adapters` plugin & Harbor 0.31+ cutover.** Registered `omnicoreagent` under
   `[project.entry-points."atif.adapters"]` and upgraded `omnicoreagent[harbor]` to `harbor>=0.31.0`
-  with native ATIF v2.0 output for `harbor run --atif-version 2` and Google Agent Command Center
-  (`agents-cli ui`).
+  with native ATIF v2.0 output, checked against the official `atif` package.
 - **Governed workspace memory & `ReflectionWorker`.** Added workspace-native `MEMORY.md` with
-  default-deny write policies, ASI06 defenses, scheduled midnight `ReflectionWorker` proposals,
-  `configure_reflection()` / `run_reflection()`, and shadow Eval Gate checks.
+  default-deny write policies, prompt-injection checks, scheduled midnight `ReflectionWorker` proposals,
+  and `configure_reflection()` / `run_reflection()`.
 
 ### Fixed
 
-- **Live `kill -9` durability audit fixes.** Reserved *"It has taken effect"* strictly for confirmed
+- **Crash-recovery and MCP retry fixes.** Reserved *"It has taken effect"* strictly for confirmed
   successes after sibling crashes (reporting ambiguous lost errors as `unknown`), stopped
   auto-retrying non-idempotent MCP calls after mid-flight drops, supported MCP 2.x snake_case
   `ToolAnnotations` alongside camelCase, and closed orphaned `code_mode` child WAL rows on crash.
 - **Canonical actions preserved across Harbor adapter imports & budget halts surfaced.** Populated
   `Action.canonical` directly on emitted ATIF v2.0 event records so Harbor 0.31+ default
-  consolidation retains canonical overlays, surfaced `runtime_status` (`awaiting_budget` /
-  `awaiting_approval`) in `com.omnicoreagent.governance`, and fixed `benchmarks/governed_ops`
-  harness accounting so pre-blocked `cancelled` tool attempts are not counted as executed calls.
+  consolidation retains canonical overlays, and surfaced `runtime_status` (`suspended` for a paused run) in
+  `com.omnicoreagent.governance`.
 - **Deterministic folder deny & docs overhaul.** Sorted folder policy walks with refused-path
   metadata on `PolicyDeniedError`, completed the Mintlify documentation overhaul, and updated the
   PyPI classifier to `Development Status :: 5 - Production/Stable`.
 
 ### Breaking
 
-- **Removed ATIF v1.8 generation.** Harbor trials and headless `omnicoreagent run` now emit native
-  ATIF v2.0 (`.atif-e.jsonl` and `.atif.jsonl`) exclusively.
+- **Removed ATIF v1.8 generation.** Harbor trials now write ATIF v2.0 (`trajectory.atif-e.jsonl` and `trajectory.atif.jsonl`) instead of v1.8. Headless `omnicoreagent run` writes the same two files beside its own `result.json` and `trajectory.json`.
 
 </Update>
 
 <Update label="0.7.0" description="December 2026 · Python 3.12+">
 
-Native event-driven triggers, reproducible public benchmarks, a flagship breach-containment reference
+Native event-driven triggers, a Terminal-Bench run you can repeat, a breach-containment demo
 app, dependency upgrades (including Daytona SDK v2), and four production runtime fixes surfaced on
 official `terminal-bench@2.0` tasks.
 
@@ -76,16 +72,13 @@ official `terminal-bench@2.0` tasks.
   `BackgroundAgentManager.enqueue_event_run(...)` with duplicate `event.id` deduplication across
   in-memory, SQL, Redis, and MongoDB stores, forwarding event provenance (`event_id`, `topic`,
   `correlation_id`, `tenant_id`) into run metadata and traces.
-- **Reproducible benchmark suites (`benchmarks/`).** Added `benchmarks/terminal-bench/` (10-task
-  official `terminal-bench@2.0` subset via Harbor on Modal: **90% vs. 90%** parity with `terminus-2`
-  at `+1.2¢/task` governance overhead) and `benchmarks/governed_ops/` (10 local deterministic
-  production ops tasks: **10/10 vs. 2/10**, 0 policy violations, 0 duplicate `SIGKILL` mutations,
-  2.9× lower spend). *Correction, December 2026: the 10/10 vs. 2/10 comparison is
-  [withdrawn](/docs/benchmarks#suite-2-governed-ops-suite-withdrawn), because it wasn't fair to the baseline.*
-- **Flagship reference demo (`omnirexflora-labs/omnicoreagent-steward-demo`).** Cloneable Autonomous
-  Breach Containment Steward proving live Redis Streams DLQ, Monty `run_code`, compromised MCP
-  firewall, pre-action `ASK` override, real OS `SIGKILL (-9)` recovery, live exploit re-probe,
-  `record_outcome`, and `training_records` export.
+- **A Terminal-Bench run you can repeat (`benchmarks/`).** Added `benchmarks/terminal-bench/` (10-task
+  official `terminal-bench@2.0` subset via Harbor on Modal, one run per task): 9 of 10 passed, the
+  same as `terminus-2`, at $0.313 against $0.187 for the ten tasks, about 1.3¢ more per task.
+- **Demo app (`omnirexflora-labs/omnicoreagent-steward-demo`).** A breach-containment demo you can
+  clone. It uses Redis Streams with a dead letter queue, `run_code`, an MCP server whose reply tries
+  to make the agent read a secrets file, an approval with edited arguments, a worker killed with
+  `SIGKILL` and resumed in a new process, `record_outcome`, and `training_records`.
 
 ### Fixed
 
@@ -105,10 +98,16 @@ official `terminal-bench@2.0` tasks.
 
 </Update>
 
+<Update label="0.6.1" description="December 2026 · Python 3.12+">
+
+Dependency upgrades only (`litellm`, `openai`, `harbor`), with the small changes they needed.
+
+</Update>
+
 <Update label="0.6.0" description="October 2026 · Python 3.12+">
 
-Proved under load and failure, no new features. A support desk app ran at 100 concurrent users on a
-2-core container, soaked for 30 minutes, and was hurt in 11 ways; everything it broke is fixed below
+Tested under load and failure. A support desk app with a scripted fake model ran at 100 concurrent users on a
+2-core container, soaked for 30 minutes at 20 users, and was hurt in 11 ways; the failures it found are fixed below, and what is left is under Known issues
 ([what broke, and why](https://github.com/omnirexflora-labs/omnicoreagent/blob/main/engineering/validation/production-proving.md#under-load-and-failure-the-support-desk-060)).
 Most code runs unchanged. What now behaves differently:
 
@@ -296,9 +295,8 @@ Most code runs unchanged. What now behaves differently:
 
 - **A session's state is released when its run ends.** The agent kept a `SessionState` for every
   session that ever ran, with the last run's messages and its loop detector, for the life of the
-  process. In a 30-minute server soak of the support desk (20 users, 2,233 visits) memory rose
-  2.6 to 2.8 MiB a minute with no plateau. Locally the same flow left about 48 more allocated
-  blocks per visit (81 against 33). The store now drops the session when the run leaves, on every
+  process. In a 30-minute server soak of the support desk with 20 users, memory rose
+  2.6 to 2.8 MiB a minute with no plateau. The store now drops the session when the run leaves, on every
   exit: completed, failed, cancelled, suspended.
 
 - **A decision that could not be saved is retryable, not a 500.** `POST /runs/{run_id}/approvals/{approval_id}`
@@ -383,7 +381,7 @@ Most code runs unchanged. What now behaves differently:
   measured on a server: one process gave 5.1/s at 24 users and 5.5/s at its peak, then slowed down
   (p95 22.8 s at 64), and it used about one core whatever the cap. The limit does not scale with
   CPUs; scale out with one replica per core behind a load balancer sharing the store (two 1-CPU
-  replicas peaked at 9.4/s against 5.5/s for one process, with every refund done exactly once).
+  replicas peaked at 9.4/s against 5.5/s for one process, with as many ledger rows as approved refunds).
   `apps/support_desk/scale/` has the example. A request over the limit waits up to 5 seconds for a
   slot, then gets `503` with `Retry-After` before any work starts. Only `/run`, `/run/sync`,
   `/runs/{run_id}/resume` and `/background/tasks/{task_id}/run` count; health, `/prometheus`,
@@ -398,8 +396,7 @@ Most code runs unchanged. What now behaves differently:
   read sends one statement; the pool is 10 plus up to 22 overflow
   (`OMNICOREAGENT_SQL_POOL_SIZE`, `OMNICOREAGENT_SQL_MAX_OVERFLOW`, or `pool_size` and
   `max_overflow` on `DatabaseMessageStore`). A connection the server dropped is survived by running
-  the operation once more on a new connection, which loses no message; a write is never repeated
-  once its commit has begun. `clear_memory` also no longer blocks the event loop.
+  the operation once more on a new connection; a write is not repeated once its commit has begun. `clear_memory` also no longer blocks the event loop.
 - **Resuming a run no longer lists the telemetry store.** Closing a resumed run's dead trace
   segments listed every trace of the run through `list_traces`, which walks every trace in the
   store; about 5% of a 30-user profile, growing with the store. It now reads only the segments
@@ -428,7 +425,7 @@ Most code runs unchanged. What now behaves differently:
 
 ## Known issues
 
-None breaks a core promise. Each is measured, and none is planned to change in a patch.
+Each was measured in the 0.6.0 tests.
 
 - **The first run in a fresh process starts slowly.** Loading the model client takes 15–60 s on a
   cold or loaded machine: it is `import litellm`, which OmniCoreAgent does not control. It runs off
@@ -441,7 +438,7 @@ None breaks a core promise. Each is measured, and none is planned to change in a
   ([how many runs one process takes](/docs/how-to-guides/omniserve#how-many-runs-one-process-takes)).
 - **A run can fail after a side effect when the model keeps failing.** If the provider still
   answers 429 or 500 after every retry, the run fails with that error, after whatever its tools
-  already did. The work is never repeated, and the run's record lists it under `side_effects`
+  already did. The runtime does not repeat that work, but a new run can, so read the run's record first: it lists the work under `side_effects`
   (for example `issue_refund`, `success`), so the failure is explainable from the record alone. A
   failed run cannot be resumed; the caller starts a new one.
 
@@ -532,11 +529,11 @@ Fixes only, no new features: the known issues from 0.5.0, and three more found r
 
 </Update>
 
-<Update label="0.5.0" description="September 2026 · Python 3.12+">
+<Update label="0.5.0" description="October 2026 · Python 3.12+">
 
-**Give your agent real work. Keep control.** Every action checked before it
-runs. Every run survives a crash without silently redoing anything. Every step
-on the record. From this release an agent is governed unless it says otherwise.
+**Give your agent real work. Keep control.** Every tool call is checked
+before it runs. With a durable memory store, a run can continue after a crash, and the runtime does
+not repeat an interrupted call unless its tool is marked idempotent. Every step is on the record. From this release an agent is governed unless it says otherwise.
 
 ### Changed: governance is on by default
 
@@ -617,12 +614,11 @@ get without setting one, `full`, keeps the values (personal data redacted).
 
 ### Known issues in 0.5.0
 
-These came from the 0.5.0 release testing. None broke a core promise on a normal path. The current
+These came from the 0.5.0 release testing. The current
 list is under [0.6.0](#known-issues).
 
 - **The first run in a fresh process starts slowly.** Loading the model client can take 15–60 s on
-  a cold or loaded machine. Measured in 0.5.1, it is `import litellm` (about 3,000 modules; about
-  9 s of CPU on a warm bytecode cache and about 20 s on a cold one, on the test machine), which
+  a cold or loaded machine. It is `import litellm`, which
   OmniCoreAgent does not control. It is already off the event loop, on a worker thread, and shows in
   the trace as a `model.client.load` span; the headless `--timeout` starts after it. What is ours
   is light: `import omnicoreagent` takes about 10 ms, building an agent and initializing it
@@ -893,7 +889,7 @@ record is not, `get_run_trajectory` now says so (`trace_kept: False`,
 0.4 rebuilds OmniCoreAgent as a runtime for agents that **act**: an agent
 that can run commands, spend money and change things needs a policy over what
 it may do, a person to ask, a sandbox, a budget, a record of everything it
-did, and a run that survives a crash. 0.4 has each of them, on by default
+did, and a run that can continue after a crash. 0.4 has each of them, on by default
 where that is safe and one setting away where it is not.
 
 Coming from 0.3? [Upgrading to 0.4](/docs/upgrading) lists, as measured,
@@ -908,9 +904,9 @@ defaults that changed.
   model](/docs/core-concepts/security-model)
 - **Durable runs.** Every run has a record. It pauses for an approval or a
   budget top-up and resumes where it stopped (`resolve_approval`, `resume`);
-  `interrupt`, `steer` and `abandon_run`; a run whose process died continues
-  from its checkpoint, and a call interrupted mid-way is reported, never
-  repeated. [Durable runs](/docs/core-concepts/durable-runs)
+  `interrupt`, `steer` and `abandon_run`; with a durable memory store, a run whose process died can be resumed
+  from its checkpoint; an interrupted call is run again only if its tool is marked idempotent, and otherwise
+  reported as unknown. (0.4.3 fixed a case where a finished call could run twice.) [Durable runs](/docs/core-concepts/durable-runs)
 - **Budgets** in dollars, tokens, calls and sandbox seconds, per request,
   session, agent or application.
 - **Sandboxed execution.** An `execute` tool whose commands run in Docker,

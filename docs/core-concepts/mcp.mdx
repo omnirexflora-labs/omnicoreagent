@@ -155,14 +155,11 @@ servers itself; without it the agent runs with no MCP tools.
   `call_timeout` expires. The code is also in the result's data as
   `mcp_error`.
 
-Every result, structured content included, passes through the agent's
-[guardrail](/docs/core-concepts/guardrails) before the model sees it.
+With `guardrail_mode: "full"` (the default), every result, structured content included, passes through the guardrail before the model sees it.
 
 ### When a connection drops
 
-If a session drops mid-run (a stdio server exits, or an HTTP server restarts
-and no longer knows the session), the next call reconnects once and is
-retried. If reconnecting fails, the call returns an error naming both causes,
+If a session drops, the runtime reconnects once. The call is retried only when the drop came before the call was sent or the server rejected the stale session. A call that was in flight is not retried: it returns `unknown_outcome`, and the model is told to check before calling again. If reconnecting fails, the call returns an error naming both causes,
 and the server is marked disconnected with its last error. Each reconnect is
 recorded on the tool call it affected.
 

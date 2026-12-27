@@ -12,8 +12,8 @@ guardrails, completion review, events, and delegation, already assembled. You
 choose the model and the tools.
 
 The harness is one layer of OmniCoreAgent, the agent runtime. Around it, the
-runtime adds control (a policy on every action, a sandbox, budgets), durability
-(runs that survive a crash), and the record of every run.
+runtime adds control (a policy on every tool call, a sandbox, budgets), durability
+(runs that can be recovered after a crash, with a durable store), and the record of every run.
 [How it fits together](/docs/core-concepts/how-it-fits-together) shows all four
 layers; this page focuses on the harness.
 

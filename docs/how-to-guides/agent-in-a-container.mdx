@@ -197,9 +197,7 @@ OmniServe process, share a database server instead of the volume:
 `MemoryRouter("sql")` with a PostgreSQL `DATABASE_URL`, or `"redis"` with
 `REDIS_URL`, or `"mongodb"` with `MONGODB_URI`; and a task store to match.
 Each run belongs to one process at a time; a run whose process dies is picked
-up by another once its lease expires. Traces are written to each container's
-workspace, so keep the workspace on shared storage
-(`OMNICOREAGENT_WORKSPACE_BACKEND=s3` or `r2`) or export traces
+up by another once its lease expires. Traces stay on each container's local disk, even with an S3 or R2 workspace. To share them, set `telemetry_config` `archive_index_url` and `archive_target: "object_storage"`, or export traces
 ([Observability](/docs/how-to-guides/observability)).
 [Stores and scale](/docs/how-to-guides/stores-and-scale) covers this.
 

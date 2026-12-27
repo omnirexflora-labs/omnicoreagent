@@ -15,7 +15,7 @@ or any external broker.
 |---|---|---|---|
 | What | the model's text, piece by piece | every step of the run: `model_call`, `tool_result`, `final_answer`, … | external events (`EventEnvelope`) dispatched into durable background runs |
 | How | `run(..., on_event=...)` or `agent.stream(...)` | `get_telemetry_events_after`, `stream_telemetry_after`, traces | `RedisStreamTrigger` + `EventRunBridge`, or `manager.enqueue_event_run(...)` |
-| Kept | no — only the finished answer is stored | yes — in the run's trace | yes — deduplicated durable run + dead-letter stream on failure |
+| Kept | no — only the finished answer is stored | yes — in the run's trace | with a durable task store: one run per event `id`, or a dead-letter record when it cannot be dispatched |
 | For | a chat UI | progress views, debugging, auditing | webhook, queue, and alert-driven background automation |
 
 <Info>
@@ -217,9 +217,10 @@ whether a tool's arguments are kept in full) follows your
 | Pauses and budgets | `run_suspended`, `run_resumed`, `run_interrupted`, `run_steered`, `budget_granted`, `budget_denied` |
 
 `run_resumed` says why in its metadata: `cause` is `approval`, `budget_grant`,
-`budget_denied`, `interrupted`, or `recovered_after_lapsed_lease`, and
-`trigger` is `explicit` (a call to `resume`) or `orphan_sweep` (the server's
-[sweeper](/docs/core-concepts/durable-runs)). A recovered run also carries
+`budget_denied`, `interrupted`, `recovered_after_lapsed_lease`, or `explicit`
+(a run that had timed out), and `trigger` is `explicit` (a call to `resume`),
+`background_retry` (a background retry after a timeout) or `orphan_sweep` (the
+server's [sweeper](/docs/core-concepts/durable-runs)). A recovered run also carries
 `previous_owner`, `lease_expired_at` and `orphaned_seconds`, how long it sat
 with no process. A decided run the sweep resumed carries `decision` and
 `decided_at` instead.
@@ -309,8 +310,10 @@ flowchart LR
 
 ### Wire a Redis Stream to a background task
 
-`EventRunBridge` acknowledges (`XACK`) each stream entry as soon as the durable
-run is persisted in the task store. From that point on, `BackgroundAgentManager`
+`EventRunBridge` acknowledges (`XACK`) each stream entry as soon as the run is
+saved in the task store. Give the manager a durable `task_store` (SQL, Redis or
+MongoDB): with the default in-memory store, an acknowledged event is lost if
+the process dies. From that point on, `BackgroundAgentManager`
 owns checkpoints, retries, and pauses — so runs waiting in `awaiting_approval`
 or `awaiting_budget` never trigger spurious Redis pending reclaims.
 
@@ -340,7 +343,7 @@ async def main():
         system_instruction="Triage production incidents concisely. Answer in plain text.",
         model_config={"provider": "openai", "model": "gpt-5.4-mini"},
     )
-    manager = BackgroundAgentManager()
+    manager = BackgroundAgentManager(task_store="redis")
     await manager.start()
     await manager.register_agent("incident-steward", agent)
     await manager.register_task(
@@ -389,8 +392,10 @@ asyncio.run(main())
 
 <Tip>
 Every event is deduplicated on `(task_id, f"event:{event.id}")` across all four
-background task stores (`in_memory`, `sql`, `redis`, `mongodb`), so Redis
-redeliveries never launch a duplicate governed run.
+background task stores (`in_memory`, `sql`, `redis`, `mongodb`), so a Redis
+redelivery returns the existing run. The in-memory store forgets this when the
+process stops. Set a stable `id` yourself if a producer may publish twice: the
+default is a random one.
 </Tip>
 
 ### Trigger and bridge reference
@@ -408,7 +413,7 @@ redeliveries never launch a duplicate governed run.
     | `payload` | `Any` | required | Event body (string, JSON object, or list). |
     | `correlation_id` | `str \| None` | `None` | End-to-end correlation ID across services. |
     | `causation_id` | `str \| None` | `None` | Upstream event or command ID that caused this event. |
-    | `tenant_id` | `str \| None` | `None` | Tenant ID for multi-tenant attribution and isolation. |
+    | `tenant_id` | `str \| None` | `None` | Tenant ID, recorded on the run and its trace. It does not isolate tenants. |
     | `source` | `str \| None` | `None` | Originating service or producer name. |
     | `created_at` | `datetime` | current UTC time | Event creation timestamp. |
     | `delivery_attempts` | `int` | `1` (`>= 1`) | Observed delivery count; incremented automatically on reclaimed retries. |
@@ -477,6 +482,10 @@ redeliveries never launch a duplicate governed run.
     `{dlq_prefix}:{group}` and `XACK` the entry. Any other exception leaves the
     entry pending in the PEL for reclaim and retry up to `max_retries` before
     writing a `DeadLetterRecord` and acknowledging it.
+
+    If Redis restarts or drops the connection, the consumer loop can stop and
+    does not reconnect by itself. Watch for that, and call `subscribe` again or
+    restart the process.
 
     | `DeadLetterRecord` field | Type | Description |
     |---|---|---|

@@ -310,7 +310,7 @@ def test_background_docs_include_durable_backend_selection_guidance():
     ]
     expected = {
         "Use SQL for local durability with",
-        "PostgreSQL or MySQL when several processes share one store",
+        "PostgreSQL when several processes share one store",
         "Use Redis when your deployment already operates",
         "MongoDB is your durable operational store",
     }

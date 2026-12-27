@@ -166,8 +166,7 @@ Durability turns a single-process loop into recoverable infrastructure:
 - **Per-tool WAL Checkpoints & Optimistic Locking** (`core/runs.py`,
   `core/memory_store/`): Writes versioned run records to SQLite, PostgreSQL,
   Redis, or MongoDB before (`started`) and after (`completed`) each tool call,
-  with heartbeat leases so another process can safely resume crashed runs
-  without duplicating non-idempotent side effects.
+  with heartbeat leases so another process can resume a crashed run. The runtime does not re-run an interrupted non-idempotent call; it tells the model the outcome is unknown. The model can still ask for it again, so put an approval rule or an idempotency key on calls that must not repeat.
 - **Background Workers & Reflection** (`background/`): Schedules and executes
   durable recurring or queued runs (`BackgroundAgentManager`) — including
   nightly `ReflectionWorker` consolidation — with worker leases and
@@ -187,9 +186,7 @@ Every run emits structured, inspectable evidence by default:
   spans and events per run, linking paused/resumed segments via
   `get_run_trajectory(run_id)` and nesting sub-agent runs via
   `get_trace_family(...)`.
-- **Outcomes & Training Records** (`core/telemetry/`): Attaches ground-truth
-  outcomes to runs and exports redacted trajectories into SFT, DPO, and RL
-  training datasets.
+- **Outcomes & Training Records** (`core/telemetry/`): Attaches outcomes to runs and returns each finished run as one redacted record (`training_records()`) that you can turn into a training dataset.
 - **Exporters & Benchmarks** (`core/telemetry/`, `harbor/`): Ships traces to
   OTLP, LangSmith, Opik, and JSONL files, and integrates natively with
   Harbor / Terminal-Bench (`omnicoreagent harbor`) for reproducible evaluation.
@@ -210,10 +207,8 @@ independently:
 
 - **Complete mediation:** Every tool, sandbox command, bridge transfer, and
   delegation passes through the Control layer when governance is enabled.
-- **Write-ahead durability:** Non-idempotent tool calls are recorded before
-  dispatch and never silently re-executed after a crash.
-- **Observation boundary:** Raw tool outputs never enter model context directly;
-  they pass through guardrail screening and artifact offloading first.
+- **Write-ahead record:** Tool calls are recorded before dispatch. With a durable store, the runtime itself does not re-run an interrupted non-idempotent call after a crash.
+- **Observation boundary:** By default, tool outputs are screened by the guardrail (results over 10,000 characters are flagged, not analysed), and large ones are offloaded, except those of the workspace and artifact tools.
 - **Workspace vs. memory separation:** Conversation/run records live in the
   memory router; files, artifacts, `MEMORY.md`, and worker outputs live in
   workspace storage.

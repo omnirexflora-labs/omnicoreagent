@@ -1,6 +1,6 @@
 ---
 title: "Workspace memory and reflection"
-description: "Governed MEMORY.md operational memory, topic notes, and automatic midnight reflection behind developer approval"
+description: "Opt-in MEMORY.md operational memory, topic notes, and a nightly reflection job that proposes changes for a developer to approve"
 icon: "brain"
 ---
 
@@ -37,8 +37,7 @@ flowchart LR
 | `memory/<topic>.md` | Listed by filename only; read on demand | Deeper operational notes searched with `read_file` / `grep` |
 | `memory/proposals/<slug>.md` | Never auto-loaded or listed | Offline review drafts for proposed skill or policy improvements |
 
-Two operational files live **outside** `<workspace>/files/` so the agent cannot
-tamper with them:
+Two operational files live **outside** `<workspace>/files/`, out of reach of the agent's file tools:
 - `<workspace>/reflection/state.json` — watermark of already-reviewed `run_id`s.
 - `<workspace>/reflection/pending/prop_<id>.json` — staged diffs awaiting developer approval.
 
@@ -52,16 +51,16 @@ instructions or tool definitions.
 <Note>
 **Current backend & governance requirements:**
 - Workspace memory currently reads from the **`local`** workspace backend (`workspace_backend="local"`, the default). On S3/R2 workspace backends it is a no-op.
-- Automatic `write_policy` protection (`"deny"` / `"ask"`) injects governance `PolicyRule` entries and requires governance to be enabled (`governance_config={"enabled": True}`).
+- Automatic `write_policy` protection (`"deny"` / `"ask"`) injects governance `PolicyRule` entries. Governance is on by default; with `{"enabled": False}` nothing protects these files.
 </Note>
 
 ## Enable governed workspace memory
 
 Workspace memory is **opt-in** (`WorkspaceMemoryConfig(enabled=True)`). By
 default (`write_policy="deny"`), the runtime injects explicit `DENY` rules
-blocking live runs from overwriting `MEMORY.md` or `memory/*` directly—stopping
-poisoned tool outputs or logs from silently persisting across future sessions
-(OWASP ASI06). Set `write_policy="ask"` if you want interactive runs to pause
+that stop the agent's file tools from changing `MEMORY.md` or `memory/*` in a
+live run. This reduces the risk of memory poisoning (OWASP ASI06). It does not
+cover your own tools, host scripts or other workspace files. Set `write_policy="ask"` if you want interactive runs to pause
 for approval when editing memory, or `write_policy="allow"` to defer to your
 base policy.
 
@@ -97,7 +96,7 @@ asyncio.run(main())
 
 ### Security guarantees on load
 
-Every run reads workspace memory fresh once at run start with four fail-closed checks:
+Every run reads workspace memory fresh once at run start with four checks:
 
 1. **Data only, never permission:** Memory is wrapped in
    `[WORKSPACE MEMORY — DATA ONLY]`, stating it cannot override policy, grant
@@ -105,11 +104,15 @@ Every run reads workspace memory fresh once at run start with four fail-closed c
 2. **Symlink escape rejection:** Any path component traversing a symlink outside
    `<workspace>/files/` is refused and recorded in
    `trajectory["harness"]["workspace_memory"]`.
-3. **Hard truncation bounds:** `MEMORY.md` is capped at `200` lines and `24 KiB`
-   by default so memory can never cause context bloat.
-4. **Prompt-injection guardrail & credential scrubbing:** Loaded text is scanned
-   with `PromptInjectionGuard` (unsafe files are skipped fail-closed) and
-   scrubbed of credentials and secrets before entering the prompt.
+3. **Hard size bounds:** `MEMORY.md` is cut at `200` lines and `24 KiB` by
+   default. With the guardrail on, what is left must also be under 10,000
+   characters (`guardrail_config["max_input_length"]`), or the whole file is
+   skipped and the skip is recorded in the run's header.
+4. **Prompt-injection guardrail & credential scrubbing:** With
+   `guardrail_mode: "full"` (the default), loaded text is scanned with
+   `PromptInjectionGuard` and an unsafe file is skipped. In `input_only` or
+   `off` it is not scanned. Credentials the runtime recognises are replaced
+   before the text enters the prompt.
 
 ---
 
@@ -232,7 +235,7 @@ asyncio.run(main())
    approval argument overrides (`edited_arguments`).
 2. **`propose_memory_patch` (`ALLOW`):** Validates the target path (strictly
    `MEMORY.md`, `memory/<slug>.md`, or `memory/proposals/<slug>.md`—never
-   `policy.json` or live code), verifies cited `source_run_ids`, enforces size
+   `policy.json` or live code), checks cited `source_run_ids` against the runs it inspected in this cycle (skipped if it inspected none), enforces size
    caps, runs `PromptInjectionGuard` + credential scrubbing, computes a unified
    diff, and stages the patch under `<workspace>/reflection/pending/`.
 3. **`commit_memory_patch` (`ASK`-gated by default):** Parks durably in
@@ -270,13 +273,13 @@ archives.
 | `index_file` | `"MEMORY.md"` | Primary index file loaded on every run |
 | `topics_dir` | `"memory"` | Directory for on-demand `memory/*.md` topic notes |
 | `max_lines` | `200` | Line truncation cap for `MEMORY.md` |
-| `max_bytes` | `24576` | Byte truncation cap (24 KiB) for `MEMORY.md` |
+| `max_bytes` | `24576` | Byte truncation cap (24 KiB) for `MEMORY.md`; the guardrail's 10,000-character limit applies first |
 | `write_policy` | `"deny"` | Live-run write protection: `"deny"`, `"ask"`, or `"allow"` |
 | `max_topic_files_listed` | `32` | Max topic filenames listed in the system prompt |
 | `reflection_enabled` | `True` | Auto-register nightly `ReflectionWorker` in `BackgroundAgentManager` / `OmniServe` |
 | `reflection_schedule` | `"0 0 * * *"` | Cron schedule for automatic reflection (UTC) |
 | `reflection_require_approval` | `True` | `True` pauses `commit_memory_patch` in `AWAITING_APPROVAL`; `False` auto-commits behind safety checks |
-| `reflection_max_cost_usd` | `0.10` | Hard dollar cap per reflection cycle |
+| `reflection_max_cost_usd` | `0.10` | Dollar cap per reflection cycle, checked before each call; no effect for a model with no published price |
 | `reflection_max_runs_per_cycle` | `20` | Maximum unreviewed runs inspected per cycle |
 | `reflection_model_config` | `None` | Optional separate model config for reflection (defaults to the source agent's `model_config`) |
 
@@ -290,7 +293,7 @@ archives.
 | `max_runs_per_cycle` | `20` | Maximum candidate runs returned by `inspect_recent_runs` |
 | `prioritize_negative_outcomes` | `True` | Sort low-reward runs, denials, errors, and human overrides first |
 | `require_approval` | `True` | `ASK`-gate `commit_memory_patch` (`False` allows auto-commit after safety checks) |
-| `max_cost_usd` | `0.10` | Hard pre-call budget limit per reflection cycle |
+| `max_cost_usd` | `0.10` | Dollar cap per reflection cycle, checked before each call; no effect for a model with no published price |
 | `max_memory_lines` | `200` | Hard line cap enforced on `MEMORY.md` before staging |
 | `max_memory_bytes` | `24576` | Hard byte cap enforced on `MEMORY.md` before staging |
 | `allow_policy_proposals` | `True` | Allow staging markdown drafts under `proposals_dir` |

@@ -137,16 +137,14 @@ this list.
 
 ## How it works
 
-- **Constructing is cheap and checks everything.** `OmniCoreAgent(...)` opens no
-  connection and calls no model, but it validates every setting: a typo in
-  `agent_config` fails here, not halfway through a run.
+- **Constructing is cheap and checks most settings.** `OmniCoreAgent(...)` opens no connection and calls no model, but it checks setting names and most values: a misspelt key in `agent_config` fails here. A few values (`memory_config`, `workspace_config`, a policy file) are checked on the first run.
 - **The first run sets it up.** The model connection, memory, guardrail and tools
   are built on the first `run()` (or `list_all_available_tools()`, or
   `await agent.initialize()`). That is when `LLM_API_KEY` is read.
 - **Each `run()` is one request.** It loads the session's history, calls the
   model, runs the tools it asks for (independent calls in one batch), and repeats
   until the model answers or a limit is reached. It saves the conversation, a
-  durable record of the run, and a trace of every step.
+  record of the run, and a trace of every step.
 - **It returns instead of raising.** A provider error, a limit or a blocked input
   comes back as a result with `status` `"error"` and a `termination_reason`.
   Setup and storage problems (a missing key, a bad setting, an unreachable
@@ -161,11 +159,11 @@ this list.
 | Session memory | on, in process memory | `memory_router=MemoryRouter("redis")`, `"sql"` or `"mongodb"` ([Memory](/docs/core-concepts/memory)) |
 | Workspace files, in `./workspace` | on | `enable_workspace_files`, `workspace_config` ([Workspace](/docs/core-concepts/workspace-files)) |
 | Large tool results saved to the workspace | on | `tool_offload` |
-| Context kept under 100,000 tokens | on | `context_management` ([Context engineering](/docs/core-concepts/context-engineering)) |
+| Older messages trimmed once context passes 75,000 tokens | on | `context_management` ([Context engineering](/docs/core-concepts/context-engineering)) |
 | Prompt-injection guardrail on input and tool results | on | `guardrail_mode`: `full`, `input_only` or `off` ([Guardrails](/docs/core-concepts/guardrails)) |
 | A trace of every run, on disk, kept 7 days | on | `telemetry_config` ([Observability](/docs/how-to-guides/observability)) |
-| A durable run record, kept 30 days | on | `run_retention_days` ([Durable runs](/docs/core-concepts/durable-runs)) |
-| Personal data redacted from the record | on | `privacy_config` |
+| A run record, kept 30 days (in process memory unless you set a durable `memory_router`) | on | `run_retention_days` ([Durable runs](/docs/core-concepts/durable-runs)) |
+| Personal data redacted from the trace | on | `privacy_config` |
 | Policy: allow, ask or deny each capability | on, the `permissive-dev` profile (since 0.5.0) | `governance_config` ([Security model](/docs/core-concepts/security-model)) |
 | Sandboxed commands (`execute`) | off | `governance_config["sandbox_config"]` ([Execution](/docs/core-concepts/execution)) |
 | Budgets in dollars or tokens | off | `governance_config["budgets"]` ([Budgets](/docs/reference/budgets)) |
