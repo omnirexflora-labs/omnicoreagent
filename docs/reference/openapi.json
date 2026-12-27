@@ -3789,7 +3789,7 @@
     },
     "/prometheus": {
       "get": {
-        "description": "OmniServe HTTP request metrics in Prometheus text format.",
+        "description": "Request, run, model, budget, approval and admission metrics in Prometheus text format.",
         "operationId": "prometheus_metrics_prometheus_get",
         "responses": {
           "200": {
@@ -4505,7 +4505,7 @@
     },
     "/runs/{run_id}/steer": {
       "post": {
-        "description": "Send a message to a running, waiting, or interrupted run; it arrives as a user message at the run's next step boundary. The injection guardrail checks it first (422 when blocked).",
+        "description": "Send a message to a run that is running, interrupted or waiting for an approval; it arrives as a user message at the run's next step boundary. The injection guardrail checks it first (422 when blocked).",
         "operationId": "steer_run_runs__run_id__steer_post",
         "parameters": [
           {

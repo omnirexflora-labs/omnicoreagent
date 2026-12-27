@@ -27,7 +27,7 @@ from omnicoreagent import OmniCoreAgent
 | `telemetry_store` | `None` | A trace store to use instead of the built-in one, for example one shared by several agents. |
 | `telemetry_recorder` | `None` | A recorder to use instead of the built-in one. |
 | `telemetry_stream` | `None` | A stream of telemetry events to publish to. |
-| `telemetry_exporters` | `None` | Where traces are exported as they finish: OTLP, LangSmith, Opik or JSONL exporters. |
+| `telemetry_exporters` | `None` | Where traces are exported as they finish: OTLP, LangSmith, Opik, JSONL or ATIF v2.0 exporters. |
 | `prompt_builder` | `None` | Replaces how the system prompt is assembled. |
 | `debug` | `False` | Log each step in detail. |
 | `telemetry_config` | `None` | What a trace records, where, and for how long (see Telemetry settings). |
@@ -384,7 +384,7 @@ Decide an approval a run is waiting for.
 async def resume(run_id: str, on_event: Any = None, *, trigger: str = 'explicit') -> Dict[str, Any]: ...
 ```
 
-Continue a run: one waiting for approval once every approval is decided (see `resolve_approval`), or one whose process stopped (its heartbeat is older than `run_lease_seconds`). Completed tool calls never run again.
+Continue a run: one waiting for approval once every approval is decided (see `resolve_approval`), or one whose process stopped (its heartbeat is older than `run_lease_seconds`), or one that was interrupted, timed out, or had its budget decided. A call whose result was saved is not run again; one whose result was lost runs again only if its tool is idempotent.
 
 `trigger` says who resumed it, for the run's trace and the `omniserve_runs_resumed_total` metric: a person or client (`explicit`), or the background supervisor retrying (`background_retry`).
 
@@ -394,7 +394,7 @@ Continue a run: one waiting for approval once every approval is decided (see `re
 async def resume_claimed(claim: Dict[str, Any], on_event: Any = None) -> Dict[str, Any]: ...
 ```
 
-Continue a run `claim_orphaned_runs` returned, with the same durable rules as `resume`: completed calls never run again, and a call that did not finish becomes `unknown_outcome` unless its tool is idempotent.
+Continue a run `claim_orphaned_runs` returned, with the same durable rules as `resume`: a call whose result was saved is not run again, and one that did not finish, or whose result was lost, is reported as `unknown_outcome` unless its tool is idempotent.
 
 ### `run`
 
@@ -410,9 +410,9 @@ Run the agent with a query and optional session ID.
 async def steer(run_id: str, message: str, *, sender: Optional[str] = None) -> Dict[str, Any]: ...
 ```
 
-Send a message to a run; it arrives as a user message at the run's next step boundary (or when a waiting or interrupted run resumes).
+Send a message to a run; it arrives as a user message at the run's next step boundary (or when a run that is interrupted or waiting for an approval resumes). A run waiting for a budget cannot be steered.
 
-The message is user input: the injection guardrail checks it first, and a blocked message is never queued.
+The message is user input: an initialized agent checks it with the injection guardrail first, and a blocked message is never queued. A process that only steers must call `await agent.initialize()` first, or the message is queued unchecked.
 
 ### `stream`
 

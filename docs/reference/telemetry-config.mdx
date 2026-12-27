@@ -12,8 +12,8 @@ Everything `OmniCoreAgent(telemetry_config={...})` takes: what a trace records, 
 
 | Setting | Type | Default | What it does |
 |---|---|---|---|
-| `storage` | `str` | `"auto"` | `auto` (like `jsonl`) keeps every trace on local disk, in telemetry/traces.jsonl under the workspace directory (./workspace unless configured), even when the workspace itself is S3 or R2. `memory` keeps them in this process only. No external exporter is required. |
-| `storage_path` | `str \| None` | `None` | Where the jsonl store writes; None is telemetry/traces.jsonl in the workspace. |
+| `storage` | `str` | `"auto"` | `auto` (like `jsonl`) keeps every trace on local disk under telemetry/ in the workspace directory (./workspace unless configured), even when the workspace itself is S3 or R2: a log, traces.jsonl, and an archive of finished traces, traces-archive/. `memory` keeps them in this process only. No external exporter is required. |
+| `storage_path` | `str \| None` | `None` | Where the jsonl store writes its log; None is telemetry/traces.jsonl in the workspace. The archive of finished traces is a directory beside it. |
 | `retention_days` | `int \| None` | `7` | Finished traces older than this are pruned automatically, and so is a trace still running with no activity for this long (its process died; reported as abandoned). `None` keeps every trace. Agents in one process that share a store (the same file) must give the same value: the second one is refused when it opens the store, naming both. |
 | `payload_retention_days` | `int \| None` | `7` | The same for offloaded payloads, on their own window; a payload a kept trace still refers to is never pruned. |
 | `memory_max_traces` | `int \| None` | `1000` | Upper bound on finished traces kept by an in-memory store. |

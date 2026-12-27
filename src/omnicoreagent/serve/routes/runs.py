@@ -365,7 +365,7 @@ def create_runs_router() -> APIRouter:
         "/runs/{run_id}/steer",
         summary="Steer a run",
         description=(
-            "Send a message to a running, waiting, or interrupted run; it arrives "
+            "Send a message to a run that is running, interrupted or waiting for an approval; it arrives "
             "as a user message at the run's next step boundary. The injection "
             "guardrail checks it first (422 when blocked)."
         ),

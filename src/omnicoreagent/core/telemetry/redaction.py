@@ -40,12 +40,14 @@ class TelemetryPayloadError(RuntimeError):
 
 @dataclass
 class TelemetryConfig:
-    # ``auto`` (like ``jsonl``) keeps every trace on local disk, in
-    # telemetry/traces.jsonl under the workspace directory (./workspace unless
-    # configured), even when the workspace itself is S3 or R2. ``memory``
+    # ``auto`` (like ``jsonl``) keeps every trace on local disk under
+    # telemetry/ in the workspace directory (./workspace unless configured),
+    # even when the workspace itself is S3 or R2: a log, traces.jsonl, and an
+    # archive of finished traces, traces-archive/. ``memory``
     # keeps them in this process only. No external exporter is required.
     storage: str = "auto"
-    # Where the jsonl store writes; None is telemetry/traces.jsonl in the workspace.
+    # Where the jsonl store writes its log; None is telemetry/traces.jsonl in the
+    # workspace. The archive of finished traces is a directory beside it.
     storage_path: str | None = None
     # Finished traces older than this are pruned automatically, and so is a
     # trace still running with no activity for this long (its process died;

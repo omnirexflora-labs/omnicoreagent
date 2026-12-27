@@ -59,7 +59,7 @@ Run one instruction unattended and exit with its terminal state.
 | `--budget-mode` | stop \| deny | `stop` | stop: exit when a budget runs out; deny: end the run cleanly. |
 | `--timeout` | float |  | Deadline in seconds for the whole run. |
 | `--max-approval-rounds` | integer | `20` | Most pause-and-resume cycles before giving up. |
-| `--output-dir, -o` | text |  | Write result.json and trajectory.json here. |
+| `--output-dir, -o` | text |  | Write result.json, trajectory.json and the ATIF v2.0 files (trajectory.atif-e.jsonl, trajectory.atif.jsonl, blobs/) here. |
 | `--json` | flag |  | Print result.json to stdout. |
 
 ## `omniserve config`
@@ -80,7 +80,8 @@ Example:
 Generate a Dockerfile for deploying your agent.
 
 Works both locally and on cloud platforms (Cloud Run, AWS Fargate, Railway).
-- Copies all files into the image
+- Copies the project into the image, except what the .dockerignore it writes
+  leaves out (.env files, keys, virtual environments, the workspace)
 - Uses environment variables for configuration
 
 Example:
@@ -100,7 +101,7 @@ Example:
 
 | Option | Takes | Default | What it does |
 |---|---|---|---|
-| `--provider, -p` | text | `openai` | LLM provider (openai, gemini, anthropic) |
+| `--provider, -p` | text | `openai` | LLM provider (openai, anthropic, gemini, groq, mistral, deepseek, openrouter, azure, ollama) |
 | `--model, -m` | text | `gpt-5.4-mini` | Model name |
 | `--name, -n` | text | `QuickAgent` | Agent name |
 | `--instruction, -i` | text | `You are a helpful AI assistant.` | System instruction |

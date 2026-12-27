@@ -26,7 +26,7 @@ from fastapi import Request
 # to 3 s a call, Postgres, one process on a 2-CPU cap, limit lifted). Throughput
 # was 5.1/s at 24 users, 5.5/s at 32 and 5.4/s at 48, then fell to 5.0/s at 64
 # while p95 climbed from 8.9 s to 22.8 s. At 24 the process gave about 93% of
-# its peak with p95 within 16% of idle. The process used about 1.1 cores: one
+# its peak, with p95 at 8.9 s against 7.5 s at 8 users. The process used about 1.1 cores: one
 # event loop cannot use a second core, so the number is per process and does
 # not grow with the CPU count. More CPUs means more processes behind a load
 # balancer (two 1-CPU replicas peaked at 9.4/s, 1.7x one process).

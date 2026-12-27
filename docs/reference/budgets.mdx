@@ -43,7 +43,7 @@ Scopes: `request`, `session`, `agent`, `application`.
 
 | Meter | Counts |
 |---|---|
-| `model_cost_usd` | Dollars spent on model calls, priced from the provider's published rates. Each call's price is held before it is made. |
+| `model_cost_usd` | Dollars spent on model calls, priced from LiteLLM's price table. Each call's estimated price is held before it is made. A model with no price there is not covered: use `model_tokens` or `model_calls`. |
 | `model_tokens` | Tokens in and out of model calls. |
 | `model_calls` | Model calls. |
 | `tool_calls` | Tool calls, counted once, when each runs (a call waiting for approval is not counted until it does). |
@@ -74,7 +74,7 @@ What one meter may reach in one scope, and what happens at the wall.
 
 ## When a budget runs out
 
-A run that would go over a `pause` limit stops **before** the call and returns
+A run stops **before** a call that would go over a `pause` limit (for `model_tokens` and `sandbox_seconds`, which are known only afterwards, before the next one) and returns
 `status: "awaiting_budget"` with `budget_request`: the budget, what is spent, what
 the call needs, and the shortfall. Then:
 

@@ -259,7 +259,9 @@ class AgentConfig:
     code_mode: dict[str, Any] = field(default_factory=dict)
     # A project's own instructions for the agent (AGENTS.md), by path.
     agents_md: dict[str, Any] = field(default_factory=dict)
-    # Governed workspace-native operational memory (MEMORY.md, memory/*.md) and automatic nightly reflection.
+    # Governed operational memory in the workspace (MEMORY.md, memory/*.md). Off
+    # unless {"enabled": True}; local workspaces only. Nightly reflection runs when
+    # the agent is served by OmniServe or registered with a started BackgroundAgentManager.
     workspace_memory: dict[str, Any] = field(default_factory=dict)
     # How much of a session's earlier history a new run is given. mode
     # "sliding_window" keeps the last `value` messages; "token_budget" keeps
