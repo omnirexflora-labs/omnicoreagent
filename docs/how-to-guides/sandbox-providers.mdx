@@ -64,8 +64,8 @@ otherwise. What each provider can keep:
 | `docker` | Yes, `network_mode="none"` | Yes, `bridge` | Refused when the agent is built | Not needed: Docker enforces it |
 | `e2b` | Asked of E2B | Yes | Refused when the agent is built | Yes |
 | `daytona` | Asked of Daytona | Yes | Refused when the agent is built (below) | Yes |
-| `modal` | Yes, `block_network` | Yes | Yes, Modal's domain allowlist | No |
-| `vercel` | Yes, `deny-all` | Yes, `allow-all` | Refused when the agent is built | No |
+| `modal` | Yes, `block_network` | Yes | Yes, Modal's domain allowlist | Yes (not run live for this page) |
+| `vercel` | Yes, `deny-all` | Yes, `allow-all` | Refused when the agent is built | Yes (not run live for this page) |
 | `http` | Your service must keep it or refuse | ← | ← | Your service's job |
 | `local` | Refused: it cannot | Required | Refused | — |
 
@@ -220,11 +220,8 @@ agent_config = {
 }
 ```
 
-Each run gets an ephemeral sandbox, deleted when the run ends. Measured here:
-the default image (`python:3.12-slim`) gave Debian 13 and Python 3.12.14,
-commands ran as root, and a sandbox took 48 to 84 seconds to start. Daytona
-returns a command's output as one stream: `stdout` holds everything and
-`stderr` is empty.
+Each run gets an ephemeral sandbox, deleted when the run ends. Measured in September 2026 with the previous Daytona SDK: the default image gave Debian 13 and Python 3.12.14, commands ran as root, and a sandbox took 48 to 84 seconds to start. Not measured again since the move to SDK v2. `stdout` and `stderr` come back
+separately.
 
 `allowed_hosts` is refused when the agent is built: Daytona's allow list takes
 IP ranges, not host names. Use `"deny"` or `"allow"` on Daytona. (In 0.4.1 it
@@ -259,12 +256,13 @@ Modal is the built-in provider that keeps a host allowlist: the hosts are
 passed as Modal's `outbound_domain_allowlist`. Each allowed host is its own
 `sandbox.network.configure` question, so a policy can allow some hosts and ask
 about the rest. Sandboxes run in a Modal app named `omnicoreagent-sandbox`
-(created if missing). There is no from-inside network check for Modal.
+(created if missing). A new Modal sandbox is checked from inside, as E2B and Daytona are.
 
 | Option | Default | What it does |
 |---|---|---|
 | `image` | `python:3.12-slim` | Pulled from a registry; a manifest's `image` wins |
 | `app_name` | `"omnicoreagent-sandbox"` | The Modal app the sandboxes belong to |
+| `verify_network_isolation` | `True` | The no-network check above |
 | `timeout_seconds` | `600` | The sandbox's lifetime |
 | `max_output_bytes` | `1000000` | Output kept per stream |
 
@@ -283,13 +281,14 @@ agent_config = {
 }
 ```
 
-The network is `deny-all` or `allow-all`; a host allowlist is refused. There is
-no from-inside network check for Vercel.
+The network is `deny-all` or `allow-all`; a host allowlist is refused. A sandbox
+that must have no network is checked from inside, as on E2B.
 
 | Option | Default | What it does |
 |---|---|---|
 | `image` | Vercel's default | A manifest's `image` wins |
 | `project_id` | Vercel's environment (`VERCEL_PROJECT_ID`) | The project the sandbox belongs to |
+| `verify_network_isolation` | `True` | The no-network check above |
 | `timeout_seconds` | `600` | The sandbox's execution time limit |
 | `max_output_bytes` | `1000000` | Output kept per stream |
 
@@ -406,8 +405,7 @@ ask. A deny rule always wins over an allow, so this cannot be done from
 that leaves the network at its default (none), or no manifest at all, is refused when the agent is built,
 as are an image, a workspace mount, CPU, memory or GPU limits, a sandbox lifetime, and secret references.
 
-**What it enforces.** Each command's time limit (the command and everything it
-started are killed); the output cap; the host environment is not passed, only
+**What it enforces.** Each command's time limit (the command's process group is killed; a process that detaches itself, or one left in the background by a command that finished, keeps running); the output cap; the host environment is not passed, only
 `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR` and `TZ`
 plus the manifest's plain environment. Files are another matter: a command can
 read whatever your user can, including credential files. Workspace files are

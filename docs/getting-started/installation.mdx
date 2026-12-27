@@ -46,14 +46,14 @@ durable run records, and local telemetry. Add optional extras as needed:
 | `mongodb` | MongoDB async (`motor`) and sync (`pymongo`) drivers for session memory and task stores |
 | `s3` | AWS S3 and Cloudflare R2 workspace and telemetry payload storage (`boto3`) |
 | `serve` | OmniServe REST and SSE API server (`fastapi`, `uvicorn`, `python-multipart`) |
-| `tokenizer` | Exact token counting for context windows and budget estimates (`tiktoken`) |
+| `tokenizer` | Token counts from `tiktoken` for context windows and budget estimates, instead of an estimate from the word count |
 | `otel` | OpenTelemetry OTLP/HTTP trace export (`opentelemetry-api`, `opentelemetry-sdk`, OTLP exporter) |
 | `langsmith` | LangSmith trace export over OTLP/HTTP |
 | `opik` | Comet Opik trace export over OTLP/HTTP |
 | `codemode` | Code Mode (`run_code`): model-written Python calling your tools inside Monty 1.x (`pydantic-monty>=1.0.0,<2`) |
 | `docker` | Local Docker sandboxes for the `execute` tool (`docker>=7.2.0`) |
 | `e2b`, `modal`, `daytona`, `vercel` | Hosted sandboxes for `execute` (`e2b`, `modal`, `daytona>=2.0.0,<3`, `vercel-sandbox`) |
-| `harbor` | Harbor and Terminal-Bench benchmark adapter (`omnicoreagent harbor`, `harbor>=0.28.0`) |
+| `harbor` | Harbor and Terminal-Bench benchmark adapter (`omnicoreagent harbor`, harbor>=0.31.0) |
 | `examples` | Extra libraries used by some cookbook recipes (`markdown`, `matplotlib`, `numpy`, `pillow`, `requests`) |
 | `all` | Every extra above except `harbor` |
 
@@ -89,7 +89,7 @@ omnicoreagent --version
 ```
 
 ```text
-omnicoreagent, version 0.7.0
+omnicoreagent, version 0.8.0
 ```
 
 These docs describe the current Python 3.12–3.14 runtime. See
@@ -140,8 +140,7 @@ These docs describe the current Python 3.12–3.14 runtime. See
   </Accordion>
 
   <Accordion title="ImportError for an optional backend">
-    When an optional integration is used without its extra, OmniCoreAgent raises
-    an `ImportError` naming the exact extra to install:
+    When an optional integration is used without its extra, the error (usually an `ImportError`) names the extra to install:
 
     ```bash
     pip install "omnicoreagent[redis]"
@@ -172,8 +171,7 @@ These docs describe the current Python 3.12–3.14 runtime. See
 
 <CardGroup cols={3}>
   <Card title="Quickstart" icon="bolt" href="/docs/getting-started/quickstart">
-    Run a governed, checkpointed agent with approval override and trajectory in
-    two minutes.
+    Run a governed, checkpointed agent with approval override and trajectory.
   </Card>
   <Card title="Core Concepts" icon="brain" href="/docs/core-concepts/overview">
     Explore policies, durable runs, workspace memory, tools, and MCP.

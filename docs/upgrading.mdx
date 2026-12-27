@@ -1,20 +1,18 @@
 ---
 title: Upgrading
-description: 'From 0.3 to 0.4, 0.4 to 0.5.0, 0.5 to 0.6.0, and 0.6 to 0.7.0: what runs unchanged, what was removed, and the defaults and schemas that changed'
+description: 'From 0.3 to 0.4, and each later release up to 0.8.0: what runs unchanged, what was removed, and the defaults and schemas that changed'
 icon: 'arrow-up-right-dots'
 ---
 
 # Upgrading
 
 Coming from 0.3, start here: sections 1 to 5 cover 0.3 to 0.4. Each later
-release has its own section below them, through *From 0.5 to 0.6.0* and
-*From 0.6 to 0.7.0*.
+release that changes behaviour has its own section below them.
 
 Most 0.3 code runs on 0.4 unchanged: an agent built from a name, an
 instruction, a model, local tools and MCP servers, `run()` and its result,
-sessions, memory, and the OmniServe routes. What changed is listed below, all
-of it measured: the public surface of 0.3.8 was installed next to 0.4 and
-compared name by name, setting by setting and route by route.
+sessions, memory, and the OmniServe routes. What changed is listed below, from
+comparing 0.3.8 with 0.4.
 
 <Warning>
 **On 0.3.9?** That release cannot build an agent: it was published without one
@@ -35,8 +33,8 @@ python --version
 pip show omnicoreagent | head -2
 ```
 
-The `omnicoreagent` command is new in 0.4; if `omnicoreagent --version` is not
-found, the upgrade did not happen.
+`omnicoreagent --version` prints the version from 0.4 on. If it is not found, or
+fails with an error, the upgrade did not happen.
 
 ## 2. What runs unchanged
 
@@ -48,13 +46,23 @@ found, the upgrade did not happen.
 | `mcp_tools` | `stdio`, `sse` and `streamable_http` servers, `headers`, `timeout`, `sse_read_timeout`, `auth`. |
 | `agent_config` | Every 0.3.8 key but `memory_tool_backend` (see below). |
 | `ToolRegistry`, `@tools.register_tool(...)` | Unchanged; `idempotent=True` is new. |
-| `MemoryRouter` and its stores | Unchanged. |
+| `MemoryRouter` and its stores | Same calls, but the drivers are extras now: `omnicoreagent[redis]`, `[postgres]` (any SQL store) or `[mongodb]`, and `[s3]` for S3 or R2. |
 | Session methods | `get_session_history`, `clear_session_history`, `generate_session_id`, `get_memory_store_type`, `switch_memory_store`, `get_metrics`. |
-| OmniServe | Every 0.3.8 route. `/run/sync` returns what it did plus `status`, `run_id` and `trace_id`; `response` is `null` while a run waits for an approval. |
+| OmniServe | Every 0.3.8 route, but two things must change: install `omnicoreagent[serve]`, and rename every variable that starts with the old `OMNISERVE` prefix to start with `OMNICOREAGENT_SERVE_`. The old names are ignored without a warning, the one that turns on authentication included, so check that it is still on. `/run/sync` returns what it did plus `status`, `run_id` and `trace_id`; `response` is `null` while a run waits for an approval. |
 
 ## 3. What was removed, and what took its place
 
 <AccordionGroup>
+  <Accordion title="The bundled community tools (omnicoreagent.community)" icon="toolbox">
+    Gone since 0.3.9. Register your own function as a tool, or connect an MCP
+    server.
+  </Accordion>
+
+  <Accordion title="The cencori provider" icon="plug-circle-xmark">
+    Gone. `provider: "cencori"` now fails validation. The nine providers left are
+    in [Models](/docs/how-to-guides/models).
+  </Accordion>
+
   <Accordion title="SequentialAgent, ParallelAgent, RouterAgent" icon="diagram-project">
     The workflow classes are gone; ordinary Python composes runs, and each run
     keeps its own trace.
@@ -126,7 +134,7 @@ found, the upgrade did not happen.
   <Accordion title="BackgroundOmniCoreAgent, BackgroundTaskScheduler, APSchedulerBackend, TaskRegistry" icon="clock">
     `BackgroundAgentManager` remains, rebuilt around tasks and runs kept in a
     task store (memory, SQL, Redis or MongoDB), with leases, retries and cron.
-    It no longer needs APScheduler; the `background` extra is gone.
+    It no longer needs APScheduler.
 
     | 0.3 | 0.4 |
     |---|---|
@@ -167,7 +175,8 @@ An agent built the 0.3 way behaves differently in these ways:
 |---|---|---|---|
 | `max_steps` | 15 | 50 | Real tasks took more than 15 steps. |
 | `tool_call_timeout` | 30 s | 180 s | Commands and builds take longer than 30 s. |
-| `context_management` | off | on (100,000-token budget) | A long run stays under the model's window. |
+| `temperature`, `top_p`, `max_tokens` | 0.5, 0.7, 5000 | not sent (the provider's default) | To keep 0.3's: `model_config={..., "temperature": 0.5, "top_p": 0.7, "max_tokens": 5000}`. |
+| `context_management` | off | on (100,000-token budget) | Older messages are trimmed before a long run fills the model's window. |
 | `tool_offload` | off | on | A large tool result is saved as a file; the model gets a preview. |
 | `guardrail_mode` | off unless `guardrail_config` was set | `full` | Inputs and tool results are screened for prompt injection. `"off"` restores 0.3. |
 | `enable_workspace_files` | — | on, in `./workspace` | The agent has files to work in. |
@@ -206,7 +215,7 @@ Nothing here needs to change for the upgrade; it is what 0.4 adds.
     Commands in Docker, E2B, Daytona, Modal or Vercel, with a network policy.
   </Card>
   <Card title="Durable runs" icon="rotate-right" href="/docs/core-concepts/durable-runs">
-    `resume`, `interrupt`, `steer`: a run survives a crash and a person's pause.
+    `resume`, `interrupt`, `steer`: with a durable store, a run can continue after a crash or a person's pause.
   </Card>
   <Card title="Headless runs and Harbor" icon="terminal" href="/docs/how-to-guides/headless-runs">
     `omnicoreagent run` for CI and evaluations; `omnicoreagent harbor` for Terminal-Bench.
@@ -310,15 +319,22 @@ telemetry file must agree on `retention_days`.
 
 Most 0.6 code runs on 0.7.0 unchanged. Check the Daytona SDK upgrade and the
 bounded `read_artifact` default if you use either feature, then opt into the new
-event-trigger and workspace-memory capabilities when ready.
+event triggers when ready.
 
 | Area | 0.6.x | 0.7.0 | What to do |
 |---|---|---|---|
-| **Daytona sandbox SDK** | Daytona SDK v1 | `DaytonaSandboxRuntime` requires `daytona>=2.0.0,<3` (`client.v2.create`/`delete`, `sandbox.exec`, `sandbox.fs.write_bytes`/`read_bytes`) | Upgrade the extra: `pip install -U "omnicoreagent[daytona]"` (or `uv add "omnicoreagent[daytona]"`) |
+| **Daytona sandbox SDK** | Daytona SDK 0.x (`daytona>=0.214.0`) | `DaytonaSandboxRuntime` requires `daytona>=2.0.0,<3` (`client.v2.create`/`delete`, `sandbox.exec`, `sandbox.fs.write_bytes`/`read_bytes`) | Upgrade the extra: `pip install -U "omnicoreagent[daytona]"` (or `uv add "omnicoreagent[daytona]"`) |
 | **`read_artifact` size ceiling** | Returned full artifact in one call | Defaults to `32,000` characters with `offset` pagination and enforces a hard `64,000`-character ceiling | Update any custom prompts or scripts expecting unbounded single-call artifact reads to pass `offset` |
 | **Native event-driven triggers (`omnicoreagent[events]`)** | Scheduled and manual background runs only | Optional `omnicoreagent.events` package (`RedisStreamTrigger`, `EventRunBridge`, `EventEnvelope`, `TriggerConfig`, `DeadLetterRecord`, `PermanentEventError`) plus idempotent `TriggerType.EVENT` / `BackgroundAgentManager.enqueue_event_run(...)` across all stores | Install `pip install "omnicoreagent[events]"` when subscribing agents to Redis Streams with consumer groups and DLQ |
-| **Workspace memory & `ReflectionWorker`** | Session memory and workspace files only | Opt-in governed `MEMORY.md` + `memory/*.md` (`WorkspaceMemoryConfig(enabled=True)`) with `write_policy="deny"`, size caps (`200` lines / `24 KiB`), injection screening, and automatic midnight `ReflectionWorker` (`0 0 * * *` UTC) behind developer approval | Opt-in only — existing agents are unaffected until you set `workspace_memory=WorkspaceMemoryConfig(enabled=True)` ([Workspace memory](/docs/core-concepts/workspace-memory)) |
 | **Long-loop context truncation & Harbor** | Long tool loops could drop the active user instruction; Harbor containers needed Python 3.12 preinstalled | `AgentLoopContextManager` retains the active user turn during truncation; Harbor raises `tool_offload` thresholds (`8,000` tokens / `32 KB`) and provisions Python 3.12 via `uv` when containers ship Python `<3.12` | Nothing — automatic improvement |
 
-See the full [Changelog](/docs/changelog) for every fix and detail.
+## From 0.7 to 0.8.0
+
+| Area | 0.7.x | 0.8.0 | What to do |
+|---|---|---|---|
+| **Harbor trajectories** | One ATIF v1.8 `trajectory.json` per trial | ATIF v2.0: `trajectory.atif-e.jsonl` and `trajectory.atif.jsonl` | Upgrade the extra (`harbor>=0.31.0`) and read the new files |
+| **MCP calls after a dropped connection** | A call could be sent again after the connection dropped in the middle of it | A call that was in flight is not sent again: it returns `unknown_outcome` | Nothing, unless you relied on the retry |
+| **Workspace memory & `ReflectionWorker`** | Session memory and workspace files only | Opt-in governed `MEMORY.md` + `memory/*.md` (`WorkspaceMemoryConfig(enabled=True)`) with `write_policy="deny"`, size caps (`200` lines / `24 KiB`), injection screening, and automatic midnight `ReflectionWorker` (`0 0 * * *` UTC) behind developer approval | Opt-in only — existing agents are unaffected until you set `workspace_memory=WorkspaceMemoryConfig(enabled=True)` ([Workspace memory](/docs/core-concepts/workspace-memory)) |
+
+See the full [Changelog](/docs/changelog) for the rest.
 

@@ -610,11 +610,11 @@ class BackgroundAgentManager:
         timeout_seconds: float | None = None,
     ) -> BackgroundRun:
         """Queue one run of a task now, optionally with another ``query``. With
-        ``wait``, return when it ends, at ``timeout_seconds``, or when an
-        attempt failed and its retry is scheduled for later: then the run
-        comes back ``queued`` with its ``queued_at``, and a started manager
-        runs the retry when it is due (waiting would hold the caller for the
-        whole backoff). Under the task's overlap policy, a run can come back
+        ``wait``, return when it ends or at ``timeout_seconds``. On a manager
+        that is not started, and with no ``timeout_seconds``, it also returns
+        when an attempt failed and its retry is scheduled for later: the run
+        comes back ``queued`` with its ``queued_at``, for a started manager to
+        run when it is due. A started manager waits through the backoff. Under the task's overlap policy, a run can come back
         ``skipped`` (another run holds the task) instead of ``queued``."""
         task = await self.task_store.get_task(task_id)
         if not task or not task.enabled:
@@ -681,7 +681,9 @@ class BackgroundAgentManager:
         timeout_seconds: float | None = None,
         stream_entry_id: str | None = None,
     ) -> BackgroundRun:
-        """Queue one durable background run for an external event, idempotently.
+        """Queue one background run for an external event, once per event id.
+        The run, and the memory of which events were seen, survive a restart
+        only with a durable ``task_store``.
 
         Works with any event source (Redis Streams, Kafka, SQS, Temporal, HTTP
         webhooks). Repeated deliveries of the same ``(task_id, event.id)``
@@ -842,8 +844,9 @@ class BackgroundAgentManager:
         await self._supervisor.cancel_run(run_id)
 
     async def resume_run(self, run_id: str) -> BackgroundRun:
-        """Queue a run that was waiting for approval, once the approvals are
-        decided (``agent.resolve_approval``). Its next attempt continues the
+        """Queue a run that was waiting for an approval or a budget, once that is
+        decided (``agent.resolve_approval``, ``agent.grant_budget`` or
+        ``agent.deny_budget``). Its next attempt continues the
         same durable run instead of starting over."""
         self._sync_services_config()
         run = await self.task_store.get_run(run_id)

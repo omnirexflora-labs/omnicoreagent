@@ -16,6 +16,9 @@ Specifications are stricter than architecture records. Architecture explains
 the system shape and decisions. A specification defines the contract that code
 must obey.
 
+Some specifications were written before 0.4.0 and have not been updated. Where one
+differs from the code or from `docs/`, the code and `docs/` are right.
+
 Target specifications:
 
 - `background-agents.md`

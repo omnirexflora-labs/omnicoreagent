@@ -13,8 +13,8 @@ HOW TO RUN
 WHAT THIS DEMONSTRATES
 =============================================================================
 
-This example shows how to use OmniServe directly from Python with FULL
-configuration of ALL available options:
+This example shows how to use OmniServe directly from Python with
+explicit configuration of the main options:
 
     ✓ Server: host, port, workers, API prefix
     ✓ Docs: Swagger UI, ReDoc
@@ -137,7 +137,7 @@ Use tools when appropriate.""",
 
 
 # =============================================================================
-# STEP 3: Configure the Server (ALL OPTIONS)
+# STEP 3: Configure the Server (MAIN OPTIONS)
 # =============================================================================
 
 config = OmniServeConfig(
@@ -158,7 +158,7 @@ config = OmniServeConfig(
     # -------------------------------------------------------------------------
     cors_enabled=True,  # OMNICOREAGENT_SERVE_CORS_ENABLED
     cors_origins=["*"],  # OMNICOREAGENT_SERVE_CORS_ORIGINS - comma-separated
-    cors_credentials=True,  # OMNICOREAGENT_SERVE_CORS_CREDENTIALS
+    cors_credentials=False,  # OMNICOREAGENT_SERVE_CORS_CREDENTIALS (needs explicit origins)
     cors_methods=["*"],  # OMNICOREAGENT_SERVE_CORS_METHODS
     cors_headers=["*"],  # OMNICOREAGENT_SERVE_CORS_HEADERS
     # -------------------------------------------------------------------------

@@ -22,7 +22,8 @@ Measured on the steward's server (12 cores, load average 0.5, nothing else
 running) inside the steward image, 200 runs a point. Timings taken on a
 laptop under load are not evidence and are not reported here: the first
 attempt at this matrix was made on one, and it reported 0.9 runs a second
-where an idle machine reports 15.
+where an idle machine reports 15. Measured in September 2026, before 0.4.0; the
+raw output is not in the repository.
 
 Every number below was measured before the fix at the end of this report,
 so the tables are one consistent set; the fix is measured against them.
@@ -133,7 +134,7 @@ number of concurrent runs.
 
 The durable task stores were snapshot stores: every mutation took a lock over
 the whole store, read all of its state, mutated it in memory and wrote all of
-it back. `RedisTaskStore` and `MongoDbTaskStore` still do. So the cost of one
+it back. So the cost of one
 write grew with everything the store had ever kept — and nothing prunes run
 history, so it only ever grew.
 
@@ -143,7 +144,7 @@ and times an ordinary run write. On the server, median of ten writes:
 | store | 100 runs held | 500 | 2000 |
 |---|---|---|---|
 | SQL, whole state (before) | 5.1 ms | 14.7 ms | 48.7 ms |
-| Redis, whole state (ships today) | 6.6 ms | 20.6 ms | 103.5 ms |
+| Redis, whole state (before) | 6.6 ms | 20.6 ms | 103.5 ms |
 | SQL rows on SQLite (after) | 1.5 ms | 3.1 ms | 3.2 ms |
 | SQL rows on PostgreSQL (after) | 5.1 ms | 4.8 ms | 7.0 ms |
 
@@ -189,8 +190,7 @@ copies its whole state on a write any more, and none of them takes a lock over
 the store, so P2's crash loop — a dead process leaving a lock nobody could take
 — cannot happen on any of them.
 
-What is still true for every backend: **nothing prunes run history**. The cost
-of a write no longer grows with it, but the runs themselves are kept for ever.
+The agent's finished run records are now pruned after 30 days (`run_retention_days`). The background task store's own run rows were not pruned when this was written.
 
 `tests/test_task_store_write_scope.py` keeps the property without timing
 anything: it counts the runs one write touches at 21 runs held and at 201, and

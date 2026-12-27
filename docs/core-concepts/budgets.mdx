@@ -8,9 +8,9 @@ icon: "wallet"
 
 Budgets enforce pre-call atomic holds on dollars, tokens, model calls, tool
 calls, and sandbox seconds across a single run, a session, an agent, or an
-entire application. When a limit cannot cover the next call, the run pauses in
-`awaiting_budget` before spending anything, waits for a top-up, and resumes
-cleanly.
+entire application. When a limit cannot cover the estimated cost of the next call, the run pauses
+in `awaiting_budget` before making that call, waits for a top-up, and resumes.
+The estimate can be low, so leave headroom if the limit must not be passed.
 
 <Info>
 Every output on this page is what the code printed when it was run. Prices and
@@ -84,9 +84,10 @@ resumed, and the call really cost $0.001321.
     which.
   </Step>
   <Step title="A model call is held before it is made">
-    The runtime counts the input it is about to send and prices the most the
-    call could return: `model_config["max_tokens"]`, or 4,096 tokens when none
-    is set (sent to the provider as the call's ceiling, so an answer that
+    The runtime estimates the input from the text of the messages. Tool
+    definitions are not counted, so an agent with many tools can cost more than
+    its hold and pass the limit. It then prices the most the call could return:
+    `model_config["max_tokens"]`, or 4,096 tokens when none is set (sent to the provider as the call's ceiling, so an answer that
     reaches it ends with `termination_reason` `length`). That amount is
     **held**, and the call is counted against `model_calls`. If it does not
     fit, the call is not made. A hold larger than the whole limit never fits:
@@ -94,7 +95,7 @@ resumed, and the call really cost $0.001321.
     shortfall covers only that one call.
   </Step>
   <Step title="The real cost replaces the hold">
-    When the call returns, the hold is settled at what it really cost and its
+    When the call returns, the hold is settled at its priced cost (a call that fails or is cancelled after it was sent is counted at no cost, though your provider may bill it) and its
     tokens are counted. The trace records a `budget_warning` when a meter
     reaches `warn_at` (80%) of its limit plus anything a person granted, and
     `budget_exhausted` when it runs out.
@@ -102,7 +103,7 @@ resumed, and the call really cost $0.001321.
   <Step title="At the wall: pause or end">
     With `on_exhausted: "pause"` (the default) the run returns
     `status: "awaiting_budget"` with a `budget_request`, keeping the work done
-    so far. Paused runs record `runtime_status: "awaiting_budget"` in the
+    so far. Paused runs record `runtime_status: "suspended"` in the
     ATIF v2.0 `com.omnicoreagent.governance` extension and link resumed
     segments as sibling trajectories with `parent_reason="continuation"`. With
     `"terminate"` it ends with `status: "error"` and
@@ -111,10 +112,10 @@ resumed, and the call really cost $0.001321.
 </Steps>
 
 Counters live in the agent's memory store, next to its run records. Every
-change is one atomic operation inside the store, with the limit check in the
+change to one budget is one atomic operation inside the store, with the limit check in the
 same step as the increment (one guarded `UPDATE` in SQL, one script in Redis,
 one filtered update in MongoDB), so workers sharing a Redis, SQL or MongoDB
-store share a budget, two of them cannot both spend the last dollar, and a
+store share a budget, two of them cannot both hold the last dollar, and a
 hundred runs charging one application budget at once do not fail each other.
 Each hold is a record of its own, removed when the call settles. With the
 default in-memory store, a budget lasts as long as the process. A finished
@@ -169,7 +170,7 @@ agent_config = {
 | `model_tokens` | Tokens in and out | before each call (its input must fit), counted after |
 | `tool_calls` | Tool calls | once, when each runs |
 | `sandbox_seconds` | Seconds a sandbox session is open | before each command, and when the session closes |
-| `subagent_runs` | Workers started with `spawn_subagents` | as each starts |
+| `subagent_runs` | Workers started with `spawn_subagents` | once per call, for all its workers, before any starts |
 
 A window resets a counter: `total` (never), `day` (00:00 UTC) or `month` (the
 1st, 00:00 UTC).

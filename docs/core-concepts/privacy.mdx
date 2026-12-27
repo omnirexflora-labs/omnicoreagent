@@ -8,10 +8,16 @@ icon: 'user-shield'
 
 An agent works with real data: asked for a customer's email, it has to be able
 to give it. What the runtime keeps *about* a run is another matter. By default,
-personal data (emails, phone numbers, Social Security numbers, card numbers) is
-redacted from the trace, and every trajectory and export made from it. The
-credentials the agent holds, such as its model key, are removed from everything a
-tool returns before the model sees it, and from everything the trace records.
+personal data it recognises (emails, phone numbers, Social Security numbers,
+card numbers) is redacted from the text in the trace, and in every trajectory
+and export made from it. The credentials the runtime recognises, such as the
+model key, are replaced wherever they appear literally in a tool result before
+the model sees it, and in the trace. A key that has been encoded, split or
+reversed is not recognised.
+
+Some places are not redacted: values under identifier fields (`id`, `type`,
+`session_id` and similar), dictionary keys, and plain numbers. So do not put an
+email address in a session id.
 
 By the end of this page you will have watched one fake email pass through a tool
 (real for the model and the answer, redacted in the stored trace) and a key
@@ -80,7 +86,7 @@ switch in `agent_config["privacy_config"]`:
 
 | Boundary | Switch | Default | What it covers |
 |---|---|---|---|
-| Telemetry | `redact_telemetry` | on | Everything a trace records: events, spans, model prompts and responses, tool arguments and results, errors. So also every trajectory, export and OmniServe trace view made from it. |
+| Telemetry | `redact_telemetry` | on | The text a trace records: events, spans, model prompts and responses, tool arguments and results, errors. So also every trajectory, export and OmniServe trace view made from it. |
 | Memory | `redact_memory` | off | The conversation history the agent stores and later turns (and resumed runs) read back. |
 | Workspace | `redact_workspace` | off | Files the agent writes or edits with its file tools, files copied back from a sandbox, and offloaded tool results. |
 | Stream | `redact_stream` | off | The events streamed to your `on_event` callback. |
@@ -197,9 +203,7 @@ boundary, off by default, so nothing changed.
 | `ssn` | `[REDACTED_SSN]` | `123-45-6789` |
 | `credit_card` | `[REDACTED_CREDIT_CARD]` | 13 to 19 digits that pass the Luhn check, so an order number of the same length is kept |
 
-Dates, decimals, UUIDs and identifier fields (`trace_id`, `run_id`,
-`tool_call_id` and the like) are never rewritten, so a redacted trace can still
-be followed.
+ISO dates (`2026-09-18`), decimals, UUIDs and identifier fields (`trace_id`, `run_id`, `session_id`, `id`, `type` and the like) are left alone, so a redacted trace can still be followed. Other text with 10 to 15 digits, such as an IP address, a Unix timestamp or `18-09-2026 12:00`, can be redacted as a phone number.
 
 
 ## The telemetry side
@@ -240,13 +244,16 @@ reference](/docs/reference/telemetry-config), and reading traces is covered in
 
 When an agent is built, the runtime remembers the credentials it holds:
 
-- every value in `model_config` or the `mcp_tools` configuration under a key
-  named like a credential (`api_key`, `token`, `secret`, `password`,
+- every value of 8 characters or more in `model_config` or the `mcp_tools`
+  configuration under a key named like a credential (`api_key`, `token`, `secret`, `password`,
   `access_key`, `private_key`, `credential`, at any depth), and the token of an
   `Authorization` header;
 - every environment variable named like one (`LLM_API_KEY`,
   `GITHUB_TOKEN`, ...) whose value looks like a key: at least 12 characters,
   one word, not a path or a number.
+
+Keys passed in `workspace_config` (S3, R2) and passwords inside a database URL
+are not on this list.
 
 Wherever one of these values appears literally, it becomes
 `[REDACTED:credential]`: in every tool result before the model sees it (and so
@@ -301,12 +308,12 @@ the runtime also keeps keys out of the environments that commands run in:
 
 | Where code runs | What it receives from your environment |
 |---|---|
-| A skill script on the host | `PATH`, `HOME`, the locale, `TMPDIR` and `TERM` only, plus the variables you name in `skill_script_env`. It cannot read `LLM_API_KEY`. See [Agent skills](/docs/core-concepts/skills). |
+| A skill script on the host | `PATH`, `HOME`, the locale, `TMPDIR` and `TERM` only, plus the variables you name in `skill_script_env`. `LLM_API_KEY` is not passed to it. See [Agent skills](/docs/core-concepts/skills). |
 | The `local` command backend | `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR`, `TZ`, plus its `environment_passthrough` option; all of it only with `inherit_environment: True`. |
 | A container or remote sandbox | Only the environment its manifest declares, never your host's. |
 
-A command on the host can still read files your user can, including a `.env`
-file. If that matters, run commands in a sandbox: see
+A command or script on the host can still read files your user can, including a
+`.env` file and, on Linux, your process's own environment under `/proc`. If that matters, run commands in a sandbox: see
 [Execution](/docs/core-concepts/execution) and [sandbox
 providers](/docs/how-to-guides/sandbox-providers).
 

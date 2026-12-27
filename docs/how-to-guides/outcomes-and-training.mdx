@@ -19,7 +19,7 @@ async def main():
     agent = OmniCoreAgent(
         name="support",
         system_instruction="Answer in plain text, in one sentence.",
-        model_config={"provider": "openai", "model": "gpt-6.1-terra"},
+        model_config={"provider": "openai", "model": "gpt-5.4-mini"},
     )
     result = await agent.run("Where is my order 1042?", session_id="customer-7")
     await agent.record_outcome(result["run_id"], source="support-desk", reward=1.0, label="accepted")
@@ -63,7 +63,7 @@ the other two can find it, and the traces live in the default place,
         return OmniCoreAgent(
             name="support",
             system_instruction="You answer order questions. Answer in plain text, in one sentence.",
-            model_config={"provider": "openai", "model": "gpt-6.1-terra"},
+            model_config={"provider": "openai", "model": "gpt-5.4-mini"},
             local_tools=tools,
             memory_router=MemoryRouter("sql"),
         )
@@ -172,7 +172,7 @@ the other two can find it, and the traces live in the default place,
     ```text
     2 finished runs, 1 with a reward
     ['agent', 'ended_at', 'evidence_status', 'final_answer', 'outcomes', 'policy_version', 'request', 'run_id', 'session_id', 'started_at', 'status', 'steps', 'totals', 'trace_id', 'trace_ids']
-    status: completed | policy: {'model': 'gpt-6.1-terra'}
+    status: completed | policy: {'model': 'gpt-5.4-mini'}
     request: Where is my order 1042?
     outcomes: [('support-desk', 1.0, 'accepted')]
     totals: {'tokens': {'input': 3041, 'output': 47, 'total': 3088, 'cached_input': 1024, 'reasoning': 0}, 'estimated_cost_usd': 0.00180105, 'duration_ms': 12761.352}
@@ -284,15 +284,14 @@ reads; which records and which fields to keep for a given trainer is yours to
 choose. To score a batch, an evaluator reads `request`, the last step's
 `response`, and `outcomes`.
 
-## Exporting to ATIF v2.0 (Harbor, Google Agent Command Center & RL)
+## Exporting to ATIF v2.0
 
 In addition to `training_records()`, OmniCoreAgent exports durable multi-segment
 runs (joined with WAL tool calls, approvals, subagents, `code_mode` child calls,
 compaction metadata, token IDs/logprobs, and delayed outcomes) directly to
 **ATIF v2.0** (`.atif-e.jsonl` and `.atif.jsonl`). Configure
 `AtifTelemetryExporter` via `telemetry_exporters` to emit bundles automatically
-after every run and stream live ATIF events to Redis Streams via
-`RedisAtifStreamPublisher`:
+after every run, and publish its ATIF events to Redis Streams when it ends, via `RedisAtifStreamPublisher`:
 
 ```python
 import asyncio
@@ -303,7 +302,7 @@ async def main():
     agent = OmniCoreAgent(
         name="support",
         system_instruction="Answer in plain text, in one sentence.",
-        model_config={"provider": "openai", "model": "gpt-6.1-terra"},
+        model_config={"provider": "openai", "model": "gpt-5.4-mini"},
         telemetry_exporters=[
             {
                 "destination": "atif",
@@ -335,14 +334,12 @@ ATIF v2.0 `ExtensionRecord` to the exported files (and optional Redis Stream)
 without mutating the original trajectory bytes.
 
 ATIF v2.0 step metrics preserve `cache_read_tokens` and `cache_write_tokens`
-(rolled up into `final_metrics.total_cache_write_tokens`), exact
-`prompt_token_ids`, `completion_token_ids`, and `logprobs` when returned by the
-provider (preventing retokenization drift in GRPO/PPO trainers), and
-`com.omnicoreagent.governance.runtime_status` (`awaiting_budget`,
-`awaiting_approval`, or `suspended` for paused runs). Because OmniCoreAgent
+(rolled up into `final_metrics.total_cache_write_tokens`), `logprobs` when the provider returns them and
+[token details](#token-details) are on, and
+`com.omnicoreagent.governance.runtime_status` (`suspended` for a paused run). Because OmniCoreAgent
 registers an `atif.adapters` plugin entry point, exported bundles validate with
-`atif validate` and open directly in Google Agent Command Center
-(`agents-cli ui`).
+`atif validate`. Google's Agent Command Center (`agents-cli ui`) reads ATIF v2.0
+files too.
 
 ## Token details
 
@@ -356,7 +353,7 @@ from omnicoreagent import OmniCoreAgent
 agent = OmniCoreAgent(
     name="support",
     system_instruction="You answer order questions.",
-    model_config={"provider": "openai", "model": "gpt-6.1-terra", "logprobs": True, "top_logprobs": 2},
+    model_config={"provider": "openai", "model": "gpt-5.4-mini", "logprobs": True, "top_logprobs": 2},
     telemetry_config={"record_token_details": True},
 )
 ```
@@ -390,7 +387,7 @@ def build(name, telemetry_config):
     return OmniCoreAgent(
         name=name,
         system_instruction="Answer in plain text, in one sentence.",
-        model_config={"provider": "openai", "model": "gpt-6.1-terra"},
+        model_config={"provider": "openai", "model": "gpt-5.4-mini"},
         local_tools=tools,
         telemetry_config={"storage": "memory", **telemetry_config},
     )

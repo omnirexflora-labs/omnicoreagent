@@ -16,14 +16,14 @@ First off, thank you for considering contributing to OmniCoreAgent! It's people 
 
 ## 📜 Code of Conduct
 
-This project and everyone participating in it is governed by our Code of Conduct. By participating, you are expected to uphold this code. Please report unacceptable behavior to [abioladedayo1993@gmail.com].
+Be respectful to everyone who takes part. Please report unacceptable behavior to contact@omnirexfloralabs.com (the address at the end of this file).
 
 ## 🚀 Getting Started
 
 1. Fork the repository
 2. Clone your fork:
    ```bash
-   git clone https://github.com/omnirexflora-labs/omnicoreagent.git
+   git clone https://github.com/YOUR-USERNAME/omnicoreagent.git
    cd omnicoreagent
    ```
 3. Create a virtual environment:
@@ -40,8 +40,7 @@ This project and everyone participating in it is governed by our Code of Conduct
 
 1. **Environment Configuration**
    ```bash
-   cp .env.example .env
-   # Edit .env with your settings
+   echo "LLM_API_KEY=your_key" > .env   # only for examples that call a model; the tests don't need it
    ```
 
 2. **Install Development Dependencies**
@@ -77,7 +76,7 @@ This project and everyone participating in it is governed by our Code of Conduct
 ### Python Code Style
 - Follow PEP 8 guidelines
 - Use type hints
-- Maximum line length: 88 characters (Black formatter)
+- Run `uv run --no-sync ruff check` (what CI runs) before you push
 - Use docstrings for functions and classes
 
 ### Commit Messages
@@ -108,11 +107,6 @@ Types:
    - Add error handling
    - Document server requirements
 
-3. **Prompt Management**
-   - Follow the prompt interface
-   - Add validation for new prompt types
-   - Update prompt documentation
-
 ## 🐛 Bug Reports
 
 When filing an issue, please include:
@@ -141,8 +135,8 @@ When filing an issue, please include:
 1. **Before Submitting**
    - Update documentation
    - Add/update tests
-   - Run the test suite
-   - Update CHANGELOG.md
+   - Run the test suite as CI does (the command is in AGENTS.md)
+   - Update docs/changelog.mdx
 
 2. **PR Template**
    ```markdown
@@ -161,12 +155,12 @@ When filing an issue, please include:
    ## Checklist
    - [ ] Tests added/updated
    - [ ] Documentation updated
-   - [ ] CHANGELOG.md updated
+   - [ ] docs/changelog.mdx updated
    ```
 
 ## 👥 Project Links
 
-- Follow us on [Twitter](https://x.com/omnirexflolabs)
+- Follow [@abiorhmangana](https://x.com/abiorhmangana) on X
 
 
 ## ❓ Questions?

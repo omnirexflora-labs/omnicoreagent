@@ -61,9 +61,8 @@ def validate_patch_draft(
 ) -> tuple[str, list[str], str]:
     """Validate target path, citations, size caps, guardrail, and redact secrets.
 
-    Returns ``(safe_rel, cited_run_ids, sanitized_content)``. Called before any
-    optional shadow eval so invalid or prompt-injected drafts fail fast without
-    spending eval compute.
+    Returns ``(safe_rel, cited_run_ids, sanitized_content)``. Called before a
+    proposal is staged, so invalid or prompt-injected drafts fail fast.
     """
     safe_rel = validate_target_path(target_path, config)
 

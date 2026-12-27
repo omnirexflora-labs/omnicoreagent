@@ -100,8 +100,8 @@ and visits again.
 
 What it records:
 
-- **Client latency** of every request, p50/p95/p99, per kind and per stage. `/prometheus` is not used for latency:
-  its histogram stops counting at 1000 observations.
+- **Client latency** of every request, p50/p95/p99, per kind and per stage. `/prometheus` is not used for latency,
+  because the client also sees queueing and connection time.
 - **Errors by kind**: `timeout`, `connect`, `disconnect`, `http_NNN`, `run_<status>` (the run did not finish), and so on.
 - **Throughput**: requests per second and completed visits per second, per stage.
 - **Samples every 5 s**: the desk container's memory and CPU (`docker stats` for that container only), Postgres
@@ -180,7 +180,7 @@ ended badly has a reason (in its record, or failing that in its trace); and for 
 `Retry-After` was respected, read from the fake provider's `/_timings` (the gap between a 429 and the next
 request of the same conversation).
 
-**The operator.** The runtime does not resume a run whose process died: nothing calls `resume` by itself. After
+**The operator.** OmniServe's orphan sweep resumes runs whose process died. The script can also play the person on call. After
 the fault the script plays the person on call: it resumes `running` runs whose lease has lapsed and decides
 refunds nobody decided. The report counts how many runs needed it, and the finish line reads `MISS without an
 operator` when any did. `--no-operator` turns it off, and then those runs show as stuck.

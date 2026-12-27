@@ -85,7 +85,8 @@ runs in session: [('run_bcdec4a2ad314260b9b616e9334fc4fe', 'completed')]
 
 Every agent keeps run records in its memory store automatically. Each record
 stores working context, approvals, budget requests, and tool-call argument
-digests (not raw arguments). A call's `outcome` is one of `success`, `error`,
+digests. The working context holds the conversation, including each call's real
+arguments and results, so treat run records as sensitive. A call's `outcome` is one of `success`, `error`,
 `denied` (policy or human refusal), `rejected` (invalid arguments), `timeout`,
 `cancelled`, or `unknown` (interrupted mid-call or timed out after starting).
 
@@ -107,7 +108,8 @@ Use `get_run(run_id)` to read a record and
 A payment agent starts charging a card. The provider is slow, and the process
 is killed with `SIGKILL (-9)` before the reply arrives. Because the run record
 wrote `charge_card` as `started` ahead of dispatch, a second process resumes
-after the lease expires without charging twice:
+after the lease expires. The runtime does not run the charge again; it tells the
+model the outcome is unknown. In this run the model checked, and charged once:
 
 ```mermaid
 sequenceDiagram
@@ -270,7 +272,9 @@ sequenceDiagram
   </Step>
   <Step title="A heartbeat, and a lease">
     A live run refreshes `heartbeat_at` every third of `run_lease_seconds`
-    (default `60`), even during slow model or tool calls. Once a `running`
+    (default `60`), during slow model and tool calls too. If one refresh fails, or
+    a tool blocks the event loop, refreshing can stop until the next step saves,
+    and a call longer than the lease can then be taken over while it is alive. Once a `running`
     record's heartbeat is older than the lease, any process sharing the store
     may take it over.
   </Step>
@@ -309,8 +313,10 @@ def get_invoice(invoice_id: str) -> dict:
   deploy never retroactively replays an older call.
 - **Idempotency key:** A call's `tool_call_id` is identical across every resume
   of a run. Read it via `omnicoreagent.governance.calls.current_tool_call()`
-  and forward it as your downstream service's `Idempotency-Key` (or unique DB
-  key), making the tool safe to mark `idempotent=True`.
+  and forward it with the `run_id` as your downstream service's
+  `Idempotency-Key`. That covers a resume. It does not cover the model asking
+  again, which gets a new ID: for payments, use a key from the business action,
+  such as the order ID.
 
 <AccordionGroup>
   <Accordion title="Sync vs. async tool timeouts (may_still_complete)">
@@ -321,9 +327,7 @@ def get_invoice(invoice_id: str) -> dict:
     crash: the run record stores `outcome: unknown`, the trace's `tool_error`
     event sets `may_still_complete: true`, and the model receives an
     `unknown_outcome` error instructing it to check before retrying or telling
-    the user the action failed. (In the 2026-10-07 support-desk chaos run, a
-    model told a customer a refund had not been issued after a timed-out sync
-    call landed anyway.)
+    the user the action failed.
 
     Plain `timeout` is preserved in three cases: a sync call that never began
     (it was still queued for a thread), an idempotent tool, or an `async` tool
@@ -339,21 +343,21 @@ after a process dies:
 
 | State when the process stopped | On resume | Guarantee |
 |---|---|---|
-| Tool call whose result was saved | Never run again | **Exactly once** |
-| Non-idempotent tool call, started or finished with result unsaved | Never re-run by runtime; model receives `unknown_outcome` (or lost-result notice) | **At most once** |
+| Tool call whose result was saved | Its saved result is reused | **Not run again** by the runtime |
+| Non-idempotent tool call, started or finished with result unsaved | Never re-run by runtime; model receives `unknown_outcome` (or lost-result notice) | **At most once per call**; the model may still ask for a new one |
 | Idempotent tool call, started or finished with result unsaved | Run again | **At least once** |
 | Tool call that never started | Runs normally | **Once** |
 | Approved call | Runs once; if interrupted mid-call, rows above apply (idempotent calls ask again) | **At most once** without a new approval |
-| Model call whose reply was saved | Never sent again | **Exactly once** |
+| Model call whose reply was saved | Not sent again | **Not repeated** |
 | Model call whose reply was not yet saved | Sent again (step redone) | **At least once** |
 
 <AccordionGroup>
   <Accordion title="Operational guarantees: ownership, budgets, usage, sub-agents, and background retries">
     - **One owner:** Versioned saves ensure only one process advances a run;
       losers receive `RunStateConflict`. Heartbeats keep refreshing during long
-      calls; if a live process loses store connectivity long enough to miss its
-      lease, another process can take over while the old tool is still running.
-    - **Budgets:** Worst-case model cost is held before dispatch and actual cost
+      calls; if a heartbeat write fails during a call longer than the lease, another
+      process can take over while the old tool is still running.
+    - **Budgets:** An estimate of the model cost is held before dispatch and actual cost
       committed after. If the process dies in between, the stale hold stays
       until resume or termination and is then released (counted as 1 call,
       without tokens/cost). Tool calls are counted on each dispatch, including
@@ -366,9 +370,9 @@ after a process dies:
       automatically, except a worker parked on an approval.
     - **Background retries:** A retry after a timeout resumes the same run so
       completed calls do not repeat. A retry after a failure starts over only if
-      the run made **no** non-idempotent calls; otherwise it ends `failed`,
-      skips retry, and lists its `side_effects` for a person. A dead worker is
-      resumed.
+      no non-idempotent call succeeded or has an unknown outcome; otherwise it ends `failed`,
+      skips retry, and lists its `side_effects` for a person. A dead worker's run is
+      resumed if the agent's memory store is durable.
   </Accordion>
 
   <Accordion title="Power loss and store fsync durability">
@@ -378,15 +382,15 @@ after a process dies:
     | Store | Survives process crash | Survives power loss |
     |---|---|---|
     | In-memory (default) | No | No |
-    | SQLite (`sqlite:///...`) | Yes | Last committed save in WAL mode with `synchronous=FULL`; `NORMAL` may lose the newest save |
+    | SQLite (`sqlite:///...`) | Yes | The newest saves may be lost: OmniCoreAgent opens SQLite in WAL mode with `synchronous=NORMAL` |
     | PostgreSQL | Yes | Yes, with default `synchronous_commit=on` |
     | Redis | Yes | Depends on AOF/RDB (`appendfsync everysec` may lose up to 1 second) |
     | MongoDB | Yes | Acknowledged saves with write concern `majority` and journaling (default) |
 
     Any save lost to power failure leaves the run one step earlier; a tool call
     dispatched after the lost save appears unstarted and will run again. For
-    payments or irreversible side effects, configure strict fsync durability on
-    your store.
+    payments or irreversible side effects, use PostgreSQL, or Redis or MongoDB
+    with strict durability. SQLite's sync mode cannot be changed here.
   </Accordion>
 
   <Accordion title="Implementation and verification test pointers">
@@ -420,7 +424,9 @@ A run can also pause intentionally, keep all state, and continue via
 
 Each pause and resume creates its own trace segment, joined by
 `get_run_trajectory(run_id)` ([below](#one-story-per-run)). Waiting runs hold no
-process or lease, can wait days, and are never pruned while waiting.
+process or lease, and their records are never pruned while waiting. A budget
+request waits until it is answered; an approval expires after 24 hours unless
+its rule sets `approval_expires_seconds`.
 
 ## Steer and interrupt a live run
 
@@ -482,7 +488,7 @@ resume: success | Q2 revenue was 410, Q3 revenue was 455, and the change from Q2
 ```
 
 - **`steer(run_id, message, sender=None)`** queues a user message onto the run
-  record for delivery at the next step boundary (or on resume if paused). It
+  record for delivery at the next step boundary (or on resume if it waits for an approval or was interrupted; a run waiting for a budget cannot be steered). It
   passes through the prompt-injection guardrail first (returning
   `{"status": "blocked", ...}` if refused), records a `run_steered` trace event,
   and can only be invoked by your application — never by tool output.
@@ -521,13 +527,13 @@ To disable automatic sweeping in OmniServe, set
       `OMNICOREAGENT_SERVE_ORPHAN_SWEEP_DECIDED_GRACE_SECONDS` (default `30`;
       or pass `decided_grace_seconds=` to `claim_orphaned_runs`). This prevents
       resolved runs from stalling when a client hit a `503` admission limit or
-      disconnected (the 100-user support-desk ramp left 119 approved runs
-      stranded without it). Runs with undecided asks or inside their grace
+      disconnected. Runs with undecided asks or inside their grace
       period are untouched.
     - **Versioned claim race:** If a client's `resume` and a sweep arrive
       simultaneously, the record's version check lets exactly one win; the loser
-      receives `409` over HTTP (`ValueError` from `resume`). Two replicas never
-      resume the same run.
+      receives `409` over HTTP (`ValueError` from `resume`). One claim
+      is won by one replica. A live run whose heartbeat stopped can still be
+      claimed while its first process is working.
   </Accordion>
 
   <Accordion title="Concurrency, retry limits, and cold-start claim leases">
@@ -564,7 +570,9 @@ To disable automatic sweeping in OmniServe, set
 
 `abandon_run(run_id, status=, reason=)` closes a waiting, interrupted, or
 lapsed-lease `running` run from outside (`status` is `cancelled`, `failed`, or
-`timeout`) and releases its budget counters:
+`timeout`) and releases its budget counters. It does not stop a live run and
+does not refuse one either: to stop a live run, use `interrupt` or cancel its
+task.
 
 ```python
 # The run was interrupted, as above, and nobody will resume it.
@@ -646,7 +654,7 @@ OmniServe returns the same list on timeout responses
 ([OmniServe](/docs/how-to-guides/omniserve#the-request-timeout)).
 
 - **After `timeout`:** Call `resume(run_id)` (`POST /runs/{run_id}/resume`) —
-  not `run(..., run_id=)` — so completed calls never repeat.
+  not `run(..., run_id=)` — so calls whose results were saved are not run again.
 - **After `failed`:** A failed run cannot be resumed; inspect `side_effects`
   before starting a new run so you do not repeat completed actions.
 
@@ -694,8 +702,8 @@ or budget releases its worker lease while keeping its task slot. Resolve the
 ask, then requeue via `await manager.resume_run(run_id)` (or
 `POST /background/runs/{run_id}/resume`) to continue the same run.
 
-A background task that **fails, times out, or is cancelled** and is retried
-starts a new attempt from step 1 (see
+A background task that **fails** and is retried
+starts a new attempt from step 1; one that **times out** resumes the same run (see
 [Run again with the same run ID](#run-again-with-the-same-run-id)). When a
 background worker dies, it recovers under the same run ID once its worker lease
 (`BackgroundAgentManager(lease_seconds=30)`) lapses — set `run_lease_seconds`

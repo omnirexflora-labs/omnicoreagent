@@ -167,7 +167,7 @@ Every schedule but `manual` also takes `start_at`, `end_at`,
 `misfire_policy`: what happens to times missed while no manager was running.
 `run_once` (the default) queues one run for the missed times, then continues
 from now; `skip_missed` runs nothing for a time missed by more than a minute
-and waits for the next; `queue_all` queues a run for each one missed.
+and waits for the next; `queue_all` creates a run for each one missed; under the default `skip_if_running` only the first runs and the rest are recorded `skipped`, so pair it with `queue_next`.
 
 Want an interval task to run at once too? Call `run_now` after registering.
 `pause_task` stops a schedule (runs already queued go on) and `resume_task`
@@ -222,6 +222,11 @@ first: completed | Hello!
 A run waiting for a person (below) still holds its task: under
 `skip_if_running`, new runs are skipped until it is decided.
 
+With one manager, a scheduled time that arrives while a run is executing is not
+looked at until that run ends. The new run then starts late: it is not recorded
+as `skipped`, and `cancel_previous` cancels nothing. The policy applies to
+`run_now`, to events, and when another worker holds the task.
+
 <Note>
 One manager runs **one run at a time**. `allow_parallel` lets a task's runs
 go side by side only when several workers share the store
@@ -275,13 +280,16 @@ timeout | attempts: 2 | error: Run exceeded its 3 second deadline
 - An attempt that raises, or whose agent run ends with an error, or that
   times out, is retried while retries are left: the run goes `retrying`, then
   `queued` again after the delay. When none are left it ends `failed` or
-  `timeout`, with the `error`. A retry never repeats a side effect:
+  `timeout`, with the `error`. A retry protects side effects in these two cases:
   - After a **timeout**, the retry **resumes the same run**. Calls that
     completed are not run again, and a non-idempotent call that was cut off is
     `unknown` (see [what is guaranteed](/docs/core-concepts/durable-runs#what-is-guaranteed)).
   - After a **failure** (a run that cannot be resumed), the retry starts over
-    from the first step, but only if the run made no call of a tool that is not
-    idempotent. Otherwise it is **not retried**: it ends `failed`, its `error`
+    from the first step, but only if no call of a non-idempotent tool succeeded
+    or has an unknown outcome. A call that raised an error is not counted, so
+    a tool that acts and then raises can act twice. A worker shut down in the
+    middle of a run is also retried from the first step, with no such check. If a
+    call did succeed or has an unknown outcome, the run is **not retried**: it ends `failed`, its `error`
     says it was not retried, and `run.metadata["side_effects"]` lists the calls
     (tool name, call id, `success` or `unknown`) so a person decides whether to
     run the task again.
@@ -295,12 +303,11 @@ timeout | attempts: 2 | error: Run exceeded its 3 second deadline
 | `retry_on` | `["exception", "timeout"]` | which failures are retried |
 
 <Note>
-`run_now(wait=True)` returns when the run ends, at `timeout_seconds`, or when
-an attempt failed and its retry is scheduled for later: the run comes back
-`queued`, with its `queued_at`, rather than holding you through the whole
-backoff. A started manager runs the retry when it is due; on a manager that
-is not started, nothing does, so `start()` it when a task retries with a
-delay.
+On a started manager, `run_now(wait=True)` returns when the run ends or at
+`timeout_seconds`, so it waits through the backoff. On a manager that is not
+started, and with no `timeout_seconds`, it also returns when an attempt failed
+and its retry is scheduled for later: the run comes back `queued`, with its
+`queued_at`, and runs only once you `start()` the manager.
 </Note>
 
 ## A run that waits for a person
@@ -446,7 +453,7 @@ records stay in the agent's [memory store](/docs/core-concepts/memory).
 | `"mongodb"` or `{"backend": "mongodb", "uri": "mongodb://localhost:27017", "database": "omnicoreagent"}` | MongoDB (`"mongodb"` reads `MONGODB_URI`) | `omnicoreagent[mongodb]` |
 
 Use SQL for local durability with SQLite, or
-PostgreSQL or MySQL when several processes share one store. Use Redis when your deployment already operates
+PostgreSQL when several processes share one store. Use Redis when your deployment already operates
 Redis, with persistence on and no eviction of task-store keys. Use MongoDB
 when MongoDB is your durable operational store. A dict also takes `prefix`
 (tables or keys, so deployments can share one database) and
@@ -541,7 +548,7 @@ Register in every process an agent that has local tools.
 ### Several workers, one store
 
 Each started manager is a worker. Workers on one store claim runs with a
-lease (30 seconds, renewed as the run goes), so no run is taken twice. Here
+lease (30 seconds, renewed as the run goes), so one worker holds a run at a time. Here
 four runs of an `allow_parallel` task, queued into Redis, then two worker
 processes started side by side:
 
@@ -639,8 +646,10 @@ of translating it: runs of one task share a memory session by default
 (`session_policy` `{"mode": "task"}`), so parallel runs read each other's
 turns. For runs that must not see each other, give the task
 `session_policy={"mode": "run"}`. If a worker dies, its
-lease runs out and another worker takes the run back, continuing from the
-agent's checkpoint; `list_attempts` shows the lost attempt with the reason
+lease runs out and another worker takes the run back. It continues from the
+agent's checkpoint only if the agent has a durable `memory_router` (SQL, Redis
+or MongoDB). With the default in-memory one, as in `jobs.py` above, the
+checkpoint is lost: the run fails, or starts over if retries are left; `list_attempts` shows the lost attempt with the reason
 `lease_expired` and the attempt that took over with `recovery`. More in [Stores and scale](/docs/how-to-guides/stores-and-scale).
 
 ## Starting and shutting down
@@ -867,10 +876,12 @@ async def main():
 ```
 
 - **Idempotent dispatch:** every event is deduplicated on
-  `(task_id, f"event:{event.id}")` across all four task stores, so Redis
-  redeliveries never create a second governed run.
+  `(task_id, f"event:{event.id}")` across all four task stores, so with a durable
+  task store a Redis redelivery returns the existing run. The in-memory store
+  forgets its keys when the process stops.
 - **Clean `XACK` boundary:** `EventRunBridge` acknowledges the stream entry as
-  soon as the durable run is enqueued—so runs parked in `awaiting_approval` or
+  soon as the run is saved in the task store. Use a durable `task_store`: with
+  the default in-memory one, an acknowledged event is lost if the process dies. Runs parked in `awaiting_approval` or
   `awaiting_budget` never trigger spurious stream reclaims.
 - **Poison & retry DLQ:** malformed payloads, missing tasks, policy denials, and
   explicit `PermanentEventError` exceptions route immediately to the per-group

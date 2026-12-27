@@ -1,6 +1,6 @@
 # Production proving plan: the repository steward
 
-Status: in progress. Proposed 2026-09-20; chosen by the maintainer: "steward, Hetzner". P1–P6 done 2026-09-21; P7 running.
+Status: in progress. Proposed 2026-09-20; chosen by the maintainer: "steward, Hetzner". P1–P6 done 2026-09-21; P7 started 2026-09-21, final result not recorded.
 OmniCoreAgent is built for real applications in production, not demos, and
 nobody trusts a runtime because of its feature list — they trust it because
 they have seen it fail correctly, in public, on something that mattered. This

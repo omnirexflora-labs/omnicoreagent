@@ -57,7 +57,7 @@ Defaults:
 | `cors_origins` | `["*"]` | Allowed origins |
 | `cors_methods` | `["*"]` | Allowed methods |
 | `cors_headers` | `["*"]` | Allowed headers |
-| `cors_credentials` | `true` | Allow credentials |
+| `cors_credentials` | `false` | Allow credentials (explicit origins only) |
 | `auth_enabled` | `false` | Require bearer auth on protected routes |
 | `auth_token` | `None` | Bearer token |
 | `request_logging` | `true` | Log requests |
@@ -242,8 +242,7 @@ When enabled:
 - public auth-bypass paths are exempt.
 - protected routes are keyed by client IP, including requests that fail bearer
   auth.
-- `X-Forwarded-For` is used when present.
-- `X-Real-IP` is used when present and `X-Forwarded-For` is absent.
+- `X-Forwarded-For` is used only when the request comes from an address in `trusted_proxies` (none by default).
 - otherwise the ASGI client host is used.
 - denied requests return `429` JSON and rate-limit headers.
 - allowed requests include rate-limit headers.
@@ -404,8 +403,9 @@ not promise sanitized production error bodies.
 - `omniserve_requests_success`
 - `omniserve_requests_error`
 - `omniserve_active_requests`
-- request duration summary fields
+- request duration as a histogram
 - path-specific request counters
+- run, model, budget and approval counters
 
 Metrics are per process and per FastAPI app instance.
 

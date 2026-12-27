@@ -228,7 +228,7 @@ def run(
     "--provider",
     "-p",
     default="openai",
-    help="LLM provider (openai, gemini, anthropic)",
+    help="LLM provider (openai, anthropic, gemini, groq, mistral, deepseek, openrouter, azure, ollama)",
 )
 @click.option("--model", "-m", default="gpt-5.4-mini", help="Model name")
 @click.option("--name", "-n", default="QuickAgent", help="Agent name")
@@ -539,7 +539,8 @@ def generate_dockerfile(file_path: str, output_dir: str):
     """Generate a Dockerfile for deploying your agent.
 
     Works both locally and on cloud platforms (Cloud Run, AWS Fargate, Railway).
-    - Copies all files into the image
+    - Copies the project into the image, except what the .dockerignore it writes
+      leaves out (.env files, keys, virtual environments, the workspace)
     - Uses environment variables for configuration
 
     Example:

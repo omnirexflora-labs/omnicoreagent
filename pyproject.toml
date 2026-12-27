@@ -13,7 +13,7 @@ bump = true
 [project]
 name = "omnicoreagent"
 dynamic = ["version"]
-description = "An agent runtime for Python. Give your agent real work. Keep control: every action checked before it runs, every run survives a crash without silently redoing anything, every step on the record."
+description = "An agent runtime for Python. Give your agent real work and keep control: every tool call is checked before it runs, runs can resume after a crash, and every step is on the record."
 readme = { file = "README.md", content-type = "text/markdown" }
 authors = [{ name = "Abiola Adeshina", email = "abiolaadedayo1993@gmail.com" }]
 requires-python = ">=3.12,<3.15"

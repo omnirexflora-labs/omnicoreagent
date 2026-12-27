@@ -348,7 +348,7 @@ status: success
 
 `"allow"` opens the whole internet. To allow only named hosts, use
 `"allowed_hosts": ["pypi.org", "*.pythonhosted.org"]` on a provider that
-enforces a host allowlist; Docker, E2B, Vercel and `local` cannot, and the
+enforces a host allowlist (Modal or `http`); Docker, E2B, Daytona, Vercel and `local` cannot, and the
 agent is refused when it is built rather than given more network than it asked
 for. Which providers enforce what is on
 [Sandbox providers](/docs/how-to-guides/sandbox-providers#network-what-each-provider-enforces).
@@ -371,7 +371,7 @@ it is. Each thing it asks for is a policy question when the session opens:
 A setting the chosen provider does not apply is refused when the agent is
 built, naming the provider and the setting: a workspace mount works on Docker
 only, a host allowlist on Modal and `http` only, CPU and memory limits
-everywhere but E2B. There is no list of paths a sandboxed command may read or
+everywhere but E2B and `local`. There is no list of paths a sandboxed command may read or
 write: it reaches the sandbox's own disk and, on Docker, the workspace mount;
 `filesystem_policy` was removed, since no provider applied it. `lifecycle` does not change the agent's own sandbox, which is
 closed when its run ends: `cleanup` (`"always"`, `"on_success"`, `"never"`)
@@ -439,7 +439,7 @@ The sandbox was lost during this command (...). Files created in it are gone; th
 
 The next command opens a fresh sandbox, and the trace records the old session
 closed with `lost: true`. A run that pauses for approval, or whose process
-dies, continues where it stopped ([Durable runs](/docs/core-concepts/durable-runs)).
+dies, can be resumed when the agent has a durable memory store ([Durable runs](/docs/core-concepts/durable-runs)).
 
 ## Options
 

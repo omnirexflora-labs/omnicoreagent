@@ -52,7 +52,7 @@ METERS = (
 WINDOWS = ("total", "day", "month")
 # What each meter counts; the budgets reference is generated from this.
 METER_DESCRIPTIONS = {
-    "model_cost_usd": "Dollars spent on model calls, priced from the provider's published rates. Each call's price is held before it is made.",
+    "model_cost_usd": "Dollars spent on model calls, priced from LiteLLM's price table. Each call's estimated price is held before it is made. A model with no price there is not covered: use `model_tokens` or `model_calls`.",
     "model_tokens": "Tokens in and out of model calls.",
     "model_calls": "Model calls.",
     "tool_calls": "Tool calls, counted once, when each runs (a call waiting for approval is not counted until it does).",

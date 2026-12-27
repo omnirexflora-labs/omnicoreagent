@@ -72,8 +72,7 @@ Detailed unit plan: [`layer4-memory-and-training-plan.md`](./layer4-memory-and-t
   `BackgroundAgentManager` that reads redacted traces + negative outcomes +
   human `edited_arguments` overrides, runs guardrail/redaction + optional eval
   checks, and parks durably in `AWAITING_APPROVAL` with a unified diff.
-- **Docs:** First-class `docs/benchmarks.mdx` page (Harbor + Governed Ops
-  methodology).
+- **Docs:** First-class `docs/benchmarks.mdx` page.
 
 ### Release 2 — `v0.9.0`: Ring 2 (Governed Self-Evolving Skills) & Harbor+Tinker RL Bridge
 - **Harden `SkillManager` (`core/skills/`):**

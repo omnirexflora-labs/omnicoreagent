@@ -140,7 +140,7 @@ def test_a_delegated_task_is_left_out_of_the_authority_record_not_masked():
 
 @pytest.mark.parametrize("surface", [None, "host", "sandbox"])
 def test_the_default_decides_every_capability_by_a_named_rule(surface):
-    # "Every action checked before it runs": under the default profile no
+    # "Every tool call is checked before it runs": under the default profile no
     # capability is allowed merely because no rule matched. MCP was (found
     # running the cookbook under the new default, 2026-09-29): servers the
     # application configures are trusted, and now a rule says so.

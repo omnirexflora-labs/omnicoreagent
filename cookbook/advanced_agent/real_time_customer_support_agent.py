@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Production Customer Support Agent
-Real integrations with Zendesk, Intercom, or custom systems
+Calls Zendesk when ZENDESK_* is set; otherwise uses in-memory demo data
 """
 
 import os

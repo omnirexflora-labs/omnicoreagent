@@ -11,8 +11,7 @@ task, and the scripts, references and templates that go with it. Put skills in
 `.agents/skills/`, switch them on, and the agent reads a skill's instructions
 when a request matches it and runs its scripts with a tool call.
 
-Skills follow the [agentskills.io](https://agentskills.io/) format, so a skill
-written for another agent works here too.
+Skills use the [agentskills.io](https://agentskills.io/) folder layout and `SKILL.md`, so many skills written for other agents work here. Write `description` on one line: multi-line YAML values are not read.
 
 ## Your first skill
 
@@ -112,7 +111,7 @@ sequenceDiagram
     Skill-->>Model: stdout, stderr, exit code
 ```
 
-1. **Found once, when the agent is built.** Every folder under the skills
+1. **Found once, when the agent is set up (its first run).** Every folder under the skills
    directory with a valid `SKILL.md` becomes a skill. A skill added later is
    seen by the next agent you build.
 2. **Listed in the system prompt.** Each skill appears by name and
@@ -183,7 +182,9 @@ extension is run directly, so it needs a shebang line and its executable bit.
 
 On the host a script does **not** inherit the agent's environment. It gets
 `PATH`, `HOME`, the locale (`LANG`, `LC_*`), `TMPDIR` and `TERM`, and nothing
-else, so it cannot read `LLM_API_KEY` or any other secret your process holds.
+else, so `LLM_API_KEY` is not in its environment. This is not isolation: the
+script runs as your user, so it can still read files that user can read and, on
+Linux, your process's own environment under `/proc`. Use a sandbox to contain it.
 Pass a variable a skill needs by name with `skill_script_env`:
 
 ```python
@@ -290,7 +291,7 @@ logging.basicConfig(level=logging.WARNING)
     ```
 
     Also check that the skills directory is where you think: the default
-    `.agents/skills` is relative to the working directory the agent was built
+    `.agents/skills` is relative to the working directory the agent first ran
     in. Set `skills_dir` to an absolute path to be sure. If the skill is found
     but not chosen, make its `description` say when to use it.
   </Accordion>
@@ -308,7 +309,7 @@ logging.basicConfig(level=logging.WARNING)
     ```text
     {'status': 'error', 'message': 'Script not found: missing.py'}
     {'status': 'error', 'message': "Skill 'nope' not found"}
-    {'status': 'error', 'message': 'Access outside skill directory is not allowed'}
+    {'status': 'error', 'message': "Access outside the 'my-skill' skill directory is not allowed: ../../x"}
     ```
 
     `script_name` is relative to `scripts/`: `"format_sources.py"`, not

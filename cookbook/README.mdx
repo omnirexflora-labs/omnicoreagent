@@ -89,9 +89,9 @@ asyncio.run(main())
 | [Support Operations](./real_applications/support_operations_agent.py) | Customer and order operations agent with guardrails, escalations, and workspace notes |
 | [Workspace Code Review](./real_applications/workspace_code_review_agent.py) | Code review agent using built-in workspace file commands instead of unrestricted shell |
 | [Support Background Task](./background_agents/real_application_background_task.py) | Support operations running through durable background task state, lifecycle events, retries, and workspace output |
-| [Event-Triggered Worker](./background_agents/event_triggered_worker.py) | Native event-driven background worker consuming external events into idempotent runs |
+| [Event-Triggered Worker](./background_agents/event_triggered_worker.py) | Background worker that starts one run per external event, even if the event is delivered twice |
 | [E-commerce Shopper](./advanced_agent/e_commerce_personal_shopper_agent.py) | Personal shopping assistant with cart state, preferences, and product recommendations |
-| [Flight Booking](./advanced_agent/flightBooking_agent.py) | Travel booking agent with flight search, reservation tools, and itinerary management |
+| [Flight Booking](./advanced_agent/flightBooking_agent.py) | Travel booking demo with mocked flight search and booking tools |
 | [Customer Support](./advanced_agent/real_time_customer_support_agent.py) | Real-time customer support workflow with ticket handling and escalation |
 
 ## Directory layout

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Production E-commerce Personal Shopper Agent
-Real integrations with Shopify, WooCommerce, and inventory systems
+Demo data in the file; shows where real shop and inventory APIs would plug in
 """
 
 import asyncio

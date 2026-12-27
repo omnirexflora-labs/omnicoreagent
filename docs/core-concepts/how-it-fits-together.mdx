@@ -8,8 +8,7 @@ icon: 'diagram-project'
 
 OmniCoreAgent is an **agent runtime** for Python. The **harness** makes a model
 an agent; the other three layers — **control**, **durability**, and **the
-record** — let you give that agent real work without losing oversight or
-repeating side effects after a crash.
+record** — let you see and limit what it does, and recover a run after a crash.
 
 ```mermaid
 flowchart LR
@@ -29,7 +28,7 @@ flowchart LR
 | **The harness** | The loop around the model | Tools, MCP, workspace files, memory, Monty code mode, skills, sub-agents, and worker profiles | [Agent harness](/docs/core-concepts/agent-harness) |
 | **Control** | Pre-action authorization | Policies (allow, ask, deny), approvals, budgets, prompt guardrails, and sandbox isolation | [Security model](/docs/core-concepts/security-model) |
 | **Durability** | Crash-safe run state | Pause/resume for human decisions, per-tool WAL checkpoints, and cross-process recovery | [Durable runs](/docs/core-concepts/durable-runs) |
-| **The record** | Verifiable run evidence | One redacted trace per run, readable start to finish and exported to your observability stack | [Read a run](/docs/how-to-guides/read-a-run) |
+| **The record** | Verifiable run evidence | A redacted trace of every run (one per segment if it paused), readable start to finish and exported to your observability stack | [Read a run](/docs/how-to-guides/read-a-run) |
 
 <Note>
   Governance is **on by default** with the `permissive-dev` profile, which asks
@@ -91,8 +90,7 @@ through every layer in order:
 
 <AccordionGroup>
   <Accordion title="Cold-start timing and model.client.load">
-    In a fresh process, initializing the model library (`litellm`, ~3,000
-    modules) can take seconds on a warm machine or tens of seconds on a cold or
+    In a fresh process, initializing the model library (`litellm`, thousands of modules) can take seconds on a warm machine or tens of seconds on a cold or
     busy one. The trace captures this as a `model.client.load` span. Loading
     runs off the event loop, and OmniServe and background workers warm it during
     startup.
@@ -122,7 +120,7 @@ can call `resume(run_id)` once the dead process's heartbeat lapses:
 |---|---|
 | Finished, result saved | Never run again |
 | Never started | Runs normally |
-| Interrupted, tool not idempotent | Not re-run; model receives `unknown_outcome` and is told to check |
+| Interrupted, tool not idempotent | The runtime does not re-run it; the model receives `unknown_outcome` and is told to check. It can still ask for the call again unless a rule stops it |
 | Interrupted, tool idempotent (then and now) | Re-run safely |
 
 ## Where each feature sits

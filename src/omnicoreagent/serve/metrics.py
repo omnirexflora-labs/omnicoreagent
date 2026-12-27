@@ -156,7 +156,7 @@ def add_prometheus_endpoint(app: FastAPI) -> None:
         tags=["Metrics"],
         response_class=PlainTextResponse,
         summary="Prometheus metrics",
-        description="OmniServe HTTP request metrics in Prometheus text format.",
+        description="Request, run, model, budget, approval and admission metrics in Prometheus text format.",
     )
     async def prometheus_metrics(request: Request):
         metrics: OmniServeMetrics = request.app.state.omniserve_metrics

@@ -339,8 +339,8 @@ The public task-store backend names are:
 |---------|---------|
 | `in_memory` | Default zero-config store for first-run UX; state is lost on process exit |
 | `sql` | Durable local SQLite storage when restart persistence is required |
-| `redis` | Redis-backed task store for durable remote state; stores one serialized state snapshot behind a token-checked lock |
-| `mongodb` | MongoDB-backed task store for durable remote state; stores one serialized state snapshot behind an expiring lock document |
+| `redis` | Redis-backed task store for durable remote state; one key per entity, version-checked writes |
+| `mongodb` | MongoDB-backed task store for durable remote state; one document per entity, version-checked writes |
 
 Do not expose separate public routers named after each SQL database. The
 current `sql` implementation is SQLite-backed and uses the Python standard

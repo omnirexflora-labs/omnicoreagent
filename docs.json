@@ -17,7 +17,7 @@
         "decoration": "grid"
     },
     "banner": {
-        "content": "v0.8.0 is live: Native ATIF v2.0, Harbor 0.31+, Google Agent Command Center → [Explore ATIF v2.0 & Outcomes](/docs/how-to-guides/outcomes-and-training)",
+        "content": "v0.8.0 is out: native ATIF v2.0 trajectories and delayed outcomes → [Explore ATIF v2.0 & Outcomes](/docs/how-to-guides/outcomes-and-training)",
         "dismissible": true
     },
     "navbar": {
@@ -27,7 +27,7 @@
                 "href": "/docs/benchmarks"
             },
             {
-                "label": "Live Demo",
+                "label": "Demo",
                 "href": "https://github.com/omnirexflora-labs/omnicoreagent-steward-demo"
             },
             {
@@ -269,7 +269,7 @@
                         "href": "/docs/benchmarks"
                     },
                     {
-                        "label": "Live Steward Demo",
+                        "label": "Steward demo",
                         "href": "https://github.com/omnirexflora-labs/omnicoreagent-steward-demo"
                     },
                     {

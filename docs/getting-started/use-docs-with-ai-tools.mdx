@@ -8,7 +8,7 @@ icon: 'sparkles'
 
 OmniCoreAgent ships machine-readable documentation endpoints and a repository
 map so coding agents wire policies, pre-call budgets, WAL durability, and
-native ATIF v2.0 telemetry accurately on the first attempt.
+native ATIF v2.0 telemetry from current documentation.
 
 <Info>
 AI tools navigate the docs faster, but verify production security policies and
@@ -125,8 +125,7 @@ Pick your tool below to attach the Hosted Docs MCP server and docs index:
 ## Copy-paste starter prompt for your coding agent
 
 Paste this prompt into Claude Code, Cursor, Antigravity, Codex, or Windsurf when
-scaffolding a new OmniCoreAgent service. It encodes the key runtime invariants
-so your agent produces working, governed code on the first pass:
+scaffolding a new OmniCoreAgent service. It states the main rules to follow:
 
 ```text
 Before writing any code, inspect https://docs-omnicoreagent.omnirexfloralabs.com/llms.txt
@@ -138,13 +137,12 @@ Build an OmniCoreAgent application in Python 3.12+ that follows these rules:
 2. Keep governance_config enabled with build_default_policy("interactive-dev") or stricter,
    explicit PolicyRule allow/ask/deny rules for side-effecting tools, and a pre-call
    model_cost_usd request budget.
-3. Use a durable MemoryRouter ("sql", "redis", or "mongodb") so per-tool WAL checkpoints
-   survive restarts and SIGKILL without repeating non-idempotent tool calls.
+3. Use a durable MemoryRouter ("sql", "redis", or "mongodb") so per-tool WAL checkpoints survive restarts and SIGKILL, and an ask rule on every tool whose effect must not happen twice (the runtime does not re-run an interrupted call, but the model may ask for it again).
 4. Handle awaiting_approval and awaiting_budget return statuses cleanly using
    agent.resolve_approval(...) and agent.resume(run_id).
 5. Configure native ATIF v2.0 telemetry with
    telemetry_exporters=[{"destination": "atif", "output_dir": "./atif_runs"}]
-   (plus redis_url if live streaming is needed) and record delayed rewards with
+   (plus redis_url to publish each finished run to Redis Streams) and record delayed rewards with
    agent.record_outcome(run_id, source=..., reward=..., label=...).
 6. Always call await agent.cleanup() on shutdown and verify imports against the installed
    omnicoreagent package.
@@ -160,7 +158,7 @@ gives agents:
 
 - A package map of `src/omnicoreagent/` (`core/runtime/`, `governance/`, `sandbox/`, `core/telemetry/`, `serve/`, `harbor/`).
 - Exact CI commands (`uv sync --all-extras --all-groups --locked`, `ruff check`, and offline `pytest`).
-- Repository guard tests (`test_docs_code.py`, `test_docs_claims.py`, `test_complete_mediation.py`, `test_extras.py`) so generated changes pass CI cleanly.
+- Repository guard tests (`test_docs_code.py`, `test_docs_claims.py`, `test_complete_mediation.py`, `test_extras.py`) to run before opening a pull request.
 
 ## Contextual actions on every docs page
 
@@ -192,7 +190,7 @@ OMNICOREAGENT_SERVE_* auth, rate limiting, and Redis background workers.
 
 <CardGroup cols={2}>
   <Card title="Quickstart" icon="bolt" href="/docs/getting-started/quickstart">
-    Run a governed, checkpointed agent with ATIF v2.0 export in two minutes.
+    Run a governed, checkpointed agent with ATIF v2.0 export.
   </Card>
   <Card title="Policies" icon="shield-check" href="/docs/core-concepts/policies">
     Write allow, ask, and deny rules across local tools, MCP, shell, and network.

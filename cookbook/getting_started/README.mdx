@@ -76,7 +76,7 @@ The examples start with in-memory defaults. Add `REDIS_URL`, `DATABASE_URL`, or
     }
 }
 ```
-Old messages are summarized, not lost.
+The model sees a summary of old messages. With `"keep"`, the originals stay in the memory store.
 
 ### Context Management
 ```python
@@ -89,7 +89,7 @@ Old messages are summarized, not lost.
     "preserve_recent": 6
 }
 ```
-Long conversations stay within the context budget you configure.
+When a conversation passes the threshold, older messages are summarized or dropped. The most recent messages are always kept, so very large ones can still go over the number you set.
 
 #### Choosing the Right Mode
 
@@ -104,7 +104,7 @@ Long conversations stay within the context budget you configure.
 |--|------------------|----------------|
 | **Token efficiency** | ✅ Better (smaller contexts) | ⚠️ Larger contexts per call |
 | **Predictability** | ✅ Consistent behavior | Depends on message size |
-| **Large messages** | ⚠️ Can exceed limits | ✅ Handles safely |
+| **Large messages** | ⚠️ Can exceed limits | Better, but recent large messages are kept whole |
 | **Cost** | ✅ Lower cumulative | Higher cumulative |
 
 **Recommendations:**
@@ -128,7 +128,7 @@ Large tool responses are automatically saved into the active workspace `artifact
 3. Agent sees preview + file reference in context
 4. Agent uses `read_artifact()` tool to get full content when needed
 
-**Token savings example:**
+**Example sizes (yours will differ):**
 | Tool Response | Without Offloading | With Offloading |
 |---------------|-------------------|-----------------|
 | Web search (50 results) | ~10,000 tokens | ~200 tokens |
@@ -136,7 +136,7 @@ Large tool responses are automatically saved into the active workspace `artifact
 | File read (1000 lines) | ~8,000 tokens | ~200 tokens |
 
 **Tool offloading adds 4 artifact tools:**
-- `read_artifact(artifact_id)` - Read full content
+- `read_artifact(artifact_id)` - Read the content, 32,000 characters at a time by default
 - `tail_artifact(artifact_id, lines)` - Read last N lines
 - `search_artifact(artifact_id, query)` - Search within artifact
 - `list_artifacts()` - List all offloaded artifacts

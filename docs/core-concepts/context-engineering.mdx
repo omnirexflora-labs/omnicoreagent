@@ -196,7 +196,10 @@ four tools to reach the rest:
 | `read_artifact(artifact_id, offset=0, max_chars=32000)` | Reads a bounded slice (default 32,000 chars, hard ceiling 64,000 chars). Paginate larger artifacts with `offset`. |
 | `tail_artifact(artifact_id, lines=50)` | Returns the last `lines` lines — ideal for logs. |
 | `search_artifact(artifact_id, query)` | Returns case-insensitive matching lines with surrounding context. |
-| `list_artifacts()` | Lists offloaded artifacts in the current session and tokens saved. |
+| `list_artifacts()` | Lists what this agent has offloaded since it started, from every session, and tokens saved. |
+
+Artifacts belong to the agent, not to a session or a user. When one deployment
+serves several users, give each user their own agent, or turn `tool_offload` off.
 
 **Context management.** Before every model call, `AgentLoopContextManager`
 measures the run's messages: in `token_budget` mode, tokens against
@@ -215,8 +218,9 @@ call into a `[CONTEXT SUMMARY]` message (`summarize_and_truncate`). A tool call
 and its results are always kept or dropped together. If the summary call fails,
 the run falls back to truncation and carries on.
 
-Set `value` below your model's real context window: the check happens before
-the call, so the provider never sees an oversized prompt.
+Set `value` well below your model's real context window. The check runs before
+each call, but the latest messages are always kept and tool schemas are not
+counted, so very large recent messages can still go over.
 
 ## Options
 
@@ -231,7 +235,7 @@ the call, so the provider never sees an oversized prompt.
 | `tool_offload.enabled` | `True` | Save large tool results to the workspace. |
 | `tool_offload.threshold_bytes` / `threshold_tokens` | `2000` / `500` | Over either one, the result is offloaded. |
 | `tool_offload.max_preview_lines` / `max_preview_tokens` | `10` / `150` | The size of the preview the model gets. |
-| `tool_offload.retention_days` | `7` | Days offloaded artifacts in `workspace/artifacts/` are kept before cleanup (`>= 0`). |
+| `tool_offload.retention_days` | `7` | Accepted, but nothing is deleted automatically today: remove old files in `workspace/artifacts/` yourself. |
 | `memory_config.mode` / `value` | `"sliding_window"` / `10000` | History a run starts with: the latest `value` messages, or (`token_budget`) up to `value` tokens. See [Memory](/docs/core-concepts/memory). |
 
 ```python
@@ -247,7 +251,6 @@ agent_config = {
     "tool_offload": {
         "threshold_tokens": 1000,
         "threshold_bytes": 4000,
-        "retention_days": 14,
     },
 }
 ```

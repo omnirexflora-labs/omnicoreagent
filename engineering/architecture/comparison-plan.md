@@ -26,7 +26,7 @@ checked.
 ## Projects
 
 OpenAI Agents SDK (Python), LangGraph, Pydantic AI, Claude Agent SDK,
-CrewAI.
+CrewAI, Agno.
 
 ## Rows
 
@@ -47,6 +47,10 @@ CrewAI.
 15. Hosted tracing / evaluation product from the same vendor
 16. Languages
 17. License
+18. After a crash, an interrupted tool call is reported, not re-run
+19. Long-term memory, consolidated in the background
+20. Code mode: a model-written program calls your tools
+21. Runs started by outside events
 
 ## Steps
 

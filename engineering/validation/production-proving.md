@@ -1,14 +1,14 @@
 # Proving the runtime in production: what the steward broke, and what was fixed
 
-Status: in progress (2026-09-21). P1–P6 of the
+Status: last updated for 0.6.0 (October 2026). P1–P6 of the
 [production proving plan](../architecture/production-proving-plan.md) are
 done. P3's first two pull requests (#250, #251) were corrupted by the privacy
 filter (findings 27 and 33). The third, #252, opened after the server was
 killed between the push and the pull request, is clean. The maintainer
 merged #251 and #252, and the corrupted author email was restored by hand. P7 (a week
-unattended) is running.
+unattended) was started on 2026-09-21; its final result is not recorded here.
 This page is the write-up the plan promised: what broke, what was fixed,
-what it cost, with the traces. It will be finished when P7 ends.
+what it cost.
 
 ## The application
 
@@ -19,8 +19,8 @@ server), governed by a strict policy of 36 allow, 10 ask and 9 deny rules,
 budgeted in dollars ($5.00 a day, $1.00 a piece of work), with every run
 recorded in full. Its code is `apps/steward/`. It finds work — a failing
 test, an open issue, a failed run of its own — reproduces it in a sandbox,
-fixes it behind a person's approval, and opens a pull request that links its
-own trace. Nothing in it is a demo helper: every scenario asserts what a
+fixes it, and opens a pull request that names its run, with a person approving
+each GitHub write. Nothing in it is a demo helper: every scenario asserts what a
 person would check by hand, against the real server, the real model
 (`gpt-5.6-terra`), the real repository.
 
@@ -31,13 +31,10 @@ to hurt the runtime from the outside — kill the server mid-run, take the
 sandbox away, run out of money, put two workers on one budget, flood it with
 duplicates — and every unit ends with a scripted scenario that either passes
 on the server or names what broke. Between 2026-09-20 and 2026-09-21 it
-found **twenty-seven things wrong** — twenty of them runtime defects,
-two defaults that were wrong for real work,
-three deployment lessons, two missing capabilities — and fixing them
-surfaced two more in the suite's own acceptance check. Rerunning P3 cleanly
-found eight more: seven runtime defects and one mistake of the model's. P7 has found five more so far. Every
-defect is fixed with a test that fails without the fix; the runtime's test
-suite went from 1,756 to 1,881 tests. None of the steward's twenty-seven were visible to the
+found the first 27 items below: runtime defects, wrong defaults, deployment
+lessons and missing features. The list now has 69 items; the later ones come from
+rerunning P3, from P7, from Harbor trials and from the support desk. The runtime
+fixes came with regression tests. None of the steward's first 27 were visible to the test
 suite before, because the suite's models are scripted and its stores are in
 memory. The steward's are not.
 
@@ -313,7 +310,7 @@ Each line names the commit; the plan's execution log has the detail.
     run history — on the server, a run write took 5.1 ms with a hundred runs
     kept and 48.7 ms with two thousand (Redis: 6.6 ms and 103.5 ms). The SQL
     store now keeps a row per entity in any SQLAlchemy database, and a write is
-    flat at about 3 ms; Redis and MongoDB are still snapshot stores. The steward
+    flat at about 3 ms; Redis and MongoDB followed (findings 49 and 50). The steward
     has about forty runs, which is why this was invisible until it was measured.
     (`engineering/validation/scale.md`)
 
@@ -418,8 +415,8 @@ Each line names the commit; the plan's execution log has the detail.
     it could not keep it out of the runtime's, which a command running as the
     same user can read. The key went into the model's context and two
     trajectory files; the files were redacted and the key rotated. The runtime
-    now registers the credentials it holds and replaces them in every tool
-    result and everything telemetry records. On the rerun the model read our
+    now registers the credentials it holds and replaces them, where they appear
+    literally, in every tool result and everything telemetry records. On the rerun the model read our
     own `credentials.py`, dumped the environment again, and got
     `[REDACTED:credential]`; no file of the job held the key. What this cannot
     stop — a command sending a key it can read — is the same for every agent
@@ -442,12 +439,14 @@ crowd. The second application, a **support desk** ([`apps/support_desk/`](../../
 was built for that: customers ask about orders, ask for refunds, and wait while
 a person approves them; a refund is a non-idempotent write to a ledger. It ran
 on a 2-core, 4 GB container against a fake model provider, ramped to 100
-concurrent users, soaked for 30 minutes, and was hurt from outside in 11 ways
+concurrent users, run for 30 minutes at 20 users, and was hurt from outside in 11 ways
 (the desk killed mid-run and mid-refund, Postgres restarted and killed, Redis
 restarted, the provider answering 429 and 500, hanging, streaming slowly, tools
 slowed and timed out). The measurements and every decision are in the
 [production readiness plan](../architecture/production-readiness-plan.md).
-The first ramp failed 46 runs; the last one completed every run.
+The first ramp failed 46 runs. The last one completed every run it admitted, and
+turned away 2.7% of the requests at 100 users with a `503`. The table in the plan
+is the only record: the raw results are not in the repository.
 
 55. **A crowd of runs on one budget failed them.** At 100 users, 46 runs failed
     with "Could not record the budget change", ten of them after their refund
@@ -497,15 +496,15 @@ The first ramp failed 46 runs; the last one completed every run.
 68. **Every request was admitted, and all of them slowed together:** chat p50 was
     37 s at 100 users. A process now admits 24 concurrent runs (the measured
     knee) and answers the rest `503` with `Retry-After`, nothing started; two
-    replicas on the same two cores served 1.7 times one process, each refund
-    exactly once across both.
+    replicas on the same two cores served 1.7 times one process, with as many
+    ledger rows as approved refunds.
 69. **The SQL memory store did a ping, a commit and a rollback per operation**
     (about 45% of a 30-user profile), and resuming a run listed every trace in
     the store. Both are gone; a refund run went from 60 database transactions
     to 39.
 
 Still missed, measured and documented: the runtime's own time per step is
-162 ms at p95 against a 100 ms target, about 100 ms of it CPU in the model
+162 ms at p95 with 20 users and 504 ms with 100 users on one process, against a 100 ms target; about 100 ms of it is CPU in the model
 client library and the telemetry write
 ([OmniServe guide](https://docs-omnicoreagent.omnirexfloralabs.com/docs/how-to-guides/omniserve)).
 
@@ -527,14 +526,12 @@ rather than a defect.
 - The runtime's own CPU per step (about 100 ms, mostly the model client
   library) is the limit on one process; more processes are the answer.
 
-Closed since this list was first written: the SQL task store takes PostgreSQL
-and MySQL; the telemetry index can be a shared database (`archive_index_url`);
+Closed since this list was first written: the SQL task store takes PostgreSQL; the telemetry index can be a shared database (`archive_index_url`);
 finished run records are pruned after 30 days (`run_retention_days`); and
 several processes on one shared database are proved by the support desk
 (findings 61 and 68).
 
 ## The traces
 
-Every run named above is on the server: `GET /telemetry/runs/{run_id}/trace`
-behind the tunnel, and on the steward's page at `/steward/`. The run ids are
+The traces are on a private server and are not public. The run ids are
 in the plan's execution log.

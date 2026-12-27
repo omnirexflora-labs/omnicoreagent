@@ -83,7 +83,7 @@ def cli():
 @click.option("--max-approval-rounds", type=int, default=20, show_default=True,
               help="Most pause-and-resume cycles before giving up.")
 @click.option("--output-dir", "-o", default=None,
-              help="Write result.json and trajectory.json here.")
+              help="Write result.json, trajectory.json and the ATIF v2.0 files (trajectory.atif-e.jsonl, trajectory.atif.jsonl, blobs/) here.")
 @click.option("--json", "as_json", is_flag=True, help="Print result.json to stdout.")
 def run(agent_path, instruction, instruction_file, session_id, run_id, tags,
         provenance_pairs, approval_mode, approvals_file, budget_mode, timeout,

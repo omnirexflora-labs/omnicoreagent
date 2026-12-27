@@ -1,6 +1,6 @@
 ---
 title: "Harbor and Terminal-Bench"
-description: "Run OmniCoreAgent on Harbor tasks and Terminal-Bench with native ATIF v2.0 trajectories (.atif-e.jsonl, .atif.jsonl) for Harbor, atif CLI, and Google Agent Command Center (agents-cli ui)"
+description: "Run OmniCoreAgent on Harbor tasks and Terminal-Bench with native ATIF v2.0 trajectories (.atif-e.jsonl, .atif.jsonl) for Harbor and the atif CLI"
 icon: "flask"
 ---
 
@@ -11,12 +11,12 @@ icon: "flask"
 ```bash
 pip install 'omnicoreagent[harbor]'
 export LLM_API_KEY=...
-omnicoreagent harbor doctor -m gpt-6.1-terra
-omnicoreagent harbor run -d terminal-bench@2.0 -m gpt-6.1-terra -i fix-git --atif-version 2
+omnicoreagent harbor doctor -m gpt-5.4-mini
+omnicoreagent harbor run -d terminal-bench@2.0 -m gpt-5.4-mini -i fix-git --atif-version 2
 ```
 
 <Info>
-Sample outputs below were captured with `openai/gpt-6.1-terra`. Model wording, IDs, timings, and costs will vary on your run.
+Sample outputs below come from September 2026 runs with `openai/gpt-5.4-mini` and Harbor 0.23. The extra now needs Harbor 0.31 or later. The ATIF v2.0 step is an illustration in the current format. Model wording, IDs, timings, and costs will vary on your run.
 </Info>
 
 ## Install and check
@@ -24,15 +24,15 @@ Sample outputs below were captured with `openai/gpt-6.1-terra`. Model wording, I
 ```bash
 pip install 'omnicoreagent[harbor]'
 export LLM_API_KEY=...        # or put it in ./.env
-omnicoreagent harbor doctor -m gpt-6.1-terra
+omnicoreagent harbor doctor -m gpt-5.4-mini
 ```
 
 ```text
 omnicoreagent harbor doctor
   ok    python     3.12.13 (/home/you/project/.venv/bin/python3)
-  ok    harbor     0.31.0
+  ok    harbor     0.23.0
   ok    docker     daemon 29.1.3 answers
-  ok    model      openai/gpt-6.1-terra: key present (LLM_API_KEY, handed on as <OpenAI's key variable>)
+  ok    model      openai/gpt-5.4-mini: key present (LLM_API_KEY, handed on as <OpenAI's key variable>)
   ok    runtime    0.5.0; the container installs omnicoreagent==0.5.0
   ready for a trial
 ```
@@ -48,7 +48,7 @@ trial does, add `--container`. It took almost seven minutes here, most of it
 building the image and installing the runtime:
 
 ```bash
-omnicoreagent harbor doctor -m gpt-6.1-terra --container
+omnicoreagent harbor doctor -m gpt-5.4-mini --container
 ```
 
 ```text
@@ -129,14 +129,14 @@ else:
 Run it (`-n 1`: one trial at a time; `--ak` passes an option to the agent):
 
 ```bash
-omnicoreagent harbor run -p ./fix-average -m gpt-6.1-terra -n 1 --ak run_timeout=540
+omnicoreagent harbor run -p ./fix-average -m gpt-5.4-mini -n 1 --ak run_timeout=540
 ```
 
 Harbor's own summary, at the end:
 
 ```text
   1/1 Mean: 1.000 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 0:05:17 0:00:00
-adhoc • omnicoreagent • gpt-6.1-terra
+adhoc • omnicoreagent • gpt-5.4-mini
 ┏━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━┓
 ┃ Trials ┃ Exceptions ┃  Mean ┃
 ┡━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━┩
@@ -229,7 +229,7 @@ jobs/2026-09-28__06-36-29/
     result.json                              Harbor's verdict: reward, tokens, cost, the run's status
     trial.log
     verifier/reward.txt, test-stdout.txt     what the verifier wrote
-    agent/trajectory.atif-e.jsonl            the live ATIF v2.0 event stream
+    agent/trajectory.atif-e.jsonl            the ATIF v2.0 event stream, written when the run ends
     agent/trajectory.atif.jsonl              the consolidated ATIF v2.0 trajectory
     agent/omnicoreagent/result.json          the run's own result (omnicoreagent run)
     agent/omnicoreagent/trajectory.json      the run's own native trajectory
@@ -258,17 +258,17 @@ unusable.
 `agent/trajectory.atif.jsonl` (consolidated trajectory document) are written
 natively in **ATIF v2.0** (`ATIF-v2.0`) using the official `atif` SDK.
 OmniCoreAgent also registers an `atif.adapters` plugin entry point
-(`omnicoreagent`) and exposes `remote_session_logs_dir`, so Harbor 0.31+
-supports native ATIF v2.0 discovery (`--atif-version 2`), `omnicoreagent harbor view jobs`,
-`atif validate`, `atif inspect`, and Google Agent Command Center (`agents-cli ui`)
-out of the box:
+(`omnicoreagent`) and exposes `remote_session_logs_dir`, which Harbor 0.31+ uses
+to find ATIF v2.0 files (`--atif-version 2`). The files also work with `atif
+validate` and `atif inspect`:
 
 ```bash
-omnicoreagent harbor run -p ./fix-average -m gpt-6.1-terra -n 1 --atif-version 2
+omnicoreagent harbor run -p ./fix-average -m gpt-5.4-mini -n 1 --atif-version 2
 atif validate jobs/*/fix-average__*/agent/trajectory.atif.jsonl
 atif inspect jobs/*/fix-average__*/agent/trajectory.atif.jsonl
-agents-cli ui --dir jobs
 ```
+
+Google's Agent Command Center (`agents-cli ui`) reads ATIF v2.0 files too.
 
 Each step merges its tool call, arguments, output, timing, exit code,
 approval decision (`ApprovalInfo`), canonical overlay (`shell_command`,
@@ -281,7 +281,7 @@ into a single unified ATIF v2.0 `Action` (abridged):
 {"type":"step","session_id":"...","trajectory_id":"...","step":{
   "step_id": 6,
   "source": "agent",
-  "model": {"name": "openai/gpt-6.1-terra", "version": "gpt-6.1-terra"},
+  "model": {"name": "openai/gpt-5.4-mini", "version": "gpt-5.4-mini"},
   "actions": [{
     "action_id": "call_1",
     "type": "tool",
@@ -291,7 +291,7 @@ into a single unified ATIF v2.0 `Action` (abridged):
     "output": [{"type": "text", "text": "..."}],
     "extensions": {"com.omnicoreagent.governance": {"sandbox_provider": "local", "matched_rule_ids": ["allow_host_commands"]}}
   }],
-  "metrics": {"input_tokens": 2291, "output_tokens": 34, "cache_read_tokens": 2048, "cache_write_tokens": 0, "cost_usd": 0.00048885}
+  "metrics": {"input_tokens": 2291, "output_tokens": 34, "cache_read_tokens": 2048, "cost_usd": 0.00048885}
 }}
 ```
 
@@ -304,8 +304,7 @@ trajectories (`parent_reason="continuation"`), and subagent calls are
 flattened as sibling trajectories (`parent_reason="subagent"`).
 
 The trajectory's `com.omnicoreagent.wal` and `com.omnicoreagent.governance`
-extensions carry `run_id`, `evidence_status`, `runtime_status`
-(`awaiting_budget`, `awaiting_approval`, or `suspended` for paused runs),
+extensions carry `run_id`, `evidence_status`, `runtime_status` (`suspended` for a paused run),
 MCP server connection states, and security warnings (such as
 `host_execution_not_contained` when commands run directly in the task
 container; see [How it works](#how-it-works)).
@@ -320,15 +319,15 @@ A dataset is named `name@version`; `-i` picks tasks by name (globs work),
 `-l` caps how many, `-n` runs that many at once (Harbor's default is 4):
 
 ```bash
-omnicoreagent harbor run -d terminal-bench@2.0 -m gpt-6.1-terra -i fix-git
-omnicoreagent harbor run -d terminal-bench@2.0 -m gpt-6.1-terra -n 4
+omnicoreagent harbor run -d terminal-bench@2.0 -m gpt-5.4-mini -i fix-git
+omnicoreagent harbor run -d terminal-bench@2.0 -m gpt-5.4-mini -n 4
 ```
 
 `--dry-run` checks the configuration and the task list without running
 anything:
 
 ```bash
-omnicoreagent harbor run -d terminal-bench@2.0 -m gpt-6.1-terra --dry-run
+omnicoreagent harbor run -d terminal-bench@2.0 -m gpt-5.4-mini --dry-run
 ```
 
 ```text
@@ -357,7 +356,7 @@ command does not exist:
 ```
 
 ```bash
-omnicoreagent harbor run -p ./fix-average -m gpt-6.1-terra -n 1 --mcp-config broken-mcp.json
+omnicoreagent harbor run -p ./fix-average -m gpt-5.4-mini -n 1 --mcp-config broken-mcp.json
 omnicoreagent harbor results jobs/2026-09-28__06-42-25
 ```
 
@@ -389,7 +388,7 @@ network_mode = "allowlist"`). The agent still has to reach its model, so
 allow the model's host for the run:
 
 ```bash
-omnicoreagent harbor run -p ./task -m gpt-6.1-terra --allow-agent-host api.openai.com
+omnicoreagent harbor run -p ./task -m gpt-5.4-mini --allow-agent-host api.openai.com
 ```
 
 Everything else the agent needs is fetched when it is installed, while the
@@ -433,9 +432,7 @@ could not connect to it.
   then emits a native ATIF v2.0 bundle (`trajectory.atif-e.jsonl`,
   `trajectory.atif.jsonl`, and `agent/blobs/`) for Harbor.
 - **What the model never sees.** The runtime's credentials (the model's key,
-  and environment variables that hold credentials) are replaced with
-  `[REDACTED:credential]` in everything a tool returns and everything
-  recorded. Commands see only named variables (`PATH`, `HOME`, `LANG`, ... and
+  and environment variables that hold credentials) are replaced with `[REDACTED:credential]` wherever they appear as written in what a tool returns or what is recorded; an encoded or split key is not caught. Commands see only named variables (`PATH`, `HOME`, `LANG`, ... and
   those you add with `--ae NAME=value`, except credentials). This cannot stop
   a command from sending a key it can read, so run trials with a key meant
   for them, with a spending limit.
@@ -471,7 +468,7 @@ and `results` are in the [CLI reference](/docs/reference/cli).
     A bare model name outside the families above:
 
     ```text
-    Error: Cannot tell which provider serves 'llama-4'. Name it as provider/model, for example openai/gpt-6.1-terra or anthropic/claude-sonnet-5.
+    Error: Cannot tell which provider serves 'llama-4'. Name it as provider/model, for example openai/gpt-5.6-terra or anthropic/claude-sonnet-5.
     ```
 
     Name it `provider/model`. `doctor -m` reports the same as a `FAIL model` line.
@@ -479,7 +476,7 @@ and `results` are in the [CLI reference](/docs/reference/cli).
 
   <Accordion title="FAIL model ...: no key">
     ```text
-      FAIL  model      openai/gpt-6.1-terra: no key; set LLM_API_KEY (or <OpenAI's key variable>)
+      FAIL  model      openai/gpt-5.4-mini: no key; set LLM_API_KEY (or <OpenAI's key variable>)
     ```
 
     The real line names OpenAI's own variable. Set `LLM_API_KEY` in the
@@ -542,8 +539,8 @@ and `results` are in the [CLI reference](/docs/reference/cli).
     will install:
 
     ```bash
-    omnicoreagent harbor doctor -m gpt-6.1-terra --ak wheel=./omnicoreagent-0.5.1.dev1-py3-none-any.whl
-    omnicoreagent harbor run -p ./fix-average -m gpt-6.1-terra --ak wheel=./omnicoreagent-0.5.1.dev1-py3-none-any.whl
+    omnicoreagent harbor doctor -m gpt-5.4-mini --ak wheel=./omnicoreagent-0.5.1.dev1-py3-none-any.whl
+    omnicoreagent harbor run -p ./fix-average -m gpt-5.4-mini --ak wheel=./omnicoreagent-0.5.1.dev1-py3-none-any.whl
     ```
   </Accordion>
 

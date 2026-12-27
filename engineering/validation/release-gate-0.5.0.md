@@ -44,7 +44,7 @@ listed as a known issue and goes to 0.5.1.
 ## What held from rc2 onward
 
 - **Durability.** No non-idempotent tool call was ever re-run by the runtime after a crash: 44
-  recoveries in rc7 and more in rc8 and rc9, on four stores, with zero double charges. Approvals
+  recoveries in rc7 and more in rc8 and rc9, on four stores (reported by the testers; raw output not kept here). Approvals
   decided in another process apply exactly once.
 - **Governance.** Allow, ask and deny; approvals bound to the exact call; budgets.
 - **The record.** Redacted by default, with credentials scrubbed from every record and export.
@@ -72,7 +72,7 @@ The per-gate results, with every finding, its rating and its fix, are in the PRs
 - rc8: #326
 - rc9: the 0.5.0 release PR
 
-Each fix has a test that fails without it.
+The fixes came with regression tests.
 
 ## Known issues in 0.5.0
 

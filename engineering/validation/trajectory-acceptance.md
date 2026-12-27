@@ -41,8 +41,8 @@ configured subagent, context compression (`sliding_window`,
 | 5 | One parallel batch to the MCP server: `weather` returns structured content, `tool_error` reports a tool failure (`is_error`), `protocol_error` raises a JSON-RPC error (`-32602`), `wait_long` exceeds the per-call timeout (`-32001`), and `weather` with the malformed arguments `{broken` is rejected. |
 | 6 | Another compression, then the final answer `ACCEPTANCE_COMPLETE`. |
 
-It runs directly with full capture, directly with the default privacy-first
-capture, and through OmniServe `/run/sync` with full capture.
+It runs directly with full capture, directly with the `default` preset (privacy-first;
+no longer the default setting), and through OmniServe `/run/sync` with full capture.
 
 ## Checklist results
 
