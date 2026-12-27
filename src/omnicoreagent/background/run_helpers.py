@@ -116,3 +116,14 @@ def result_preview(result: Any) -> str:
     if isinstance(result, dict) and "response" in result:
         return str(result["response"])[:1000]
     return str(result)[:1000]
+
+
+def not_retried(cause: str, found: list[dict[str, str]]) -> str:
+    """The error of a run left for a person because of what it already did."""
+    calls = ", ".join(
+        f"{item['tool_name']} {item['tool_call_id']}: {item['outcome']}" for item in found
+    )
+    return (
+        f"{cause} Not retried: the run has side effects "
+        f"({calls}); a person decides whether to run it again."
+    )

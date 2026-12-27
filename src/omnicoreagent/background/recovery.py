@@ -16,10 +16,13 @@ from omnicoreagent.background.models import (
     RunStatus,
     utc_now,
 )
-from omnicoreagent.background.run_helpers import release_lease_patch, retries_spent
+from omnicoreagent.background.run_helpers import not_retried, release_lease_patch, retries_spent
 from omnicoreagent.background.store.base import AbstractTaskStore
 from omnicoreagent.background.transitions import BackgroundRunTransitions
-from omnicoreagent.core.runs import lease_expired, not_resumable
+from omnicoreagent.core.runs import lease_expired, not_resumable, side_effects
+
+# How the agent's own record can say a run ended, other than at a deadline.
+_ENDED_FOR_GOOD = frozenset({"completed", "failed", "blocked", "cancelled", "abandoned"})
 
 
 class BackgroundRunRecovery:
@@ -108,6 +111,20 @@ class BackgroundRunRecovery:
 
         attempts = await self.task_store.list_attempts(stolen.run_id)
         if retries_spent(attempts) <= task.retry_policy.max_retries:
+            # The agent ended the run and the worker died before it could say
+            # so. A retry starts it from the first step, so, as for a failed
+            # attempt, not after a side effect. (A timed-out run is resumed by
+            # its retry, which repeats nothing.)
+            ended = record is not None and record.get("status") in _ENDED_FOR_GOOD
+            found = side_effects(record) if ended else []
+            if found:
+                await self.transitions.mark_terminal(
+                    stolen,
+                    RunStatus.FAILED,
+                    not_retried("lease expired.", found),
+                    {"side_effects": found},
+                )
+                return
             await self.requeue_run(stolen, resumed=False)
             return
 

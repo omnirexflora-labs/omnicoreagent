@@ -39,6 +39,23 @@ from omnicoreagent.governance.telemetry import (
 from omnicoreagent.sandbox.base import SandboxRuntime
 
 
+def _approval_metadata(request: AuthorityRequest) -> dict:
+    """What an approval shows: the request's own metadata, and a warning when
+    an earlier call of this run may already have done what this one asks."""
+    from omnicoreagent.core.runs import current_run, earlier_calls
+
+    metadata = approval_metadata(request)
+    run = current_run()
+    if run is not None and metadata.get("tool_name"):
+        metadata["earlier_calls"], metadata["warning"] = earlier_calls(
+            run.record,
+            tool_name=metadata["tool_name"],
+            tool_call_id=metadata.get("tool_call_id"),
+            arguments_digest=metadata.get("arguments_digest"),
+        )
+    return metadata
+
+
 class GovernanceEngine:
     def __init__(
         self,
@@ -304,7 +321,7 @@ class GovernanceEngine:
                 if decision.constraints.approval_expires_seconds is not None
                 else None
             ),
-            metadata=approval_metadata(request),
+            metadata=_approval_metadata(request),
         )
         already_asked = getattr(self.approval_resolver, "already_asked", None)
         if already_asked is None or not already_asked(approval):

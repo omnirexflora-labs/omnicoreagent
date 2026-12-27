@@ -4,6 +4,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from omnicoreagent.core.tools.base_tool_handler import BaseToolHandler
+from omnicoreagent.core.tools.call_start import note_may_have_acted
 from omnicoreagent.core.tools.mcp_results import is_mcp_call_result, mcp_result_text
 
 if TYPE_CHECKING:
@@ -83,6 +84,16 @@ def _rejected_before_execution(error: BaseException) -> bool:
     return False
 
 
+def _never_ran(error: BaseException) -> bool:
+    """Whether the server answered that it did not run the tool: no such
+    method, bad parameters, or a session it no longer has."""
+    from mcp import MCPError
+
+    if isinstance(error, MCPError) and error.code in {-32601, -32602}:
+        return True
+    return _rejected_before_execution(error)
+
+
 class MCPToolHandler(BaseToolHandler):
     """Execute tools from one resolved MCP server session."""
 
@@ -114,6 +125,8 @@ class MCPToolHandler(BaseToolHandler):
         try:
             result = await self._call_once(info, tool_name, tool_args)
         except Exception as exc:
+            if not (was_dead_before_call or _never_ran(exc)):
+                note_may_have_acted()
             if not is_dropped_session(exc) or info.get("reconnect") is None:
                 return mcp_error_result(exc)
             # Reconnect the session so subsequent calls work, but only retry
@@ -146,8 +159,15 @@ class MCPToolHandler(BaseToolHandler):
             try:
                 result = await self._call_once(info, tool_name, tool_args)
             except Exception as retry_error:
+                if not _never_ran(retry_error):
+                    note_may_have_acted()
                 return mcp_error_result(retry_error)
-        return self._scrub_mcp_result(tool_name, result)
+        scrubbed = self._scrub_mcp_result(tool_name, result)
+        if scrubbed is not result or getattr(result, "is_error", False):
+            # The server ran the tool: it failed there, or only its output
+            # was refused here.
+            note_may_have_acted()
+        return scrubbed
 
     async def _record_reconnect(
         self,

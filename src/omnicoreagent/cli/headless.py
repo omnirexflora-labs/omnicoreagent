@@ -383,6 +383,11 @@ async def _execute_headless(agent: Any, request: HeadlessRequest) -> HeadlessOut
                             "decision": decision.decision,
                             "rule": decision.rule,
                             "note": decision.note,
+                            **(
+                                {"warning": approval["warning"]}
+                                if approval.get("warning")
+                                else {}
+                            ),
                         }
                     )
                 if undecided:

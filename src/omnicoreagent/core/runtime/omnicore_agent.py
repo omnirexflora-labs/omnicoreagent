@@ -2092,6 +2092,10 @@ class OmniCoreAgent:
             if current.get("status") in _ENDED_RUN_STATUSES:
                 return
             current["status"] = status
+            # A process still running it loses the run, as in a takeover: its
+            # next save is refused, before its next tool call. Left the owner,
+            # it went on and the run ended "completed".
+            current["owner"] = f"owner_closed_{uuid.uuid4().hex}"
             current["error"] = {"type": "RunEndedOutside", "message": reason}
             if status in SIDE_EFFECT_STATUSES:
                 note_side_effects(current)
@@ -3474,6 +3478,9 @@ def _public_approval(approval: dict[str, Any], record: dict[str, Any]) -> dict[s
         # For a folder operation: the files under an ask rule that this one
         # question covers, the first few and "and N more".
         "covered_files": approval.get("covered_files"),
+        # Set when an earlier call of this run may already have done this.
+        "warning": approval.get("warning"),
+        "earlier_calls": list(approval.get("earlier_calls") or []),
         "risk_level": approval.get("risk_level"),
         "reason": approval.get("reason"),
         "expires_at": approval.get("expires_at"),

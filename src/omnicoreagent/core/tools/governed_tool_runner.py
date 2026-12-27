@@ -10,7 +10,7 @@ from omnicoreagent.core.telemetry.recorder import redacts_governed_arguments
 from omnicoreagent.core.types import (
     ToolCallResult,
 )
-from omnicoreagent.core.tools.call_start import call_began, tracking_call_start
+from omnicoreagent.core.tools.call_start import call_began, note_may_have_acted, tracking_call_start
 from omnicoreagent.core.tools.tool_observation_guardrail import scrub_tool_results
 from omnicoreagent.governance.calls import on_behalf_of
 from omnicoreagent.governance.capabilities import tool_authority_requests
@@ -20,6 +20,15 @@ from omnicoreagent.governance.errors import (
     PolicyDeniedError,
     ToolArgumentsInvalid,
 )
+
+
+def _scrubbed(result: dict[str, Any], guardrail: Any) -> dict[str, Any]:
+    succeeded = result.get("status", "success") == "success"
+    result = scrub_tool_results([result], guardrail)[0]
+    if succeeded and result.get("status") == "error":
+        # Only the output was refused: the tool did its work.
+        note_may_have_acted()
+    return result
 
 
 class GovernedToolRunner:
@@ -92,7 +101,7 @@ class GovernedToolRunner:
                         tool_name=single_tool.tool_name,
                     )
                 if result_guardrail is not None:
-                    result = scrub_tool_results([result], result_guardrail)[0]
+                    result = _scrubbed(result, result_guardrail)
                 result.pop("_guardrail_telemetry", None)
                 if self.governance_engine is not None:
                     return _redact_tool_result_args(result)
@@ -202,7 +211,7 @@ class GovernedToolRunner:
                         tool_name=single_tool.tool_name,
                     )
                 if result_guardrail is not None:
-                    result = scrub_tool_results([result], result_guardrail)[0]
+                    result = _scrubbed(result, result_guardrail)
                 guardrail_signal = result.pop("_guardrail_telemetry", None)
                 if guardrail_signal is not None:
                     await telemetry_recorder.emit_event(

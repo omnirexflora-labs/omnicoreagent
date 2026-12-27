@@ -220,6 +220,10 @@ class RunApprovalResolver:
                 # For a folder operation: the files under an ask rule that the
                 # one question covers.
                 "covered_files": metadata.get("covered_files"),
+                # An earlier call of this run that may already have done this
+                # (a crash cut it off), for the person deciding.
+                "warning": metadata.get("warning"),
+                "earlier_calls": list(metadata.get("earlier_calls") or []),
                 "created_at": now.isoformat(),
                 "expires_at": (approval.expires_at or now + DEFAULT_APPROVAL_TTL).isoformat(),
                 "approver": None,
