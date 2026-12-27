@@ -9,9 +9,11 @@ icon: 'clock-rotate-left'
 Every release and its full release notes are also published on
 [GitHub Releases](https://github.com/omnirexflora-labs/omnicoreagent/releases).
 
-<Update label="Unreleased" description="After 0.8.0">
+<Update label="0.8.1" description="December 2026 · Python 3.12+">
 
-Fixes for payments, crash recovery, and what one session or an agent's own tools could reach. They came from checking these docs against the code. Your code runs unchanged, but one default is new: a run can now wait for a person where it used to go on ([below](#changed)). Approvals carry three new fields.
+One new default, and fixes for payments, crash recovery, and what one session or an agent's own tools could reach.
+
+**The new default:** if a tool call was cut off and the model asks for it again, the run now waits for a person where it used to go on. To turn that off, set `governance_config={"uncertain_repeat": "off"}`; for agents nobody watches, use `"skip"`. Your code runs unchanged otherwise. Approvals carry three new fields. The fixes came from checking these docs against the code.
 
 ### Changed
 

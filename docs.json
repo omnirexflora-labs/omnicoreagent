@@ -17,7 +17,7 @@
         "decoration": "grid"
     },
     "banner": {
-        "content": "v0.8.0 is out: native ATIF v2.0 trajectories and delayed outcomes → [Explore ATIF v2.0 & Outcomes](/docs/how-to-guides/outcomes-and-training)",
+        "content": "v0.8.1 is out: a person is asked before a call that was cut off runs again → [See what changed](/docs/changelog)",
         "dismissible": true
     },
     "navbar": {
