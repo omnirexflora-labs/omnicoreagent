@@ -33,7 +33,7 @@ day one, plus four production capabilities wired into the same control plane:
   - [Governed operational workspace memory](/docs/core-concepts/workspace-memory) (`MEMORY.md` + `memory/*.md` with write-deny & prompt-injection guards, consolidated nightly by `ReflectionWorker` behind developer approval).
   - [Monty Code Mode](/docs/core-concepts/code-mode) (`run_code`), where model-written Python calls your tools inside Monty 1.x with mid-script policy enforcement and approval pauses.
   - Native [Redis Streams triggers + Dead Letter Queue](/docs/core-concepts/background-agents) (`omnicoreagent[events]`) with consumer groups, stale reclaim, and idempotent event deduplication.
-  - Reproducible zero-LLM-judge [benchmarks](/docs/benchmarks) proving zero accuracy tax on Terminal-Bench 2.0 (90% vs. 90%) and 10/10 vs. 2/10 on unattended production ops tasks.
+  - Reproducible [benchmarks](/docs/benchmarks): 9 of 10 on a Terminal-Bench 2.0 subset, the same as Harbor's `terminus-2`, and a crash test you can rerun without an API key.
 
 Sandboxes, human approval, MCP, sub-agents, scheduling, and an HTTP server come
 with it too; most runtimes now have their own.
@@ -99,7 +99,7 @@ separate package, or a paid product. **No** = docs say or show it is not there.
 | **19. Governed operational workspace memory + nightly reflection** | Yes: `MEMORY.md` with write-deny & injection guard; midnight `ReflectionWorker` behind approval | Partial: sessions and external memory integrations; no built-in reflection worker | Partial: Store API / LangMem (separate); no write-deny or approval-gated reflection | Not documented (message history) | Partial: `CLAUDE.md` and auto-memory files; no built-in approval-gated reflection | Partial: built-in entity memory; no write-deny or approval-gated reflection | Partial: DB-backed agent/user memory; no write-deny or approval-gated reflection |
 | **20. Monty Code Mode (`run_code`) with mid-script approvals** | Yes: Monty 1.x; every tool call governed, traced, and pauseable mid-script | Not documented (sandbox shell/code only) | Not documented (sandbox tools) | Partial: Monty code mode in Harness; no mid-script policy pause/resume documented | Not documented (Bash/sandbox execution) | Not documented (`CodeInterpreterTool` in Docker/E2B) | Not documented (Python/sandbox toolkits) |
 | **21. Native event-driven Redis Streams triggers + DLQ** | Yes: consumer groups, stale reclaim, idempotent dedupe, DLQ (`omnicoreagent[events]`) | Not documented | Partial: webhooks/triggers in LangSmith Deployment (paid) | Not documented (via external engines) | Not documented | Partial: automation triggers in CrewAI AMP (paid) | Partial: AgentOS durable queue; no native Redis Streams DLQ trigger documented |
-| **22. Reproducible zero-LLM-judge benchmarks** | Yes: Terminal-Bench 2.0 (90% vs. 90%) + Governed Ops Suite (10/10 vs. 2/10) | Not documented | Not documented | Not documented | Not documented | Not documented | Not documented |
+| **22. Reproducible zero-LLM-judge benchmarks** | Yes: Terminal-Bench 2.0 subset (90% vs. 90%) and a crash test | Not documented | Not documented | Not documented | Not documented | Not documented | Not documented |
 
 ## Sources
 
