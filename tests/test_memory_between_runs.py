@@ -13,7 +13,7 @@ the option, a task runs exactly as it did.
 
 from __future__ import annotations
 
-import logging
+import warnings
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -202,6 +202,21 @@ async def test_a_check_that_says_yes_refuses_the_repeat_and_asks_nobody():
 
 
 @pytest.mark.asyncio
+async def test_a_goal_says_which_of_its_lost_calls_a_check_found():
+    """It listed as unknown what the check had confirmed."""
+    agent, manager, box = await _setup(
+        invite(), invite("c2", BEN), "sent?", check=lambda box: lambda email: email in box.sent[:1] or None
+    )
+    box.hang_at = {1, 2}
+    await manager.goals.create("g", outcome="Reviewed", created_by="amy")
+    await manager.run_now("goal.g", wait=True)
+    lost = (await manager.goals.get("g")).lost
+    assert [(call["arguments"], call.get("happened")) for call in lost] == [
+        (ADA, True), (BEN, None),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_a_check_that_says_no_lets_it_run():
     async def never_sent(email):
         return False
@@ -377,10 +392,11 @@ def test_the_note_says_how_the_last_run_ended(ended, says):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("memory, warned", [(None, True), ("sql", False)])
 async def test_a_saved_task_with_an_agent_that_forgets_is_warned_about(
-    tmp_path, monkeypatch, caplog, memory, warned
+    tmp_path, monkeypatch, memory, warned
 ):
     """The first example of the goals page was set up like that, and nothing said
-    that a crash would make it send an email twice (the 2026-12-29 review)."""
+    that a crash would make it send an email twice (the 2026-12-29 review). Said
+    in the log alone, a plain program never showed it."""
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/memory.db")
     agent = OmniCoreAgent(
         name="steward", system_instruction="x",
@@ -390,16 +406,20 @@ async def test_a_saved_task_with_an_agent_that_forgets_is_warned_about(
     store = {"backend": "sql", "url": f"sqlite:///{tmp_path}/tasks.db"}
     manager = BackgroundAgentManager(task_store=store)
     await manager.register_agent("steward", agent)
-    with caplog.at_level(logging.WARNING):
+
+    def count(seen):
+        return sum("keeps its memory in this process" in str(item.message) for item in seen)
+
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
         await manager.register_task(
             task_id="plain", agent_id="steward", query="q", schedule={"type": "manual"}
         )
-        assert "keeps its memory in this process" not in caplog.text
+        assert count(seen) == 0
         await manager.goals.create("g", outcome="x")
         await manager.goals.create("h", outcome="y")
-        assert caplog.text.count("keeps its memory in this process") == int(warned)
+        assert count(seen) == int(warned)
         # And at each start, not only when the goal is set.
-        caplog.clear()
         after = BackgroundAgentManager(task_store=store)
         await after.register_agent("steward", agent, replace=True)
-        assert caplog.text.count("keeps its memory in this process") == int(warned)
+        assert count(seen) == 2 * int(warned)

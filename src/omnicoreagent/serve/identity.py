@@ -213,12 +213,14 @@ async def _is_used(agent: Any, session_id: str, user_id: str) -> bool:
         session_id=session_id, limit=1
     ):
         return True
-    trace = await agent.get_latest_trace(session_id)
     # Traces outlive a deletion, and by default a restart too, which the memory
     # store doesn't: people were locked out of their own conversations. The
-    # trace says whose it was (2026-12-29).
-    extra = ((trace or {}).get("metadata") or {}).get("extra") or {}
-    return bool(trace) and extra.get("user_mark") != user_mark(session_id, user_id)
+    # traces say whose it was (2026-12-29). One that names them is enough, since
+    # your own code may have run in it naming nobody, unless one names somebody
+    # else: an ID that two people had is neither's.
+    traces = await agent.list_telemetry_traces(session_id=session_id)
+    marks = {((trace.get("metadata") or {}).get("extra") or {}).get("user_mark") for trace in traces}
+    return bool(traces) and marks - {None} != {user_mark(session_id, user_id)}
 
 
 _RUNTIME_SESSIONS = ("goal:", "background:")

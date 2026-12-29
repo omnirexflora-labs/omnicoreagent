@@ -33,6 +33,7 @@ from omnicoreagent.background.models import (
     StrictModel,
     utc_now,
 )
+from omnicoreagent.background.waiting import ASKED_KEY
 from omnicoreagent.core.logging import logger
 
 LOOK_EVERY_SECONDS = 0.5
@@ -42,6 +43,9 @@ TELL_SECONDS = 30.0
 # A notice whose state isn't there after this long is about nothing: the
 # process died before the state was saved, or somebody has answered since.
 NOTHING_AFTER_SECONDS = 60.0
+# It is saved just before its state. A look that came in between left it to the
+# end of its claim, and a question reached nobody for a minute.
+_SOON = (0.05, 0.2, 0.75)
 # A task's ID can be as long as a store's key, and a notice's key holds it.
 _KEY_AT_MOST = 255
 
@@ -99,7 +103,7 @@ class Attendant:
     async def about_run(self, run: BackgroundRun, status: RunStatus) -> None:
         await self._save(
             Notice(
-                key=f"run:{run.run_id}:{run.attempt}", agent_id=run.agent_id, task_id=run.task_id,
+                key=_key_of(run), agent_id=run.agent_id, task_id=run.task_id,
                 run_id=run.run_id, goal_id=run.metadata.get(GOAL_KEY), state=status.value,
             )
         )
@@ -176,8 +180,14 @@ class Attendant:
 
     async def _tell(self, notice: Notice) -> bool:
         item = await self._now(notice)
+        old = utc_now() - notice.created_at > timedelta(seconds=NOTHING_AFTER_SECONDS)
+        for seconds in () if old else _SOON:
+            if item is not None:
+                break
+            await asyncio.sleep(seconds)
+            item = await self._now(notice)
         if item is None:
-            if utc_now() - notice.created_at > timedelta(seconds=NOTHING_AFTER_SECONDS):
+            if old:
                 await self._store.delete_notice(notice.key)
             return False
         function = self._function
@@ -240,29 +250,34 @@ class Attendant:
         if (
             run is None
             or run.status not in WAITING_RUN_STATUSES
-            or notice.key != f"run:{run.run_id}:{run.attempt}"
+            or notice.key != _key_of(run)
         ):
             return None
         if run.status == RunStatus.AWAITING_BUDGET:
             question = f"{run.agent_id} ran out of budget. {run.result_preview}. Give it more?"
             return Attention(kind=AttentionKind.BUDGET, question=question, **said)
         approvals = await self._pending(run)
+        if approvals == []:
+            return None  # somebody was quicker: it is answered, and goes on soon
         calls = ", ".join(
-            f"{item['tool_name']} {json.dumps(item['arguments'], ensure_ascii=False)}" for item in approvals
+            f"{item['tool_name']} {json.dumps(item['arguments'], ensure_ascii=False)}" for item in approvals or []
         )
         # That it may have happened already is what a person has to know most: a
         # reviewer said yes to a question that left it out, and the email went
         # twice (2026-12-29).
-        warnings = dict.fromkeys(item["warning"] for item in approvals if item["warning"])
+        warnings = dict.fromkeys(item["warning"] for item in approvals or [] if item["warning"])
         question = ". ".join([f"May {run.agent_id} do this? {calls or run.result_preview}", *warnings])
-        return Attention(kind=AttentionKind.APPROVAL, question=question, approvals=approvals, **said)
+        return Attention(kind=AttentionKind.APPROVAL, question=question, approvals=approvals or [], **said)
 
-    async def _pending(self, run: BackgroundRun) -> list[dict[str, Any]]:
+    async def _pending(self, run: BackgroundRun) -> list[dict[str, Any]] | None:
+        """What its record still asks. None: there is no record to read."""
         try:
             record = await self._manager._supervisor.checkpoint_of(run)
         except Exception as exc:  # noqa: BLE001 - say less rather than nothing.
             logger.warning(f"Could not read run {run.run_id}: {type(exc).__name__}: {exc}")
             record = None
+        if record is None:
+            return None
         return [
             {
                 key: item.get(key)
@@ -271,6 +286,14 @@ class Attendant:
                     "reason", "warning", "earlier_calls",
                 )
             }
-            for item in (record or {}).get("approvals") or []
+            for item in record.get("approvals") or []
             if item.get("status") == "pending"
         ]
+
+
+def _key_of(run: BackgroundRun) -> str:
+    """One for each question of a run. A client's resume can bring it to its
+    next one within the same attempt."""
+    asked = run.metadata.get(ASKED_KEY)
+    which = hashlib.sha256(" ".join(sorted(asked)).encode()).hexdigest()[:16] if asked else run.attempt
+    return f"run:{run.run_id}:{which}"

@@ -23,7 +23,7 @@ from omnicoreagent.background import (
     NotYourGoalError,
     RunStatus,
 )
-from omnicoreagent.background import supervisor as supervisor_module
+from omnicoreagent.background import goals as goals_module
 from omnicoreagent.background import waiting as waiting_module
 from omnicoreagent.core.model_protocol import ToolRequest
 from omnicoreagent.governance import GovernanceEngine, PolicyRule, build_default_policy
@@ -95,6 +95,24 @@ async def test_agent_resume_ends_the_wait_and_the_run_keeps_its_goal(kind):
             assert goal.status == GoalStatus.WAITING, "the goal's own tools were there"
         else:
             assert (await manager.run_now("t")).status != RunStatus.SKIPPED
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_the_goal_is_judged_when_a_clients_run_of_it_ends():
+    agent = await _agent([call("p1")], "all paid", **_pays())
+    manager = await _manager(agent, start=False)
+    paid = []
+    manager.goals.check(lambda: bool(paid), name="paid")
+    await manager.start()
+    try:
+        await manager.goals.create("g", outcome="It is paid", results=[{"text": "paid", "check": "paid"}])
+        run = await _asking(manager)
+        await _approve(agent, run.run_id)
+        paid.append(True)
+        await agent.resume(run.run_id)
+        assert (await manager.goals.get("g")).status == GoalStatus.MET
     finally:
         await manager.shutdown()
 
@@ -326,15 +344,52 @@ async def test_after_a_new_policy_whoever_set_the_goal_has_it_go_on(how, monkeyp
             await after.goals.resume("g", by="ada")
 
         goal = await _until(after, "g", GoalStatus.ACTIVE, runs=1)
-        assert (await after.list_runs("goal.g"))[0].status == RunStatus.COMPLETED
+        (run,) = await after.list_runs("goal.g")
+        assert (await after.wait_for_run(run.run_id, 10)).status == RunStatus.COMPLETED
         assert (await after.goals.get("g")).reason is None and goal.met is False
     finally:
         await after.shutdown()
 
 
 @pytest.mark.asyncio
+async def test_the_run_that_waited_under_the_old_policy_ends(monkeypatch):
+    """Whoever answered it would have had it go on under rules that are gone."""
+    agent = await _agent([call("p1")], "paid", **_pays())
+    manager = await _manager(agent, governance_engine=_policy("a"))
+    await manager.goals.create("g", outcome="It is paid", created_by="ada")
+    run = await _asking(manager, "goal.g")
+    await manager.shutdown()
+
+    after = await _manager(agent, start=False, task_store=manager.task_store, governance_engine=_policy("b"))
+    try:
+        await after.goals.change("g", check_every="2d", by="ada")
+        assert (await after.get_run(run.run_id)).status == RunStatus.CANCELLED
+    finally:
+        await after.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_goal_that_is_stopped_while_the_look_wakes_it_stays_asleep(monkeypatch):
+    manager = await _manager(await _agent(), start=False)
+    goal = await manager.goals.create("g", outcome="o", created_by="ada")
+    store, real = manager.task_store, manager.task_store.set_schedule_paused
+    await manager.goals._rest(goal)  # what a crash leaves: it goes on, asleep
+    assert (await store.get_schedule_state("goal.g")).paused
+
+    async def stopped_just_then(task_id, paused, **kwargs):
+        monkeypatch.setattr(store, "set_schedule_paused", real)
+        await manager.goals.stop("g", by="ada")
+        return await real(task_id, paused, **kwargs)
+
+    monkeypatch.setattr(store, "set_schedule_paused", stopped_just_then)
+    await manager.goals._look_after(goal)
+    assert (await manager.goals.get("g")).status == GoalStatus.STOPPED
+    assert (await store.get_schedule_state("goal.g")).paused
+
+
+@pytest.mark.asyncio
 async def test_a_worker_without_the_goals_check_leaves_its_runs_to_one_that_has_it(monkeypatch, caplog):
-    monkeypatch.setattr(supervisor_module, "ANOTHER_WORKER_SECONDS", 0.2)
+    monkeypatch.setattr(goals_module, "NOBODY_AFTER_SECONDS", 0.5)
     first = await _manager(await _agent(), start=False)
     first.goals.check(lambda: False, name="paid")
     await first.goals.create("g", outcome="o", results=[{"text": "paid", "check": "paid"}])
@@ -343,7 +398,12 @@ async def test_a_worker_without_the_goals_check_leaves_its_runs_to_one_that_has_
     await asyncio.sleep(1)
     assert without.llm_connection.calls == [], "it spent on a goal that it can't settle"
     assert caplog.text.count("no check named paid") == 1
-    await worker.shutdown()
+    assert (await worker.goals.get("g")).reason == "Its run waits for a worker that has its check: paid"
+    # The others' work goes on, and what it leaves is not touched.
+    await worker.register_task(task_id="t", agent_id="steward", query="q", schedule={"type": "manual"})
+    assert (await worker.run_now("t", wait=True)).status == RunStatus.COMPLETED
+    (left,) = await worker.list_runs("goal.g")
+    assert (left.status, left.lease_generation) == (RunStatus.QUEUED, 1), "claimed once, and not again"
 
     having = await _agent()
     other = await _manager(having, start=False, task_store=first.task_store)
@@ -353,9 +413,11 @@ async def test_a_worker_without_the_goals_check_leaves_its_runs_to_one_that_has_
         async def ran():
             return having.llm_connection.calls
 
-        await _seen(ran)
+        await _seen(ran, seconds=2)  # at once, though the first one polls beside it
+        assert (await worker.goals.get("g")).reason is None
     finally:
         await other.shutdown()
+        await worker.shutdown()
 
 
 # --- what it waits for --------------------------------------------------------

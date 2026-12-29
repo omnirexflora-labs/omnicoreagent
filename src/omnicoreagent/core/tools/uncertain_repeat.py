@@ -12,10 +12,12 @@ gone through, and let the second one run.
 - ``off``: it runs, as any other call.
 
 An answer is about the arguments that were asked for. After a no, a call with
-those is refused; other work that comes later runs without a second question.
-Only an answer about the lost call's own arguments settles it: a yes to Ben's
-email used to settle Ada's, which was then sent twice with no question
-(two reviews, 2026-12-29).
+those is refused. Other work that comes later runs without a second question,
+and a call that may be a second try at the lost one in other words is asked
+about again (``core/likeness.py``), or, where nobody is asked, refused if nothing
+in it says that it is other work. Only an answer about the lost call's own
+arguments settles it: a yes to Ben's email used to settle Ada's, which was then
+sent twice with no question (two reviews, 2026-12-29).
 
 A tool can answer for itself: ``register_tool(check=...)`` is asked first, and
 when it knows whether the lost call took effect, nobody else is asked.
@@ -37,15 +39,19 @@ from datetime import datetime
 import inspect
 from typing import Any
 
+from omnicoreagent.core.likeness import closest, is_the_same, likeness, may_repeat
 from omnicoreagent.core.logging import logger
 from omnicoreagent.core.runs import (
     ANSWERS,
     BY_CHECK,
     answers_on,
     arguments_digest,
+    arguments_of,
     current_run,
     cut_off_with_its_program,
     exact_arguments,
+    nearest_first,
+    others_too,
     settled,
     shown_arguments,
     side_effects,
@@ -68,6 +74,8 @@ CHECK_SECONDS = 30.0
 # Lost calls one run is handed, the newest first. A list this long means that
 # nothing has asked for those tools again for a long time.
 CARRY_AT_MOST = 100
+# On a lost call that is passed on: how close other work came to it.
+OTHER_WORK = "other_work"
 
 
 class RepeatRefused(PolicyDeniedError):
@@ -119,6 +127,7 @@ async def authorize_repeat(engine: Any, single_tool: Any, requests: list) -> boo
 
 async def _decide(engine, single_tool, requests, run, lost, now, mode) -> None:
     name, digest = single_tool.tool_name, now.get("arguments_digest")
+    nobody = mode == "skip" or engine.approval_resolver is None
     unanswered = []
     for call in lost:
         answers = _answers_about(run.record, call)
@@ -134,8 +143,7 @@ async def _decide(engine, single_tool, requests, run, lost, now, mode) -> None:
             )
         answer = next((a for a in answers if a["digest"] == digest), None)
         if answer is None:
-            same = digest == call.get("arguments_digest")
-            if not answers or (same and not settled(call, answers)):
+            if not answers or _is_open_to(run.record, call, answers, now, asks=not nobody):
                 unanswered.append(call)
         elif answer["decision"] == "deny":
             if answer["by"] == BY_CHECK:
@@ -158,17 +166,23 @@ async def _decide(engine, single_tool, requests, run, lost, now, mode) -> None:
         await engine.authorize_all(requests)
         return
     ids = [call["tool_call_id"] for call in unanswered]
-    if mode == "skip" or engine.approval_resolver is None:
-        # Other work is held once and may be asked for again, as the model is told.
-        same = any(call.get("arguments_digest") == digest for call in unanswered)
+    if nobody:
+        # What says the same as the lost call stays refused, however often it
+        # is asked for. Other work is held once, and may be asked for again, as
+        # the model is told: over a goal's whole life, a tool that was cut off
+        # once could never be used again.
+        again = any(
+            call.get("arguments_digest") == digest or _is_the_same(run.record, call, now, unsure=True)
+            for call in unanswered
+        )
         await run.note_repeat_answer(
-            ids, decision="deny", by=now["tool_call_id"], digest=digest if same else None
+            ids, decision="deny", by=now["tool_call_id"], digest=digest if again else None
         )
         raise RepeatRefused(
             f"Not run: {_what_was_lost(name, unanswered, now, run.record)} "
             + ("This agent does not repeat such a call. " if mode == "skip" else "Nobody can be asked. ")
             + "Check what happened if you can; otherwise carry on and say that its outcome is "
-            "unknown. If this call is for different work, ask for it again.",
+            + ("unknown." if again else "unknown. If this call is for different work, ask for it again."),
             metadata={"reason_code": "uncertain_repeat"},
         )
     requests[0].metadata.update(
@@ -187,7 +201,60 @@ async def _decide(engine, single_tool, requests, run, lost, now, mode) -> None:
                 metadata=exc.metadata,
             ) from exc
         raise
-    await run.note_repeat_answer(ids, decision="approve", by=now["tool_call_id"], digest=digest)
+    await run.note_repeat_answer(
+        ids, decision="approve", by=now["tool_call_id"], digest=_digest_that_ran(run.record, now)
+    )
+
+
+def _is_open_to(record: dict, call: dict, answers: list[dict], now: dict, *, asks: bool) -> bool:
+    """Whether a lost call that was answered about before is open again to this
+    one, which nobody has answered. ``asks``: there is somebody to ask."""
+    own = call.get("arguments_digest")
+    if any(a["by"] == BY_CHECK or (a["digest"] == own and a["decision"] == "approve") for a in answers):
+        return False  # known, or repeated with somebody's yes
+    if now.get("arguments_digest") == own:
+        return not settled(call, answers)
+    return _may_repeat(record, call, now) if asks else _is_the_same(record, call, now)
+
+
+def _may_repeat(record: dict, call: dict, now: dict) -> bool:
+    """Whether ``now`` may be a second try at a lost call, in other words."""
+    lost, asked = arguments_of(record, call), arguments_of(record, now)
+    return may_repeat(lost, asked, _other_work(record, call, lost))
+
+
+def _is_the_same(record: dict, call: dict, now: dict, *, unsure: bool = False) -> bool:
+    """Whether ``now`` says what a lost call said. ``unsure`` is the answer
+    where the arguments weren't kept as they were."""
+    lost, asked = arguments_of(record, call), arguments_of(record, now)
+    return unsure if lost is None or asked is None else is_the_same(lost, asked)
+
+
+def _other_work(record: dict, call: dict, lost: dict[str, Any] | None) -> dict[str, float]:
+    """How close the calls that are known to be other work come to a lost one.
+    Only those made since: a welcome mail to Ada, sent before her reminder was
+    lost, says nothing of a second reminder."""
+    calls = record.get("tool_calls") or []
+    since = next((n for n, item in enumerate(calls) if item is call), -1)
+    let_through = {a["by"] for a in _answers_about(record, call) if a["decision"] == "approve"}
+    known = [
+        item for item in calls[since + 1:]
+        if (item.get("outcome") == "success" or item.get("tool_call_id") in let_through)
+        and item.get("arguments_digest") != call.get("arguments_digest")
+        and _same_tool(item, call)
+    ]
+    return closest(
+        [call.get(OTHER_WORK) or {}, *(likeness(lost, arguments_of(record, item)) for item in known)]
+    )
+
+
+def _digest_that_ran(record: dict, now: dict) -> str | None:
+    """A person can approve a call with other arguments than were asked for. The
+    answer is about those: Ada changed to Ben says nothing of Ada."""
+    for approval in reversed(record.get("approvals") or []):
+        if approval.get("tool_call_id") == now["tool_call_id"] and approval.get("edited_arguments"):
+            return arguments_digest(approval["edited_arguments"])
+    return now.get("arguments_digest")
 
 
 def _already_done(name: str) -> RepeatRefused:
@@ -210,7 +277,12 @@ async def _ask_the_check(single_tool: Any, run: Any, lost: list[dict], now: dict
         if now["tool_call_id"] in asked:
             return  # a person has this one
         for call in lost:
-            if settled(call, _answers_about(run.record, call)):
+            answers = _answers_about(run.record, call)
+            if any(a["by"] == BY_CHECK and a["decision"] == "deny" for a in answers):
+                if await _was_that_one(single_tool, run.record, call, now):
+                    raise _already_done(now["tool_name"])
+                continue
+            if settled(call, answers):
                 continue
             happened = await settled_by_check(single_tool, call, run.record)
             if happened is None:
@@ -221,8 +293,19 @@ async def _ask_the_check(single_tool: Any, run: Any, lost: list[dict], now: dict
                 by=BY_CHECK,
                 digest=call.get("arguments_digest") if happened else None,
             )
-            if happened and call.get("arguments_digest") == now.get("arguments_digest"):
+            if happened and await _was_that_one(single_tool, run.record, call, now):
                 raise _already_done(now["tool_name"])
+
+
+async def _was_that_one(single_tool: Any, record: dict, call: dict, now: dict) -> bool:
+    """Whether a call asks for what a check has found done, in the same words
+    or in others. With a check that said yes, "Could you review our docs?" went
+    to Ada a second time (the third review, 2026-12-29)."""
+    if call.get("arguments_digest") == now.get("arguments_digest") or _is_the_same(record, call, now):
+        return True
+    # What the tool's check says of this call's own arguments, where they come
+    # near: an invitation is known by its email, whatever else it says.
+    return _may_repeat(record, call, now) and await settled_by_check(single_tool, now, record) is True
 
 
 def _registered(single_tool: Any) -> Any:
@@ -283,7 +366,8 @@ async def unsettled_calls(
     for call in record.get("carried") or []:
         kept = _to_pass_on(record, call, keep_refusals)
         if kept is not None:
-            left.append({**{k: v for k, v in call.items() if k != ANSWERS}, **kept})
+            near = _other_work(record, call, call.get("arguments"))
+            left.append({**{k: v for k, v in call.items() if k != ANSWERS}, OTHER_WORK: near, **kept})
     calls = record.get("tool_calls") or []
     for call in calls:
         if (
@@ -313,6 +397,7 @@ async def unsettled_calls(
                 "tool_call_id": f"{record['run_id']}/{call['tool_call_id']}",
                 "from_run": record["run_id"],
                 "arguments": exact_arguments(record, call),
+                OTHER_WORK: _other_work(record, call, exact_arguments(record, call)),
                 **kept,
             }
         )
@@ -335,8 +420,14 @@ def _to_pass_on(record: dict, call: dict, keep_refusals: bool) -> dict[str, Any]
     if not answers:
         return {}
     if not keep_refusals:
-        # Somebody was asked about other work, and that is over. Only the lost
-        # call itself is asked about from here on.
+        if any(
+            a["digest"] is not None
+            and _is_the_same(record, call, _call(record, a["by"]) or {})
+            for a in refused
+        ):
+            return None  # refused in other words, which holds as long
+        # Somebody was asked about other work, and that is over. What may be the
+        # lost call is asked about from here on.
         answers = [{"decision": "approve", "by": answers[0]["by"], "digest": None}]
     return {
         ANSWERS: [
@@ -369,10 +460,7 @@ async def _lost_calls_repeated_by(run: Any, tool_call_id: str) -> tuple[list[dic
         if (
             call is now
             or call.get("idempotent")
-            or any(
-                call.get(key) != now.get(key)
-                for key in ("tool_name", "provider", "server", "repeat_scope")
-            )
+            or not _same_tool(call, now)
             or not (call.get("outcome") in _LOST or cut_off_with_its_program(call, by_id))
             # The second of two calls of one turn was asked for before the
             # first was lost, so it is not a repeat of it.
@@ -385,12 +473,15 @@ async def _lost_calls_repeated_by(run: Any, tool_call_id: str) -> tuple[list[dic
             continue
         found.append(call)
     for call in run.record.get("carried") or []:
-        if all(
-            call.get(key) == now.get(key)
-            for key in ("tool_name", "provider", "server", "repeat_scope")
-        ):
+        if _same_tool(call, now):
             found.append(call)
     return found, now
+
+
+def _same_tool(one: dict[str, Any], two: dict[str, Any]) -> bool:
+    return all(
+        one.get(key) == two.get(key) for key in ("tool_name", "provider", "server", "repeat_scope")
+    )
 
 
 def _answers_about(record: dict[str, Any], call: dict[str, Any]) -> list[dict[str, Any]]:
@@ -415,7 +506,8 @@ def _answers_about(record: dict[str, Any], call: dict[str, Any]) -> list[dict[st
             {
                 "decision": decision,
                 "by": approval.get("tool_call_id"),
-                "digest": approval.get("arguments_digest"),
+                "digest": arguments_digest(approval["edited_arguments"])
+                if approval.get("edited_arguments") else approval.get("arguments_digest"),
                 "approval_id": approval["approval_id"],
             }
         )
@@ -426,7 +518,7 @@ def _what_was_lost(
     name: str, lost: list[dict[str, Any]], now: dict[str, Any], record: dict[str, Any]
 ) -> str:
     digest = now.get("arguments_digest")
-    call = next((c for c in lost if c.get("arguments_digest") == digest), lost[-1])
+    call, *rest = nearest_first(record, lost, now)
     if call.get("arguments_digest") == digest:
         which = "the same arguments"
     else:
@@ -435,7 +527,7 @@ def _what_was_lost(
     return (
         f"An earlier {name} call with {which}"
         f"{f' (started {started} UTC)' if started else ''} was cut off before its result was "
-        "saved, so it may already have taken effect."
+        f"saved, so it may already have taken effect.{others_too(record, rest)}"
     )
 
 

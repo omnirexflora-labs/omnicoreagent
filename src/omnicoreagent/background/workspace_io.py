@@ -82,6 +82,16 @@ class BackgroundWorkspaceIO:
             run.model_dump_json(indent=2),
         )
 
+    def delete_own_files(self, run: BackgroundRun) -> None:
+        """What the runtime wrote about a run. The agent's own files stay: they
+        are the work."""
+        workspace = self.resolve()
+        for name in ("run.json", "events.jsonl"):
+            try:
+                workspace.files.delete(f"{run.workspace_path}/{name}")
+            except Exception:  # noqa: BLE001 - there is none, or no workspace.
+                continue
+
     def append_event(self, event: dict[str, Any]) -> None:
         workspace_path = event.get("workspace_path")
         if not workspace_path:

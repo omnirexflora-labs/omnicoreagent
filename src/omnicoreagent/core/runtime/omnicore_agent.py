@@ -22,6 +22,7 @@ from omnicoreagent.core.runs import (
     ClaimHeartbeat,
     RunInterrupted,
     RunStateConflict,
+    RunTakenError,
     RunStateUnsupported,
     RunSuspended,
     SIDE_EFFECT_STATUSES,
@@ -89,7 +90,7 @@ from omnicoreagent.core.telemetry import (
     set_telemetry_context,
 )
 from omnicoreagent.core.telemetry.context import current_telemetry_context
-from omnicoreagent.core.work import take_work
+from omnicoreagent.core.work import only_goes_on, take_work
 
 
 
@@ -929,8 +930,10 @@ class OmniCoreAgent:
                 problem = _not_resumable(existing, run_id)
                 if problem is None:
                     _resume = existing
-                elif existing["status"] in {"running", "awaiting_approval", "awaiting_budget"}:
-                    raise ValueError(problem)
+                elif only_goes_on() or existing["status"] in {
+                    "running", "awaiting_approval", "awaiting_budget",
+                }:
+                    raise RunTakenError(problem)
                 else:
                     retry_of = existing
         if not self._initialized:
@@ -1109,7 +1112,12 @@ class OmniCoreAgent:
                 claimed_version = await claim_beat.stop()
                 if claimed_version is not None:
                     run_tracker.adopt_version(claimed_version)
-            await run_tracker.start(trace_context.trace_id)
+            try:
+                await run_tracker.start(trace_context.trace_id)
+            except RunStateConflict:
+                raise RunTakenError(
+                    f"Run {run_id} was taken by another process while this one started"
+                ) from None
             if _resume is not None or retry_of is not None:
                 # What a dead attempt of this run left running goes only now,
                 # once this process has won the version-checked save that makes
@@ -1679,6 +1687,8 @@ class OmniCoreAgent:
             if trigger == "explicit" and self._resume_in_background is not None:
                 return await self._resume_in_background(run_id, go_on)
             return await go_on()
+        except RunTakenError:
+            raise  # it says who has it
         except RunStateConflict:
             # The version check lost: the orphan sweep (or another client)
             # claimed the run between our read and our first save. The run is
@@ -2470,18 +2480,32 @@ class OmniCoreAgent:
         given = float(request["shortfall"] if amount is None else amount)
         delegated = request.get("delegated") or []
 
-        def store_of(waiting: dict[str, Any]) -> Any:
-            # A named sub-agent may keep its runs in a store of its own.
-            child = next(
-                (c for c in self.sub_agents or [] if getattr(c, "name", None) == waiting.get("name")),
+        def child_of(agent: Any, waiting: dict[str, Any]) -> Any:
+            return next(
+                (c for c in getattr(agent, "sub_agents", None) or [] if getattr(c, "name", None) == waiting.get("name")),
                 None,
             )
-            return getattr(child, "memory_router", None) or self.memory_router
+
+        def store_of(waiting: dict[str, Any], agent: Any = self, lead: Any = self.memory_router) -> Any:
+            # A named sub-agent may keep its runs in a store of its own.
+            return getattr(child_of(agent, waiting), "memory_router", None) or lead
 
         if granted:
-            # A goal's counter is here; a sub-agent's own budget is with it.
-            theirs = delegated and request["scope"] != "goal"
-            await BudgetLedger(store_of(delegated[0]) if theirs else self.memory_router).grant(
+            # A goal's counter is here. A sub-agent's own budget is with it, and
+            # it may be the sub-agent of one.
+            kept_in, agent, waits = self.memory_router, self, delegated
+            while waits and request["scope"] != "goal":
+                first = waits[0]
+                kept_in, agent = store_of(first, agent, kept_in), child_of(agent, first)
+                below = await kept_in.get_run_state(first["run_id"]) or {}
+                waits = next(
+                    (
+                        item.get("delegated") for item in below.get("budget_requests", [])
+                        if item["request_id"] == first.get("request_id")
+                    ),
+                    None,
+                )
+            await BudgetLedger(kept_in).grant(
                 request["key"],
                 request["meter"],
                 given,
@@ -2505,19 +2529,30 @@ class OmniCoreAgent:
         # The decision is recorded on the run; the run's own trace records it
         # when it continues, as an approval's decision is.
         await update_from_outside(self.memory_router, run_id, decide)
-        for waiting in delegated:
-            # The request was workers', mirrored here: the decision is theirs too.
-            def decide_child(stored: dict[str, Any], child_request_id=waiting.get("request_id")) -> None:
-                for item in stored.get("budget_requests", []):
-                    if item["request_id"] == child_request_id:
-                        item.update(
-                            status="granted" if granted else "denied",
-                            approver=approver,
-                            note=note,
-                            amount=given if granted else 0.0,
-                        )
+        async def tell_children(waits: list[dict[str, Any]], agent: Any, lead: Any) -> None:
+            # The request was workers', mirrored here: the decision is theirs
+            # too, and that of the workers under them (2026-12-29: a sub-agent's
+            # sub-agent never went on).
+            for waiting in waits:
+                below: list[dict[str, Any]] = []
 
-            await update_from_outside(store_of(waiting), waiting["run_id"], decide_child)
+                def decide_child(stored: dict[str, Any], child_request_id=waiting.get("request_id"), below=below) -> None:
+                    below.clear()
+                    for item in stored.get("budget_requests", []):
+                        if item["request_id"] == child_request_id:
+                            below.extend(item.get("delegated") or [])
+                            item.update(
+                                status="granted" if granted else "denied",
+                                approver=approver,
+                                note=note,
+                                amount=given if granted else 0.0,
+                            )
+
+                store = store_of(waiting, agent, lead)
+                await update_from_outside(store, waiting["run_id"], decide_child)
+                await tell_children(below, child_of(agent, waiting), store)
+
+        await tell_children(delegated, self, self.memory_router)
         return {
             "run_id": run_id,
             "request_id": request["request_id"],
@@ -3015,6 +3050,11 @@ class OmniCoreAgent:
             running = next((run["run_id"] for run in live if not lease_expired(run)), None)
         if running is not None:
             raise SessionBusyError(session_id, running)
+        for child in self.sub_agents or []:
+            # A named sub-agent with a store of its own has its part there.
+            theirs = getattr(child, "memory_router", None)
+            if theirs is not None and theirs is not self.memory_router and hasattr(child, "delete_session"):
+                await child.delete_session(session_id)
         await self.memory_router.delete_session(session_id)
 
     async def delete_sessions(self, user_id: str) -> int:

@@ -1903,7 +1903,7 @@
             "type": "array"
           },
           "lost": {
-            "description": "Tool calls that were cut off: nobody knows whether they happened",
+            "description": "Tool calls that were cut off: nobody knows whether they happened. With `happened`: a check found that this one did",
             "items": {
               "additionalProperties": true,
               "type": "object"
@@ -5015,6 +5015,16 @@
             },
             "description": "Only staff may name another user"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -5221,6 +5231,16 @@
               }
             },
             "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
           },
           "422": {
             "content": {

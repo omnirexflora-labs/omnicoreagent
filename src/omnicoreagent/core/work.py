@@ -43,6 +43,9 @@ class WorkContext:
     asked: str | None = None
     # Who the work is for, when that is a person: the one a goal answers to.
     user_id: str | None = None
+    # The run goes on after a wait. When its record says that it is over,
+    # somebody else went on with it, and it isn't started again.
+    goes_on: bool = False
 
 
 _handed_over: ContextVar[WorkContext | None] = ContextVar(
@@ -67,3 +70,9 @@ def take_work() -> WorkContext | None:
     if work is not None:
         _handed_over.set(None)
     return work
+
+
+def only_goes_on() -> bool:
+    """Whether the run about to start may only continue one that waited."""
+    work = _handed_over.get()
+    return work is not None and work.goes_on

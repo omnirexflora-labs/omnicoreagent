@@ -23,7 +23,7 @@ works as it did. What changes for an app that upgrades is in
   (`creates_goals=`), with limits.
 - **An agent chooses when it wakes next**, within the limits of its goal.
 - **[Runs that remember the one before](/docs/core-concepts/background-agents#runs-that-remember-the-one-before).** A
-  wake-up note, and a call that a crash cut off isn't blindly repeated by a later run. Always on for goals;
+  wake-up note, and a person is asked before a later run repeats a call that a crash cut off. Always on for goals;
   `remember_between_runs=True` for a task.
 - **[One stop](/docs/core-concepts/background-agents#stop-an-agent)** for a goal with every goal under it, or for everything an
   agent does. It outlives a restart, and the agent can't undo it.
@@ -53,7 +53,12 @@ works as it did. What changes for an app that upgrades is in
 - Two calls to the same sub-agent in one step take turns. One used to fail.
 - **A yes about one call no longer settles another.** After a call was lost, any answer about the same tool counted for
   it, so the lost one could be repeated without a question. An answer is about the call that was shown, with its
-  arguments.
+  arguments. One that looks like the lost call in other words is asked about again. That comparison is a guess: a
+  [`check`](/docs/core-concepts/durable-runs#let-the-tool-answer) on the tool looks up what happened.
+- **`uncertain_repeat="skip"` lets other work through.** It refused the first call of the tool after a lost one for the
+  rest of the run, whatever it was for.
+- **A background run that your code continues with `agent.resume` ends for the manager too.** It read as waiting for good.
+- **A budget top-up reaches a sub-agent that has a memory store of its own,** and the sub-agents under it.
 
 </Update>
 

@@ -420,7 +420,8 @@ the money moved. The runtime doesn't repeat the call, and tells the model to che
 first. But the model can still ask to pay again.
 
 When it does, the runtime asks a person before it runs that second payment, even if
-no approval rule covers the tool. The question names the call that was lost. (Up to 0.8.0
+no approval rule covers the tool. The question names the lost call that is nearest to it, and
+the others if there are more. (Up to 0.8.0
 it ran the second call, unless an approval rule stopped it.)
 
 ```mermaid
@@ -452,17 +453,35 @@ rule stays a no, and an ask rule asks every time, with the warning on the questi
 
 ### What each answer does
 
-| Answer | This call | The same arguments again |
-|---|---|---|
-| **Yes** | Runs once | Run without a question |
-| **No** | Not run; the model hears why, with the person's note, and the run goes on | Refused without a new question |
-| **No answer** before the approval expires (24 hours by default) | The same as a no, when the run is next resumed (a started background manager resumes it by itself) | The same as a no |
+| Answer | This call | The same arguments again | The same in other words |
+|---|---|---|---|
+| **Yes** | Runs once | Run without a question | Run without a question |
+| **No** | Not run; the model hears why, with the person's note, and the run goes on | Refused without a new question | Asked about again, and the question says that somebody already said no |
+| **No answer** before the approval expires (24 hours by default) | The same as a no, when the run is next resumed (a started background manager resumes it by itself) | The same as a no | The same as a no |
 
-An answer is about the call it was asked for. Say Ada's payment was lost, and the model
-asks to pay Ben. You are asked once, in case Ben's is a second try at the lost one. After
-that, payments to anybody else run without a question, and one to Ada is still asked
-about: a yes to Ben says nothing about hers. (Up to 0.8.2 it did, and Ada could be paid
-twice.)
+An answer is about the call it was asked for. The first time the model uses the tool again, it
+always asks, whatever the call says. If that call is other work, a yes says so, and settles nothing
+about the lost one. (Up to 0.8.2 it did: a yes to Ben's payment settled Ada's, and she could be
+paid twice.) From then on, each call is compared with the lost one. Say this was cut off:
+`send_email(to="ada", body="Hi Ada, the drill is due back.")`
+
+| The model asks for | `"ask"` | [`"skip"`](#for-a-whole-agent) |
+|---|---|---|
+| the same email again | Asks, until somebody has answered about this one | Never runs |
+| `to="ada"`, `"Hello Ada, the drill is due back."` | Asks | Never runs |
+| `to="ada"`, `"Your invoice is ready"` | Asks: it has the same `to` | Runs |
+| `to="ben"`, `"Hi Ben, the drill is due back."` | Asks: the text is alike. After one yes to such a call, the text no longer counts, and only Ada's name does | Runs |
+| `to="ben"`, `"Your invoice is ready"` | Runs | Runs |
+
+- Every argument is compared, also inside objects and lists. One that is the same is enough to
+  ask, such as an amount. After a yes, or a call that finished, what that call has in common with
+  the lost one no longer counts. After a no it still does.
+- If the person changes the arguments before saying yes, the answer is about the changed call.
+
+This comparison is a guess. The model can word a second try so that nothing in it is like the
+first, and that one runs without a question. For a tool that must never act twice, give it a
+[`check`](#let-the-tool-answer), which looks up what really happened, and send the service an
+[idempotency key](#idempotent-tools-and-idempotency-keys).
 
 If the approved call is cut off too, that is a new lost call, and a new question.
 
@@ -519,6 +538,9 @@ to know:
 - It isn't used for a call whose saved arguments the
   [privacy filter](/docs/core-concepts/privacy) changed (`redact_memory`), or for a call made
   inside `run_code`. A person is asked about those.
+- After a `True`, a call that says the same in other words isn't made either. Nor is one that
+  shares an argument with the lost call and for which `check` says `True` as well. So let it look
+  for what makes a call that one call: an order's ID, not only the customer.
 - It is for your own Python tools. An MCP tool has no `check`.
 
 #### For a whole agent
@@ -532,7 +554,7 @@ agent_config = {"governance_config": {"uncertain_repeat": "skip"}}
 | Value | A repeat of a lost call | Good for |
 |---|---|---|
 | `"ask"` (default) | Waits for a person | Agents with someone to answer |
-| `"skip"` | Is not run, as if a person had said no. The run goes on, and the model is told to say that the outcome is unknown | Background and unattended agents |
+| `"skip"` | Is not run, however often the model asks. Nor is one that says the same in other words. The first call that differs in a name or a number, or says something else, is held back once, and runs when the model asks for it again. The run goes on, and the model is told to say that the outcome is unknown | Background and unattended agents |
 | `"off"` | Runs | Agents whose tools can all be repeated safely |
 
 Workers an agent starts with `spawn_subagents` use its setting. An agent you pass in

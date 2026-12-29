@@ -80,6 +80,7 @@ T = TypeVar("T")
 # this many blocked or contended runs ahead of it means the next poll can
 # take its turn.
 _CLAIM_CANDIDATES = 50
+_PAUSE_TRIES = 5
 # Old runs read, or removed, at once by a clean-up.
 _CLEANUP_PAGE = 500
 
@@ -92,10 +93,19 @@ _UNFINISHED = {
 _LEASED = {RunStatus.CLAIMED, RunStatus.RUNNING, RunStatus.RETRYING}
 
 _ALLOWED_TRANSITIONS: dict[RunStatus, set[RunStatus]] = {
-    RunStatus.QUEUED: {RunStatus.CLAIMED, RunStatus.CANCELLED, RunStatus.SKIPPED},
+    # Back to its wait when a client went on with it, or it asks again.
+    RunStatus.QUEUED: {
+        RunStatus.CLAIMED,
+        RunStatus.CANCELLED,
+        RunStatus.SKIPPED,
+        RunStatus.AWAITING_APPROVAL,
+        RunStatus.AWAITING_BUDGET,
+    },
     RunStatus.CLAIMED: {
         RunStatus.QUEUED,
         RunStatus.RUNNING,
+        RunStatus.AWAITING_APPROVAL,
+        RunStatus.AWAITING_BUDGET,
         RunStatus.CANCELLED,
         RunStatus.FAILED,
     },
@@ -112,6 +122,9 @@ _ALLOWED_TRANSITIONS: dict[RunStatus, set[RunStatus]] = {
     # It ends without going back in the queue when a client's own agent.resume ended it.
     RunStatus.AWAITING_APPROVAL: {
         RunStatus.QUEUED,
+        # Its next question, when a client's resume brought it there.
+        RunStatus.AWAITING_APPROVAL,
+        RunStatus.AWAITING_BUDGET,
         RunStatus.COMPLETED,
         RunStatus.FAILED,
         RunStatus.TIMEOUT,
@@ -119,6 +132,9 @@ _ALLOWED_TRANSITIONS: dict[RunStatus, set[RunStatus]] = {
     },
     RunStatus.AWAITING_BUDGET: {
         RunStatus.QUEUED,
+        # Its next question, when a client's resume brought it there.
+        RunStatus.AWAITING_APPROVAL,
+        RunStatus.AWAITING_BUDGET,
         RunStatus.COMPLETED,
         RunStatus.FAILED,
         RunStatus.TIMEOUT,
@@ -796,7 +812,15 @@ class SqlTaskStore(AbstractTaskStore):
     async def set_schedule_paused(
         self, task_id: str, paused: bool, *, reason: str | None = None
     ) -> BackgroundScheduleState:
-        return await self._call(self._set_schedule_paused, task_id, paused, reason)
+        for tries_left in range(_PAUSE_TRIES - 1, -1, -1):
+            try:
+                return await self._call(self._set_schedule_paused, task_id, paused, reason)
+            except TaskStoreError:
+                # The schedule fired in between. A person's stop held, and still
+                # answered with this error, on PostgreSQL (2026-12-29).
+                if not tries_left:
+                    raise
+        raise AssertionError("not reached")
 
     def _set_schedule_paused(
         self, task_id: str, paused: bool, reason: str | None
