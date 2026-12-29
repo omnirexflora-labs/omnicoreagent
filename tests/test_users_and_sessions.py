@@ -160,6 +160,20 @@ async def test_a_resumed_run_and_a_subagent_keep_the_user():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sent, runs_for", [({}, ["ada"]), ({"user_id": "the admin"}, [])])
+async def test_a_model_cannot_choose_the_user_of_a_sub_agent(sent, runs_for):
+    """The tool that calls a sub-agent takes its arguments from run(), and
+    offered the model user_id with them (found before release, 2026-12-29). Sent
+    all the same, the call is refused."""
+    seen, tools = _asks_who()
+    helper = await _agent([call("w", tool="whoami", claimed="x")], "helped", name="helper", tools=tools)
+    lead = await _agent([call("d", tool="delegate_helper", query="go", **sent)], "done")
+    lead.sub_agents = [helper]
+    await lead.run("hi", session_id="s", user_id="ada")
+    assert [item.user_id for item in seen] == runs_for
+
+
+@pytest.mark.asyncio
 async def test_a_user_can_be_listed_and_deleted_whole():
     agent = await _agent("a", "b", "c", "d")
     for session, user in (("s1", "ada"), ("s2", "ada"), ("s3", "ben")):

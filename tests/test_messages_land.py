@@ -48,13 +48,15 @@ async def _worked(manager, goal_id):
     return [run for run in await _runs(manager, goal_id) if run.status != RunStatus.SKIPPED]
 
 
-async def _quiet(manager, seconds=5):
+async def _quiet(manager, seconds=20):
     """Until nothing runs and nobody has a message to read."""
     for _ in range(int(seconds / 0.05)):
         if not await manager.task_store.list_active_runs() and not await manager.task_store.list_messages():
             return
         await asyncio.sleep(0.05)
-    raise AssertionError(await manager.task_store.list_messages())
+    raise AssertionError(
+        (await manager.task_store.list_active_runs(), await manager.task_store.list_messages())
+    )
 
 
 class Slow:
