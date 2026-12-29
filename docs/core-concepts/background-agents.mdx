@@ -489,7 +489,8 @@ PostgreSQL when several processes share one store. Use Redis when your deploymen
 Redis, with persistence on and no eviction of task-store keys. Use MongoDB
 when MongoDB is your durable operational store. A dict also takes `prefix`
 (tables or keys, so deployments can share one database) and
-`connect_timeout`. Background run history is not pruned.
+`connect_timeout`. Finished runs stay until you set a window
+([How long runs are kept](#how-long-runs-are-kept)).
 
 ### A queued run survives the process
 
