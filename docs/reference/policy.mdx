@@ -176,7 +176,9 @@ and invisible characters shown; the approval is bound to that exact text.
 | `filesystem.delete` | Delete a file on the host, outside the workspace. Target: path. |
 | `filesystem.read` | Read a file on the host, outside the workspace. Target: path. |
 | `filesystem.write` | Write a file on the host, outside the workspace. Target: path. |
-| `goal.progress` | Use a goal's own tools: note_progress and goal_status. They write only the goal's record, and only in a run of that goal. |
+| `goal.create` | Set a goal: the create_goal tool of an agent that your code lets set goals. |
+| `goal.progress` | Use a goal's own tools: note_progress and goal_status, and my_goals and stop_goal for the goals that the agent set itself. They write only the records of those goals. |
+| `goal.wakeup.set` | Choose when a goal is worked on next: the set_next_wakeup tool. The goal's shortest gap and end date hold whatever a rule says. |
 | `mcp.server.connect` | Connect to a remote (SSE or streamable HTTP) MCP server. Decided when the agent connects, like mcp.server.start. Target: mcp_server. |
 | `mcp.server.start` | Start a stdio MCP server process. Decided when the agent connects, outside any run: an ask cannot pause there, so it fails the connection. Target: mcp_server. |
 | `network.http.delete` | Make an HTTP DELETE request. Target: host. |
@@ -236,11 +238,13 @@ Mode `permissive`.
 | allow | `allow_skill_scripts` | `skill.*` |  |  |
 | allow | `allow_code_mode` | `code.*` |  |  |
 | allow | `allow_goal_progress` | `goal.progress` |  |  |
+| allow | `allow_goal_wakeup` | `goal.wakeup.set` |  |  |
 | allow | `allow_local_dev_workspace` | `workspace.*` |  |  |
 | allow | `allow_local_tools` | `tool.local.call` |  |  |
 | allow | `allow_memory_and_telemetry` | `memory.*` |  |  |
 | allow | `allow_telemetry` | `telemetry.*` |  |  |
 | allow | `allow_subagent_spawn` | `subagent.*` |  |  |
+| allow | `allow_goal_creation` | `goal.create` |  |  |
 | allow | `allow_background_execution` | `background.*` |  |  |
 | allow | `allow_configured_mcp_servers` | `mcp.server.*` |  |  |
 | allow | `allow_configured_mcp_tools` | `tool.mcp.call` |  |  |
@@ -262,6 +266,7 @@ Mode `interactive`.
 | ask | `ask_mcp_tool_call` | `tool.mcp.call` |  |  |
 | ask | `ask_mcp_server_start` | `mcp.server.*` |  |  |
 | ask | `ask_subagent_spawn` | `subagent.*` |  |  |
+| ask | `ask_goal_creation` | `goal.create` |  |  |
 | ask | `ask_background_execution` | `background.*` |  |  |
 | ask | `ask_high_risk` | `*` |  | `{'risk_level': ['high', 'critical'], 'exclude_execution_surface': ['sandbox'], 'exclude_capability': ['skill.script.run']}` |
 | allow | `allow_sandboxed_execution` | `process.exec` |  | `{'execution_surface': 'sandbox'}` |
@@ -269,6 +274,7 @@ Mode `interactive`.
 | allow | `allow_skill_scripts` | `skill.*` |  |  |
 | allow | `allow_code_mode` | `code.*` |  |  |
 | allow | `allow_goal_progress` | `goal.progress` |  |  |
+| allow | `allow_goal_wakeup` | `goal.wakeup.set` |  |  |
 | allow | `allow_local_tools` | `tool.local.call` |  |  |
 | allow | `allow_workspace` | `workspace.*` |  |  |
 | allow | `allow_memory` | `memory.*` |  |  |
@@ -283,4 +289,5 @@ Mode `strict`.
 | deny | `deny_credential_or_system_prompt_flow` | `*` |  | `{'data_classes': ['credential', 'system_prompt']}` |
 | deny | `deny_raw_secret_read` | `secret.read` |  |  |
 | allow | `allow_goal_progress` | `goal.progress` |  |  |
+| allow | `allow_goal_wakeup` | `goal.wakeup.set` |  |  |
 | allow | `allow_governance_telemetry` | `telemetry.governance.*` |  |  |

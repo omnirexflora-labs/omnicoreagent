@@ -108,6 +108,8 @@ class Goal(StrictModel):
     created_by_type: Literal["developer", "person", "agent"] = "developer"
     # The goal this one was set under, by an agent working on it.
     parent_goal_id: str | None = None
+    # The conversation, task or goal that an agent's goal goes back to.
+    origin: str | None = None
     # Whose word settles what no check can, when that is not who set it.
     answers_to: str | None = None
 
@@ -116,6 +118,13 @@ class Goal(StrictModel):
     reason: str | None = None
     ends_at: datetime | None = None
     check_every_seconds: int = 86400
+    # The soonest that the agent can ask to be woken again.
+    shortest_gap_seconds: int = 300
+    # The wake-up it asked for, besides its regular checks, and why; and why it
+    # asked for the one that woke it now.
+    next_wakeup: datetime | None = None
+    wakeup_reason: str | None = None
+    woke_for: str | None = None
     # The limits of governance's budgets, spent by every run of the goal.
     budget: list[dict[str, Any]] = Field(default_factory=list)
 
@@ -152,7 +161,7 @@ class Goal(StrictModel):
             raise ValueError("a goal needs an outcome: what is true once it is met")
         return value.strip()
 
-    @field_validator("ends_at", "created_at", "updated_at", "closed_at")
+    @field_validator("ends_at", "next_wakeup", "created_at", "updated_at", "closed_at")
     @classmethod
     def _utc(cls, value: datetime | None) -> datetime | None:
         return ensure_utc(value)

@@ -53,7 +53,17 @@ would. It took 83 lines of code of its own to carry one small goal safely throug
    leave the stop waiting for an answer.
 12. **Stopping a goal stops the goals under it,** and so does its end. Resuming it brings back
    the ones its stop stopped, not one that was stopped on its own.
-13. **Names are taken as given** until a request carries a verified user. The app checks.
+13. **One next wake-up, on the goal's record.** Not a task for each: a tool that made tasks
+   made 49 in 8 seconds. The regular check stays, for an agent that forgets to ask.
+14. **An agent sets goals only where your code lets it** (`creates_goals=`), and never judges
+   them. It can't name a check either: it could pick an easy one.
+15. **The number of open goals is counted for a whole piece of work**, a conversation, a task
+   or everything under one goal. Counted for each goal, five under five would be 25.
+16. **A goal set in background work waits for the shortest gap** before its first run.
+   Otherwise an agent that stops one goal and sets another gets around the limit.
+17. **The capability is `goal.wakeup.set`, not `background.wakeup.set`** as first designed:
+   existing policies ask about `background.*`, and would ask a person at every wake-up.
+18. **Names are taken as given** until a request carries a verified user. The app checks.
 
 ## What a crash can leave, and what puts it right
 

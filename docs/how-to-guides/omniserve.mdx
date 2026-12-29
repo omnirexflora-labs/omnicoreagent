@@ -697,7 +697,7 @@ Mounted unless background is turned off (`OMNICOREAGENT_BACKGROUND_ENABLED=false
 | `GET` | `/background/runs/{run_id}/workspace` | Its workspace files |
 | `POST` | `/background/runs/{run_id}/cancel` | Cancel a queued or running run |
 | `POST` | `/background/runs/{run_id}/resume` | Queue a run that waited for approval, once decided |
-| `POST` | `/goals` | Set a [goal](/docs/core-concepts/goals): `outcome`, and optionally `goal_id`, `results`, `created_by`, `ends_at`, `check_every`, `budget`, `agent_id`, `timeout_seconds` |
+| `POST` | `/goals` | Set a [goal](/docs/core-concepts/goals): `outcome`, and optionally `goal_id`, `results`, `created_by`, `ends_at`, `check_every`, `shortest_gap`, `budget`, `agent_id`, `timeout_seconds` |
 | `GET` | `/goals` | List goals; `?status=` and `?agent_id=` narrow it |
 | `GET` | `/goals/{goal_id}` | What is done and what is left |
 | `PATCH` | `/goals/{goal_id}` | Change a goal; only what you send changes |

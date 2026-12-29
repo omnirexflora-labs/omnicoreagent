@@ -48,14 +48,22 @@ def _sandbox_ask_rules() -> list[PolicyRule]:
     ]
 
 
-def _goal_rule() -> PolicyRule:
-    """A goal's own tools write its record and nothing else, and only a goal
-    your code or a person set has them: allowed in every profile."""
-    return PolicyRule(
-        rule_id="allow_goal_progress",
-        effect=PolicyEffect.ALLOW,
-        capability="goal.progress",
-    )
+def _goal_rules() -> list[PolicyRule]:
+    """A goal's own tools write its record, and choose when it is worked on next
+    within the limits it was set with: allowed in every profile. Setting a goal
+    is new work, so each profile decides that for itself."""
+    return [
+        PolicyRule(
+            rule_id="allow_goal_progress",
+            effect=PolicyEffect.ALLOW,
+            capability="goal.progress",
+        ),
+        PolicyRule(
+            rule_id="allow_goal_wakeup",
+            effect=PolicyEffect.ALLOW,
+            capability="goal.wakeup.set",
+        ),
+    ]
 
 
 def _sandbox_allow_rules() -> list[PolicyRule]:
@@ -145,7 +153,7 @@ def _permissive_dev_policy() -> PolicyEnvelope:
             ask=_sandbox_ask_rules(),
             allow=[
                 *_sandbox_allow_rules(),
-                _goal_rule(),
+                *_goal_rules(),
                 PolicyRule(
                     rule_id="allow_local_dev_workspace",
                     effect=PolicyEffect.ALLOW,
@@ -170,6 +178,11 @@ def _permissive_dev_policy() -> PolicyEnvelope:
                     rule_id="allow_subagent_spawn",
                     effect=PolicyEffect.ALLOW,
                     capability="subagent.*",
+                ),
+                PolicyRule(
+                    rule_id="allow_goal_creation",
+                    effect=PolicyEffect.ALLOW,
+                    capability="goal.create",
                 ),
                 PolicyRule(
                     rule_id="allow_background_execution",
@@ -258,6 +271,11 @@ def _interactive_dev_policy() -> PolicyEnvelope:
                     capability="subagent.*",
                 ),
                 PolicyRule(
+                    rule_id="ask_goal_creation",
+                    effect=PolicyEffect.ASK,
+                    capability="goal.create",
+                ),
+                PolicyRule(
                     rule_id="ask_background_execution",
                     effect=PolicyEffect.ASK,
                     capability="background.*",
@@ -279,7 +297,7 @@ def _interactive_dev_policy() -> PolicyEnvelope:
             ],
             allow=[
                 *_sandbox_allow_rules(),
-                _goal_rule(),
+                *_goal_rules(),
                 PolicyRule(
                     rule_id="allow_local_tools",
                     effect=PolicyEffect.ALLOW,
@@ -329,7 +347,7 @@ def _strict_production_policy() -> PolicyEnvelope:
                 ),
             ],
             allow=[
-                _goal_rule(),
+                *_goal_rules(),
                 PolicyRule(
                     rule_id="allow_governance_telemetry",
                     effect=PolicyEffect.ALLOW,

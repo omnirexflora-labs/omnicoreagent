@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from omnicoreagent.core.logging import logger
 
+from omnicoreagent.background.agent_goals import AgentGoals
 from omnicoreagent.background.agent_specs import resolve_agent, spec_from_agent
 from omnicoreagent.background.errors import (
     AgentAlreadyRegisteredError,
@@ -163,10 +164,17 @@ class BackgroundAgentManager:
         self._initialized = False
 
     async def register_agent(
-        self, agent_id: str, agent: Any, replace: bool = False
+        self,
+        agent_id: str,
+        agent: Any,
+        replace: bool = False,
+        *,
+        creates_goals: bool | AgentGoals | None = None,
     ) -> BackgroundAgentSpec:
         """Register an agent under ``agent_id`` so tasks can run it; ``replace``
-        swaps an existing one."""
+        swaps an existing one. ``creates_goals`` lets it set goals of its own,
+        with ``AgentGoals`` for other limits than the usual; None changes
+        nothing."""
         existing = await self.task_store.get_agent(agent_id)
         if existing and not replace:
             raise AgentAlreadyRegisteredError(f"Agent already registered: {agent_id}")
@@ -177,6 +185,8 @@ class BackgroundAgentManager:
             # background run's family can be reconstructed.
             adopt_telemetry_store(self.telemetry_store)
         spec = spec_from_agent(agent_id, agent)
+        if creates_goals is not None:
+            self.goals._let_create(agent_id, agent, creates_goals)
         self._agents[agent_id] = agent
         await self.task_store.save_agent(spec)
         await self._maybe_register_reflection(agent_id, agent, replace=replace)

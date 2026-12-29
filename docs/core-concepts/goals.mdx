@@ -97,6 +97,7 @@ and one way to see what is done and what is left.
 | `created_by` | your code | The person who set it, and judges what no check can |
 | `ends_at` | none | A time, or a day such as `"2027-01-29"` (its end, in UTC) |
 | `check_every` | `"1d"` | How often the agent wakes: `"30m"`, `"6h"`, `"1d"` or seconds |
+| `shortest_gap` | `"5m"` | The soonest that [the agent can ask to be woken](#the-agent-chooses-when-it-wakes-next) in between |
 | `budget` | none | [Budget limits](/docs/core-concepts/budgets) that all its runs spend together |
 | `timeout_seconds` | none | The deadline of each run |
 
@@ -209,10 +210,11 @@ What you recorded before, the latest last:
 Use note_progress for what you find or do: the next run sees what you recorded and little else. Say done=true only with evidence. You can't mark a result as met yourself.
 ```
 
-In a goal's runs, and only there, the agent has two more tools:
+In a goal's runs, and only there, the agent has three more tools:
 
 - `note_progress(text, result, value, done)` records what it found or did. With `done=true`
   it claims the result.
+- `set_next_wakeup(when, why)` chooses when it is woken next.
 - `goal_status()` returns what is met, what waits for an answer, and what is left.
 
 The record carries the work from run to run, so the conversation doesn't have to: a goal's
@@ -220,8 +222,76 @@ run starts from the last 12 messages, not from all of them. In a test with 240 w
 agent that kept its whole conversation sent about 102,000 tokens with each model call, and one
 with a window of 12 messages about 2,150 (characters divided by four).
 
-Under a [policy](/docs/core-concepts/policies), both tools ask for `goal.progress`, which every
-built-in profile allows. A policy of your own that denies by default needs a rule for it.
+### The agent chooses when it wakes next
+
+"Ada answers on Thursday" is a reason to wake on Thursday, not every day until then. The
+agent asks with `set_next_wakeup("2d", "see whether Ada answered")`, and the run it wakes
+is told:
+
+```text
+You asked to be woken now: see whether Ada answered
+```
+
+A goal has one next wake-up. Asking again moves it. It is never sooner than the goal's
+`shortest_gap`, and never past its end date, so an agent that asks every time can't run in
+a tight loop. The regular check goes on as well, so an agent that forgets to ask can't fall
+asleep for good. `goal.next_wakeup` and `goal.wakeup_reason` show what it asked for.
+
+### Under a policy
+
+| Tools | Capability | Built-in profiles |
+|---|---|---|
+| `note_progress`, `goal_status`, `my_goals`, `stop_goal` | `goal.progress` | allowed in all three |
+| `set_next_wakeup` | `goal.wakeup.set` | allowed in all three |
+| `create_goal` | `goal.create` | `permissive-dev` allows it, `interactive-dev` asks, `strict-production` denies it until you add a rule |
+
+A [policy](/docs/core-concepts/policies) of your own that denies by default needs rules for
+the ones your agent uses.
+
+## Goals the agent sets
+
+Some work can't be finished in the conversation it starts in: "find me a venue this week,
+and tell me when you have three". Let the agent set a goal for it:
+
+```python
+await manager.register_agent("concierge", agent, creates_goals=True)
+
+await agent.run("Find me three venues for April by Friday", session_id="chat-1")
+
+for goal in await manager.goals.list():
+    print(goal.outcome, "| set by", goal.created_by, "| judged by", goal.judge, "| left:", [r.text for r in goal.left])
+```
+
+```text
+Three venues for April are listed | set by concierge | judged by developer | left: ['Three venues with prices']
+```
+
+The agent has three tools for this: `create_goal`, `my_goals`, which shows what is done and
+what is left, and `stop_goal`. It has them in a conversation, in a background task and
+while it works on another goal. It only sees and stops the goals it set in that same work.
+
+Nobody typed these goals in, so they have limits:
+
+- **It never judges its own goal.** A goal set while working on another one answers to
+  whoever judges that one. A goal set in a conversation answers to your code.
+- **It always has an end date**, never later than that of the goal it came from.
+- **It spends the budget of the goal it came from**, as well as its own.
+- **Only a few can be open**: five from one conversation or one task, or under one goal.
+  Asking for one that is open already gets that one.
+- **It ends with the goal it came from**, and [a stop](#stop-a-goal) reaches it too.
+- **It starts slowly.** A goal set during background work first wakes after five minutes.
+  One set in a conversation starts at once.
+
+To change the limits, give them:
+
+```python
+from omnicoreagent.background import AgentGoals
+
+await manager.register_agent(
+    "concierge", agent,
+    creates_goals=AgentGoals(at_most=3, longest="30d", budget=[{"meter": "model_cost_usd", "limit": 2.0}]),
+)
+```
 
 ## Calls that were cut off
 
@@ -251,7 +321,8 @@ A stop can't call back what already left. `goal.lost` names the calls that were 
 so you know what to look into; a goal under it keeps its own.
 
 `await manager.goals.resume("trip", by="ada")` lets it go on, with the goals that its stop
-stopped. The agent has no tool for either. To stop everything an agent does at once, see
+stopped. The agent can only stop [a goal it set itself](#goals-the-agent-sets), and it has
+no tool to resume one. To stop everything an agent does at once, see
 [Stop an agent](/docs/core-concepts/background-agents#stop-an-agent).
 
 ## How a goal ends

@@ -121,6 +121,9 @@ class GoalCreateRequest(BaseModel):
     check_every: str | int = Field(
         default="1d", description="How often the agent wakes: '30m', '6h', '1d', or seconds"
     )
+    shortest_gap: str | int = Field(
+        default="5m", description="The soonest that the agent can ask to be woken in between"
+    )
     budget: list[dict[str, Any]] | None = Field(
         default=None, description="Budget limits that all of the goal's runs spend together"
     )
@@ -134,6 +137,7 @@ class GoalChangeRequest(BaseModel):
     results: list[str | dict[str, Any]] | None = None
     ends_at: str | None = None
     check_every: str | int | None = None
+    shortest_gap: str | int | None = None
     budget: list[dict[str, Any]] | None = None
     by: str | None = Field(default=None, description="Who is changing it")
 
@@ -180,6 +184,9 @@ class GoalResponse(BaseModel):
     parent_goal_id: str | None
     ends_at: datetime | None
     check_every_seconds: int
+    shortest_gap_seconds: int
+    next_wakeup: datetime | None = Field(description="The wake-up that the agent asked for")
+    wakeup_reason: str | None
     budget: list[dict[str, Any]]
     notes: list[GoalNote]
     lost: list[dict[str, Any]] = Field(

@@ -1,5 +1,6 @@
 """Durable background execution for OmniCoreAgent."""
 
+from omnicoreagent.background.agent_goals import AgentGoals
 from omnicoreagent.background.errors import (
     AgentAlreadyRegisteredError,
     AgentNotFoundError,
@@ -52,6 +53,7 @@ from omnicoreagent.background.store import (
 __all__ = [
     "AbstractTaskStore",
     "AgentAlreadyRegisteredError",
+    "AgentGoals",
     "AgentNotFoundError",
     "AgentStop",
     "AgentStoppedError",

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from functools import partial
 import inspect
 import json
@@ -218,6 +219,9 @@ class OmniCoreAgent:
         self._cumulative_usage = None
 
         self.memory_router = memory_router
+        # Tools of a run that a person started, given its session id: a manager
+        # puts them here when the agent may set goals.
+        self._conversation_tools: Callable[[str], list[Any]] | None = None
         self.telemetry_store = telemetry_store
         self.telemetry_recorder = telemetry_recorder
         self.telemetry_stream = telemetry_stream
@@ -1034,6 +1038,10 @@ class OmniCoreAgent:
             work = take_work()
             if work is not None:
                 run_tracker.before_a_call = work.before_a_call
+            run_tools = [] if work is None else work.tools
+            if work is None and self._conversation_tools is not None and current_run() is None:
+                # Not for a worker: its lead is the one with work of its own.
+                run_tools = self._conversation_tools(session_id)
             if _resume is None:
                 run_tracker.record["surface"] = surface
                 # The request is part of the run from its first save. If the
@@ -1152,7 +1160,7 @@ class OmniCoreAgent:
                             if work is None or work.history_messages is None
                             else partial(self._get_messages_with_telemetry, last=work.history_messages)
                         ),
-                        **({"run_tools": work.tools} if work is not None and work.tools else {}),
+                        **({"run_tools": run_tools} if run_tools else {}),
                         debug=self.debug,
                         telemetry_recorder=self.telemetry_recorder,
                         telemetry_run_header=self._telemetry_run_header(),

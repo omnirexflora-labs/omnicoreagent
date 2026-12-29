@@ -1503,6 +1503,20 @@
               }
             ],
             "title": "Results"
+          },
+          "shortest_gap": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shortest Gap"
           }
         },
         "title": "GoalChangeRequest",
@@ -1615,6 +1629,19 @@
             ],
             "description": "What proves it: sentences, or objects with text, id, target and check. Without any, the outcome is the only result",
             "title": "Results"
+          },
+          "shortest_gap": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              }
+            ],
+            "default": "5m",
+            "description": "The soonest that the agent can ask to be woken in between",
+            "title": "Shortest Gap"
           },
           "timeout_seconds": {
             "anyOf": [
@@ -1808,6 +1835,19 @@
             "title": "Lost",
             "type": "array"
           },
+          "next_wakeup": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The wake-up that the agent asked for",
+            "title": "Next Wakeup"
+          },
           "notes": {
             "items": {
               "$ref": "#/components/schemas/GoalNote"
@@ -1848,6 +1888,10 @@
             "title": "Results",
             "type": "array"
           },
+          "shortest_gap_seconds": {
+            "title": "Shortest Gap Seconds",
+            "type": "integer"
+          },
           "status": {
             "$ref": "#/components/schemas/GoalStatus"
           },
@@ -1859,6 +1903,17 @@
           "version": {
             "title": "Version",
             "type": "integer"
+          },
+          "wakeup_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wakeup Reason"
           }
         },
         "required": [
@@ -1876,6 +1931,9 @@
           "parent_goal_id",
           "ends_at",
           "check_every_seconds",
+          "shortest_gap_seconds",
+          "next_wakeup",
+          "wakeup_reason",
           "budget",
           "notes",
           "lost",

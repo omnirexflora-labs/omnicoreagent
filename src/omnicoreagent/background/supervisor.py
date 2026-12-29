@@ -30,7 +30,7 @@ from omnicoreagent.background.models import (
 )
 from omnicoreagent.background.recovery import BackgroundRunRecovery
 from omnicoreagent.background.between_runs import BetweenRuns, remembers
-from omnicoreagent.background.goals import GOAL_KEY, HISTORY_MESSAGES, goal_brief, goal_tools
+from omnicoreagent.background.goals import GOAL_KEY, HISTORY_MESSAGES, goal_brief
 from omnicoreagent.background.run_helpers import (
     build_run_context,
     is_run_due,
@@ -627,6 +627,8 @@ class BackgroundSupervisor:
         elif remembers(running.task):
             work, note = await self.between_runs.prepare(running.run, running.agent)
         work = work or WorkContext()
+        if GOAL_KEY not in running.run.metadata:
+            work.tools = self.goals._tools_for_run(running.run)
         work.before_a_call = partial(self.end_if_cancelled, running.run.run_id)
         query = build_run_context(running.run, note)
         agent_task = asyncio.create_task(
@@ -692,7 +694,7 @@ class BackgroundSupervisor:
         work, note = await self.between_runs.prepare(
             running.run, running.agent, keep_refusals=True, last_known=goal.lost
         )
-        work.tools = goal_tools(self.goals, goal, running.run.run_id)
+        work.tools = self.goals._tools_for_run(running.run, goal)
         work.budgets = await self.goals.budgets_of(goal)
         work.history_messages = HISTORY_MESSAGES
         return work, f"{note}\n\n{goal_brief(goal)}"

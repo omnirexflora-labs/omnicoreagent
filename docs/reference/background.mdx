@@ -211,10 +211,10 @@ Take back runs whose worker stopped renewing its lease (a process that died), so
 ### `register_agent`
 
 ```python
-async def register_agent(agent_id: str, agent: Any, replace: bool = False) -> BackgroundAgentSpec: ...
+async def register_agent(agent_id: str, agent: Any, replace: bool = False, *, creates_goals: bool | AgentGoals | None = None) -> BackgroundAgentSpec: ...
 ```
 
-Register an agent under `agent_id` so tasks can run it; `replace` swaps an existing one.
+Register an agent under `agent_id` so tasks can run it; `replace` swaps an existing one. `creates_goals` lets it set goals of its own, with `AgentGoals` for other limits than the usual; None changes nothing.
 
 ### `register_agent_spec`
 
@@ -373,7 +373,7 @@ The limits a run of this goal spends against: the goal's own, and those of every
 ### `change`
 
 ```python
-async def change(goal_id: str, *, outcome: str = unchanged, results: list[GoalResult | dict[str, Any] | str] = unchanged, ends_at: datetime | str | None = unchanged, check_every: str | int | timedelta = unchanged, budget: list[dict[str, Any]] | None = unchanged, by: str | None = None) -> Goal: ...
+async def change(goal_id: str, *, outcome: str = unchanged, results: list[GoalResult | dict[str, Any] | str] = unchanged, ends_at: datetime | str | None = unchanged, check_every: str | int | timedelta = unchanged, shortest_gap: str | int | timedelta = unchanged, budget: list[dict[str, Any]] | None = unchanged, by: str | None = None) -> Goal: ...
 ```
 
 Change a goal. What it was stays in `goal.changes`. A result whose text, target and check stay the same keeps its progress. The agent has no way to do this: stuck, it could lower the bar.
@@ -397,12 +397,12 @@ Run the goal's checks now, and settle what they say. A worker does this before e
 ### `create`
 
 ```python
-async def create(goal_id: str | None = None, *, outcome: str, results: list[GoalResult | dict[str, Any] | str] | None = None, agent_id: str | None = None, created_by: str | None = None, ends_at: datetime | str | None = None, check_every: str | int | timedelta = '1d', budget: list[dict[str, Any]] | None = None, timeout_seconds: int | None = None) -> Goal: ...
+async def create(goal_id: str | None = None, *, outcome: str, results: list[GoalResult | dict[str, Any] | str] | None = None, agent_id: str | None = None, created_by: str | None = None, ends_at: datetime | str | None = None, check_every: str | int | timedelta = '1d', shortest_gap: str | int | timedelta = '5m', budget: list[dict[str, Any]] | None = None, timeout_seconds: int | None = None) -> Goal: ...
 ```
 
 Set a goal, and wake the agent to start on it.
 
-`outcome` says what is true once the goal is met. `results` are the things that prove it, each a sentence or a `GoalResult`; without any, the outcome is the only one. `created_by` is the person who set it and judges what no check can; without it, your code does. `check_every` ("6h", "1d", or seconds) is how often the agent wakes. `budget` takes the limits of governance budgets, spent by all the goal's runs together.
+`outcome` says what is true once the goal is met. `results` are the things that prove it, each a sentence or a `GoalResult`; without any, the outcome is the only one. `created_by` is the person who set it and judges what no check can; without it, your code does. `check_every` ("6h", "1d", or seconds) is how often the agent wakes, and `shortest_gap` the soonest it can ask to be woken in between. `budget` takes the limits of governance budgets, spent by all the goal's runs together.
 
 ### `get`
 
@@ -451,6 +451,14 @@ async def resume(goal_id: str, *, by: str | None = None) -> Goal: ...
 ```
 
 Let a stopped goal go on, with the goals its stop stopped.
+
+### `set_next_wakeup`
+
+```python
+async def set_next_wakeup(goal_id: str, when: str, why: str) -> Goal: ...
+```
+
+What the agent's `set_next_wakeup` tool does. A goal has one next wake-up, so asking again moves it. The regular checks go on: an agent that forgets to ask is still woken.
 
 ### `stop`
 
