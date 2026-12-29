@@ -15,6 +15,14 @@ Whatever the answer, it settles the lost call: later calls to the tool are not
 asked about because of it. After a no, the same call is refused, and one with
 other arguments runs.
 
+A tool can answer for itself: ``register_tool(check=...)`` is asked first, and
+when it knows whether the lost call took effect, nobody else is asked.
+
+A run that is part of a task or a goal can be handed the calls an earlier run
+lost (``record["carried"]``). They count like its own: an agent sent an email,
+its process died, and the next wake-up sent it again (20 of 20 on 0.8.2,
+2026-12-29), because each run knew only its own calls.
+
 Only a lost outcome counts: the process died, or the call was cut off (its time
 limit, a cancel, a connection that dropped). A tool that returned or raised an
 error answered, and what to do next stays with the model.
@@ -22,9 +30,13 @@ error answered, and what to do next stays with the model.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
+import inspect
+import json
 from typing import Any
 
+from omnicoreagent.core.logging import logger
 from omnicoreagent.core.runs import (
     arguments_digest,
     current_run,
@@ -43,6 +55,14 @@ MODES = ("ask", "skip", "off")
 _NEVER_ASKED = frozenset({"workspace", "artifact", "discovery", "code", "sandbox"})
 
 _LOST = frozenset({"unknown", "cancelled", "timeout"})
+
+# How long a tool's check may take before it counts as "cannot tell".
+CHECK_SECONDS = 30.0
+# Lost calls one run is handed, the newest first. A list this long means that
+# nothing has asked for those tools again for a long time.
+CARRY_AT_MOST = 100
+# What a repeat's answer says it was settled by, when a tool's check settled it.
+BY_CHECK = "check"
 
 
 class RepeatRefused(PolicyDeniedError):
@@ -74,6 +94,8 @@ async def authorize_repeat(engine: Any, single_tool: Any, requests: list) -> boo
     if not lost:
         return False
     effects = {engine.evaluator.evaluate(engine.policy, request).effect for request in requests}
+    if PolicyEffect.DENY not in effects:
+        await _ask_the_check(single_tool, run, lost, now)
     if effects != {PolicyEffect.ALLOW}:
         # The policy comes first: what it denies stays denied, and what it asks
         # about is asked every time, with a warning about the lost call.
@@ -99,8 +121,12 @@ async def _decide(engine, single_tool, requests, run, lost, now, mode) -> None:
                 f"It waits with another {name} call of this turn, which a person was asked about."
             )
         elif answer["decision"] == "deny" and digest in {call.get("arguments_digest"), answer["digest"]}:
+            if answer["by"] == BY_CHECK:
+                raise _already_done(name)
             raise RepeatRefused(
-                f"Not run: this {name} call was already refused in this run, because an earlier "
+                f"Not run: this {name} call was already refused "
+                f"{'in an earlier run' if call.get('repeat_answer', {}).get('earlier_run') else 'in this run'}"
+                ", because an earlier "
                 "one may have taken effect. Do not ask for it again with the same arguments. "
                 "Carry on without it, and say that its outcome is unknown.",
                 metadata={"reason_code": "uncertain_repeat"},
@@ -147,13 +173,160 @@ async def _decide(engine, single_tool, requests, run, lost, now, mode) -> None:
     await run.note_repeat_answer(ids, decision="approve", by=now["tool_call_id"], digest=digest)
 
 
+def _already_done(name: str) -> RepeatRefused:
+    return RepeatRefused(
+        f"Not run: this {name} call was already done. It was cut off before its result was "
+        "saved, and a check has confirmed that it took effect. Carry on as after a success.",
+        metadata={"reason_code": "already_done"},
+    )
+
+
+async def _ask_the_check(single_tool: Any, run: Any, lost: list[dict], now: dict) -> None:
+    """Settle what the tool's own check can, before anyone is asked.
+
+    Raises when the call being made is the one that already happened.
+    """
+    if getattr(_registered(single_tool), "check", None) is None:
+        return
+    async with run.repeat_lock:
+        asked = {a.get("tool_call_id") for a in run.record.get("approvals") or []}
+        if now["tool_call_id"] in asked:
+            return  # a person has this one
+        for call in lost:
+            if _answer_for(run.record, call) is not None:
+                continue
+            happened = await settled_by_check(single_tool, call, run.record)
+            if happened is None:
+                continue
+            await run.note_repeat_answer(
+                [call["tool_call_id"]],
+                decision="deny" if happened else "approve",
+                by=BY_CHECK,
+                digest=call.get("arguments_digest") if happened else None,
+            )
+            if happened and call.get("arguments_digest") == now.get("arguments_digest"):
+                raise _already_done(now["tool_name"])
+
+
+def _registered(single_tool: Any) -> Any:
+    registry = getattr(getattr(single_tool.tool_executor, "tool_handler", None), "local_tools", None)
+    get_tool = getattr(registry, "get_tool", None)
+    return get_tool(single_tool.tool_name) if callable(get_tool) else None
+
+
+async def settled_by_check(
+    single_tool: Any, call: dict[str, Any], record: dict[str, Any]
+) -> bool | None:
+    """Whether a lost call took effect, by its tool's check. None: nobody can say."""
+    tool = _registered(single_tool)
+    arguments = call.get("arguments") if call.get("from_run") else exact_arguments(record, call)
+    if arguments is None:
+        # Kept redacted, or made by a program: the check would be asked about a
+        # different call, and a "no" would let the real one run twice.
+        return None
+    try:
+        return await run_check(tool, arguments)
+    except Exception as exc:  # noqa: BLE001 - a check that fails cannot tell.
+        logger.warning(
+            f"The check of {tool.name} failed ({type(exc).__name__}: {exc}); "
+            "the lost call counts as unknown"
+        )
+        return None
+
+
+async def run_check(tool: Any, arguments: dict[str, Any]) -> bool | None:
+    """Ask a tool's check about one call, with the arguments that call had."""
+    called = inspect.signature(tool.function).bind(**arguments)
+    called.apply_defaults()
+    given = dict(called.arguments)
+    parameters = inspect.signature(tool.check).parameters.values()
+    if not any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters):
+        given = {p.name: given[p.name] for p in parameters if p.name in given}
+    if inspect.iscoroutinefunction(tool.check):
+        answer = tool.check(**given)
+    else:
+        answer = asyncio.to_thread(tool.check, **given)
+    answer = await asyncio.wait_for(answer, CHECK_SECONDS)
+    if answer is None or isinstance(answer, bool):
+        return answer
+    raise TypeError(f"a check returns True, False or None, not {type(answer).__name__}")
+
+
+def exact_arguments(record: dict[str, Any], call: dict[str, Any]) -> dict[str, Any] | None:
+    """The arguments a recorded call was made with, or None when the record no
+    longer has them as they were (the privacy filter changed them)."""
+    for message in reversed((record.get("context") or {}).get("messages") or []):
+        for made in (message.get("metadata") or {}).get("tool_calls") or []:
+            if made.get("id") != call["tool_call_id"]:
+                continue
+            raw = (made.get("function") or {}).get("arguments")
+            try:
+                arguments = json.loads(raw or "{}") if isinstance(raw, str) else raw
+            except ValueError:
+                return None
+            same = arguments_digest(arguments) == call.get("arguments_digest")
+            return arguments if same and isinstance(arguments, dict) else None
+    return None
+
+
+async def unsettled_calls(record: dict[str, Any], store: Any) -> list[dict[str, Any]]:
+    """What a run that is over leaves to the next run of the same work: its lost
+    calls that nobody settled, and the ones it was handed and did not settle."""
+    left = [
+        {key: value for key, value in call.items() if key != "repeat_answer"}
+        for call in record.get("carried") or []
+        if _open(record, call)
+    ]
+    calls = record.get("tool_calls") or []
+    for call in calls:
+        if (
+            call.get("idempotent")
+            or call.get("provider") in _NEVER_ASKED
+            # The run is over, so a call that still reads "started" was cut off.
+            or not (call.get("outcome") in _LOST or call.get("state") == "started")
+            or not _open(record, call)
+        ):
+            continue
+        if _is_delegation(call) and not await _workers_may_have_acted(
+            store, record, call["tool_call_id"]
+        ):
+            continue
+        left.append(
+            {
+                **{
+                    key: call.get(key)
+                    for key in (
+                        "tool_name", "provider", "server", "repeat_scope",
+                        "arguments_digest", "started_at",
+                    )
+                },
+                # A model may use the same call ID in every run.
+                "tool_call_id": f"{record['run_id']}/{call['tool_call_id']}",
+                "from_run": record["run_id"],
+                "arguments": exact_arguments(record, call),
+            }
+        )
+    if len(left) > CARRY_AT_MOST:
+        logger.warning(
+            f"Run {record['run_id']} leaves {len(left)} calls with an unknown outcome; "
+            f"the next run is handed the newest {CARRY_AT_MOST}"
+        )
+    return left[-CARRY_AT_MOST:]
+
+
+def _open(record: dict[str, Any], call: dict[str, Any]) -> bool:
+    answer = _answer_for(record, call)
+    # A question the run ended on was not answered: ask again.
+    return answer is None or answer["decision"] == "pending"
+
+
 def _call(record: dict[str, Any], tool_call_id: str | None) -> dict[str, Any] | None:
     return next((c for c in record.get("tool_calls") or [] if c["tool_call_id"] == tool_call_id), None)
 
 
 async def _lost_calls_repeated_by(run: Any, tool_call_id: str) -> tuple[list[dict], dict]:
-    """The earlier calls of this run whose outcome was lost and which the call
-    being made now may repeat, and that call's own entry."""
+    """The earlier calls of this run, and those handed to it, whose outcome was
+    lost and which the call being made now may repeat, and that call's own entry."""
     calls = run.record.get("tool_calls") or []
     by_id = {call["tool_call_id"]: call for call in calls}
     now = by_id.get(tool_call_id)
@@ -179,6 +352,12 @@ async def _lost_calls_repeated_by(run: Any, tool_call_id: str) -> tuple[list[dic
         ):
             continue
         found.append(call)
+    for call in run.record.get("carried") or []:
+        if all(
+            call.get(key) == now.get(key)
+            for key in ("tool_name", "provider", "server", "repeat_scope")
+        ):
+            found.append(call)
     return found, now
 
 
@@ -223,7 +402,7 @@ def _hint(single_tool: Any) -> str:
     how = (
         "have its MCP server set idempotentHint or readOnlyHint"
         if single_tool.tool_provider == "mcp"
-        else "register it with idempotent=True"
+        else "register it with idempotent=True, or with a check= that says whether a lost call happened,"
     )
     return (
         f"If {single_tool.tool_name} is safe to repeat, {how} and it is not asked about. "

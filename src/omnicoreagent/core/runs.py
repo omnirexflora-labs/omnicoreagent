@@ -532,7 +532,7 @@ class RunTracker:
         """These calls were lost, and ``by`` might have repeated them: whether it
         was let run. It settles them, so nobody is asked about them again."""
         async with self._lock:
-            for call in self.record["tool_calls"]:
+            for call in [*self.record["tool_calls"], *(self.record.get("carried") or [])]:
                 if call["tool_call_id"] in lost_call_ids:
                     call["repeat_answer"] = {"decision": decision, "by": by, "digest": digest}
             await self._save()
@@ -929,11 +929,25 @@ def earlier_calls(
                     "started_at": call.get("started_at"),
                 }
             )
+    # The ones an earlier run of the same task or goal left behind.
+    for call in record.get("carried") or []:
+        if call.get("tool_name") == tool_name and call.get("repeat_answer") is None:
+            found.append(
+                {
+                    "tool_call_id": call.get("tool_call_id"),
+                    "outcome": "unknown",
+                    "same_arguments": arguments_digest is not None
+                    and call.get("arguments_digest") == arguments_digest,
+                    "started_at": call.get("started_at"),
+                    "from_run": call.get("from_run"),
+                }
+            )
     unknown = [call for call in found if call["outcome"] == "unknown"]
     if unknown:
         which = "the same" if any(call["same_arguments"] for call in unknown) else "different"
+        where = "an earlier run" if all(call.get("from_run") for call in unknown) else "this run"
         return found, (
-            f"An earlier {tool_name} call in this run, with {which} arguments, may already "
+            f"An earlier {tool_name} call in {where}, with {which} arguments, may already "
             "have taken effect: its outcome is unknown. Check before you approve this one."
         )
     if found:

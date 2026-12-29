@@ -80,6 +80,7 @@ from omnicoreagent.core.telemetry import (
     set_telemetry_context,
 )
 from omnicoreagent.core.telemetry.context import current_telemetry_context
+from omnicoreagent.core.work import take_work
 
 
 
@@ -1028,6 +1029,8 @@ class OmniCoreAgent:
                     agent_version=self.agent_config.get("agent_version"),
                     lease_seconds=lease_seconds,
                 )
+            # Taken whatever happens next, so a worker this run starts does not.
+            work = take_work()
             if _resume is None:
                 run_tracker.record["surface"] = surface
                 # The request is part of the run from its first save. If the
@@ -1038,6 +1041,11 @@ class OmniCoreAgent:
                     "content": self.privacy_filter.redact(query, boundary="memory"),
                     "at": datetime.now(timezone.utc).isoformat(),
                 }
+                if work is not None:
+                    # On the record from its first save, so a resume, and the
+                    # run after this one, still know what was left open. A run
+                    # started over keeps what its earlier attempt settled.
+                    run_tracker.record.setdefault("carried", list(work.carried))
             # Load the model client off the event loop before the heartbeat
             # starts: imported on the loop at a process's first call, it froze
             # it for seconds to minutes, the heartbeat stalled and a second

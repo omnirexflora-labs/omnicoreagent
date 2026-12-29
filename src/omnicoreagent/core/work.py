@@ -1,0 +1,47 @@
+"""What a run is told about the larger work it belongs to.
+
+A background task or a goal is worked on over many runs. The background worker
+knows what an earlier run left behind; the agent's run is where it matters. The
+worker puts it here, and the run takes it when it starts.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from typing import Any
+
+
+@dataclass
+class WorkContext:
+    """The work one run is part of."""
+
+    # Calls of earlier runs whose outcome was lost and that nothing has settled
+    # since (core/tools/uncertain_repeat.py, ``unsettled_calls``).
+    carried: list[dict[str, Any]] = field(default_factory=list)
+
+
+_handed_over: ContextVar[WorkContext | None] = ContextVar(
+    "omnicoreagent_work_context", default=None
+)
+
+
+@contextmanager
+def working_on(work: WorkContext | None) -> Iterator[None]:
+    """Hand ``work`` to the run started inside this block."""
+    token = _handed_over.set(work)
+    try:
+        yield
+    finally:
+        _handed_over.reset(token)
+
+
+def take_work() -> WorkContext | None:
+    """The work handed to the run that is starting. Taken once: a worker that
+    run starts is a run of its own, with a record of its own."""
+    work = _handed_over.get()
+    if work is not None:
+        _handed_over.set(None)
+    return work

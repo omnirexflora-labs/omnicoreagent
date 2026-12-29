@@ -466,7 +466,7 @@ is from the crash test:
 
 ```text
 reason: An earlier pay call with the same arguments (started 2026-12-27 13:16 UTC) was cut off before its result was saved, so it may already have taken effect.
-developer_hint: If pay is safe to repeat, register it with idempotent=True and it is not asked about. governance_config["uncertain_repeat"] changes this for the whole agent: "skip" or "off".
+developer_hint: If pay is safe to repeat, register it with idempotent=True, or with a check= that says whether a lost call happened, and it is not asked about. governance_config["uncertain_repeat"] changes this for the whole agent: "skip" or "off".
 ```
 
 Show `reason` to the person who decides. `developer_hint` is for you.
@@ -482,7 +482,42 @@ def web_search(query: str) -> dict:
     ...
 ```
 
-For a whole agent, set `uncertain_repeat`:
+#### Let the tool answer
+
+Often the outside system knows what happened. Give the tool a `check`, and the
+runtime asks it before it asks a person:
+
+```python
+def was_invited(email: str) -> bool | None:
+    """True: it was sent. False: it was not. None: can't tell."""
+    return mailbox.has_sent_to(email)
+
+@tools.register_tool("invite", check=was_invited)
+def invite(email: str, note: str = "") -> dict:
+    """Invite a reviewer."""
+    ...
+```
+
+| `check` returns | What happens to the repeat |
+|---|---|
+| `True` | The same call is not run, and the model is told it was already done. Nobody is asked |
+| `False` | It runs. Nobody is asked |
+| `None`, an error, or no answer in 30 seconds | A person is asked, as without a check |
+
+`check` takes the lost call's arguments by name, any or all of them, and can be
+`async`. It runs only after a call was lost, never on an ordinary call. Three things
+to know:
+
+- **Return `None` when it's too early to say.** A call that ran past its time limit may
+  still take effect a moment later, and a `False` lets the repeat run.
+- It isn't used for a call whose saved arguments the
+  [privacy filter](/docs/core-concepts/privacy) changed (`redact_memory`), or for a call made
+  inside `run_code`. A person is asked about those.
+- It is for your own Python tools. An MCP tool has no `check`.
+
+#### For a whole agent
+
+Set `uncertain_repeat`:
 
 ```python
 agent_config = {"governance_config": {"uncertain_repeat": "skip"}}
@@ -537,7 +572,9 @@ What the check does not cover:
 - **A shell command that reaches the network.** `execute` is never asked about by this check.
   Your policy's [command rules](/docs/core-concepts/policies) still apply.
 - **An agent with governance off.** There are no approvals, so there is nothing to ask with.
-- **A new run.** The check looks at the calls of one run and its resumes.
+- **A new run**, unless it belongs to a background task that
+  [remembers its runs](/docs/core-concepts/background-agents#runs-that-remember-the-one-before).
+  Otherwise the check looks at the calls of one run and its resumes.
 - **A second yes.** If a person approves the repeat, it runs.
 
 ## Pause and resume

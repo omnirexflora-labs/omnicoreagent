@@ -321,6 +321,53 @@ removes the runs that ended longer ago than that, with their attempts, when it
 starts and once a day. Queued, running and waiting runs are never removed.
 `await manager.prune_runs(days=30)` does it now and returns how many went.
 
+## Runs that remember the one before
+
+By default each run of a task starts from the task's question alone. It isn't told
+why it woke, that it is late, or that the last run failed. And if a run sent an email
+and was cut off before it heard back, the next run can send that email again.
+
+Turn on `remember_between_runs` to join the runs:
+
+```python
+await manager.register_task(
+    task_id="reviewers",
+    agent_id="steward",
+    query="Get five people to review the docs.",
+    schedule={"type": "interval", "seconds": 86400},
+    remember_between_runs=True,
+)
+```
+
+Two things change. First, each run starts with a wake-up note:
+
+```text
+Wake-up note:
+- It is 2026-12-29 10:00 UTC. Your schedule started this run, due at 2026-12-29 07:55 UTC: it is 2 hours late.
+- The last run completed at 2026-12-28 07:56 UTC. Its answer: Ada and Ben are invited.
+- These calls of an earlier run were cut off before their result was saved:
+  - invite {"email": "ada@example.com"}: nobody knows whether it happened. Find out if you can before you do it again.
+```
+
+Second, that list is more than words. If the agent calls `invite` again, it is treated
+as [a repeat of a lost call](/docs/core-concepts/durable-runs#if-the-model-asks-for-a-lost-call-again):
+a person is asked once, and the answer settles it for later runs too. A call that
+nobody settles is passed on from run to run. Your `uncertain_repeat` setting still
+decides, so `"skip"` and `"off"` work as they do inside one run.
+
+To have nobody asked, give the tool a
+[`check`](/docs/core-concepts/durable-runs#let-the-tool-answer): a function that says
+whether a lost call happened. It runs before the agent starts, so the note already
+says "it did happen" or "it did not happen".
+
+- It is off unless you turn it on, so existing tasks keep their prompt and start
+  asking nobody.
+- It needs one run at a time: a task with `overlap_policy="allow_parallel"` is refused.
+- The note is part of the prompt, so it holds the last run's answer or error (up to
+  300 characters) and the lost calls' arguments.
+- It reads the last run's record. If you prune run records or background runs
+  sooner than the task's schedule comes round, there is nothing left to read.
+
 ## A run that waits for a person
 
 A background agent under [governance](/docs/core-concepts/policies) can pause
@@ -745,8 +792,9 @@ page.
 | `timeout_seconds` | none | each attempt's deadline |
 | `retry_policy` | no retries | [above](#retries-and-timeouts) |
 | `overlap_policy` | `"skip_if_running"` | [above](#overlap-a-task-that-is-due-while-it-is-running) |
-| `session_policy` | `{"mode": "task"}` | the memory session: `task` (one per task, runs remember each other), `run` (a new one per run), or `fixed` with a `session_id` |
+| `session_policy` | `{"mode": "task"}` | the memory session: `task` (one per task, so its runs share a conversation), `run` (a new one per run), or `fixed` with a `session_id` |
 | `workspace_policy` | `background/{agent_id}/{task_id}/{run_id}` | the run folder's `namespace_template`; `write_run_json`, `write_events_jsonl` |
+| `remember_between_runs` | `False` | a wake-up note for each run, and no blind repeat of a call an earlier run lost ([above](#runs-that-remember-the-one-before)) |
 | `enabled` | `True` | `False` stops the schedule and `run_now` |
 | `replace` | `False` | overwrite a task with the same id |
 
