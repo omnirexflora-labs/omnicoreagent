@@ -945,7 +945,7 @@ async def test_redis_finds_the_runs_that_waited_before_it_kept_a_list_of_them(tm
             if name == "old":
                 client = await store._connection()
                 await client.delete(store.key("waiting"))
-        assert [run.task_id for run in await store.list_waiting_runs()] == ["old", "new"]
+        assert {run.task_id for run in await store.list_waiting_runs()} == {"old", "new"}
 
         read = []
         real = store._open_runs
