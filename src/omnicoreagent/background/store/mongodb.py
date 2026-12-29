@@ -272,7 +272,17 @@ class MongoDbTaskStore(AbstractTaskStore):
     async def save_message(self, message: Message) -> bool:
         messages = await self._ready("messages")
         saved = await messages.update_one(
-            {"_id": message.message_id}, {"$setOnInsert": self._document(message)}, upsert=True
+            {"_id": message.message_id},
+            {
+                "$setOnInsert": self._document(
+                    message,
+                    task_id=message.task_id,
+                    sent_at=_naive(message.sent_at),
+                    taken_by=message.taken_by,
+                    read_at=_naive(message.read_at),
+                )
+            },
+            upsert=True,
         )
         return saved.upserted_id is not None
 
@@ -280,7 +290,7 @@ class MongoDbTaskStore(AbstractTaskStore):
         messages = await self._ready("messages")
         wanted = {"read_at": None, **({"task_id": task_id} if task_id is not None else {})}
         return [
-            self._model(document, Message)
+            self._model(document, Message).model_copy(update={"taken_by": document["taken_by"]})
             async for document in messages.find(wanted).sort("sent_at", 1)
         ]
 
@@ -293,11 +303,11 @@ class MongoDbTaskStore(AbstractTaskStore):
 
     async def mark_message_read(self, message_id: str) -> None:
         messages = await self._ready("messages")
-        await messages.update_one({"_id": message_id}, {"$set": {"read_at": _now()}})
+        await messages.update_one({"_id": message_id}, {"$set": {"read_at": _naive(_now())}})
 
     async def delete_read_messages(self, before: datetime) -> None:
         messages = await self._ready("messages")
-        await messages.delete_many({"read_at": {"$ne": None, "$lt": before}})
+        await messages.delete_many({"read_at": {"$ne": None, "$lt": _naive(before)}})
 
     # --- notices ----------------------------------------------------------
 
