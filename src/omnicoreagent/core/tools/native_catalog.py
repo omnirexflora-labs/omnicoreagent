@@ -40,7 +40,9 @@ ALWAYS_VISIBLE_TOOL_NAMES = frozenset(
 
 # What the runtime passes to a child's run() itself, never the model: the
 # delegate tool offers the task and nothing else.
-_RUNTIME_RUN_PARAMETERS = frozenset({"session_id", "run_id", "on_event", "tags", "provenance"})
+_RUNTIME_RUN_PARAMETERS = frozenset(
+    {"session_id", "run_id", "on_event", "tags", "provenance", "user_id"}
+)
 
 
 def delegate_tool_schema(agent: Any) -> dict:
