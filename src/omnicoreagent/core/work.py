@@ -33,6 +33,9 @@ class WorkContext:
     # Awaited before each tool call. It returns if the run may go on, and
     # otherwise ends it: a run somebody stopped starts nothing more.
     before_a_call: Callable[[], Awaitable[None]] | None = None
+    # Messages sent to this work, taken at each step boundary: ``take()`` gives
+    # them, and ``arrived(ids)`` says that the run's record has them.
+    messages: Any = None
 
 
 _handed_over: ContextVar[WorkContext | None] = ContextVar(

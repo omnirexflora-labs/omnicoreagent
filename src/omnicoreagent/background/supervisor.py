@@ -657,6 +657,7 @@ class BackgroundSupervisor:
         if GOAL_KEY not in running.run.metadata:
             work.tools = self.goals._tools_for_run(running.run)
         work.before_a_call = partial(self.end_if_cancelled, running.run.run_id)
+        work.messages = self.messages.for_run(running.run, running.agent)
         query = build_run_context(running.run, note)
         agent_task = asyncio.create_task(
             self.run_agent_with_run_context(

@@ -1038,6 +1038,7 @@ class OmniCoreAgent:
             work = take_work()
             if work is not None:
                 run_tracker.before_a_call = work.before_a_call
+                run_tracker.messages = work.messages
             run_tools = [] if work is None else work.tools
             if work is None and self._conversation_tools is not None and current_run() is None:
                 # Not for a worker: its lead is the one with work of its own.

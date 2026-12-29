@@ -50,6 +50,7 @@ from omnicoreagent.background.models import (
     BackgroundRun,
     BackgroundScheduleState,
     BackgroundTaskSpec,
+    Message,
     Notice,
     OverlapPolicy,
     RunStatus,
@@ -215,6 +216,7 @@ class MongoDbTaskStore(AbstractTaskStore):
         await runs.create_index([("task_id", 1), ("occurrence_id", 1)])
         await runs.create_index([("lease_expires_at", 1)])
         await self._collection("tasks").create_index([("agent_id", 1)])
+        await self._collection("messages").create_index([("read_at", 1), ("task_id", 1)])
         await self._collection("notices").create_index([("due_at", 1)])
         await self._collection("goals").create_index([("status", 1)])
         await self._collection("goals").create_index([("parent_goal_id", 1)])
@@ -264,6 +266,38 @@ class MongoDbTaskStore(AbstractTaskStore):
             async for document in agents.find().sort("created_at", 1)
         ]
         return self._sorted([agent for agent in found if agent is not None])
+
+    # --- messages ---------------------------------------------------------
+
+    async def save_message(self, message: Message) -> bool:
+        messages = await self._ready("messages")
+        saved = await messages.update_one(
+            {"_id": message.message_id}, {"$setOnInsert": self._document(message)}, upsert=True
+        )
+        return saved.upserted_id is not None
+
+    async def list_messages(self, task_id: str | None = None) -> list[Message]:
+        messages = await self._ready("messages")
+        wanted = {"read_at": None, **({"task_id": task_id} if task_id is not None else {})}
+        return [
+            self._model(document, Message)
+            async for document in messages.find(wanted).sort("sent_at", 1)
+        ]
+
+    async def take_message(self, message_id: str, run_id: str, taken_by: str | None) -> bool:
+        messages = await self._ready("messages")
+        won = await messages.update_one(
+            {"_id": message_id, "read_at": None, "taken_by": taken_by}, {"$set": {"taken_by": run_id}}
+        )
+        return won.matched_count > 0
+
+    async def mark_message_read(self, message_id: str) -> None:
+        messages = await self._ready("messages")
+        await messages.update_one({"_id": message_id}, {"$set": {"read_at": _now()}})
+
+    async def delete_read_messages(self, before: datetime) -> None:
+        messages = await self._ready("messages")
+        await messages.delete_many({"read_at": {"$ne": None, "$lt": before}})
 
     # --- notices ----------------------------------------------------------
 

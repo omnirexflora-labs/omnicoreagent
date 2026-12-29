@@ -294,6 +294,16 @@ async def run_until_terminal(run_id: str, timeout_seconds: float | None = None, 
 
 Execute a queued run in this process and return it when it ends, or at `timeout_seconds`.
 
+### `send_message`
+
+```python
+async def send_message(text: str, *, goal_id: str | None = None, task_id: str | None = None, sender: str | None = None, message_id: str | None = None) -> SentMessage: ...
+```
+
+Send a message to whoever works on a goal or a task. It is saved first, then it finds its way: a run that is under way reads it before its next step, one that waits for a person reads it when it goes on, and an agent that is asleep is woken. The answer's `state` says which.
+
+`sender` is shown to the agent. With a `message_id` of your own, the same message sent twice arrives once. A message never counts as an approval, a budget or an accepted result.
+
 ### `shutdown`
 
 ```python

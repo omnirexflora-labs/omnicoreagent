@@ -687,6 +687,7 @@ Mounted unless background is turned off (`OMNICOREAGENT_BACKGROUND_ENABLED=false
 | `GET` | `/background/tasks/{task_id}/status` | Schedule state, run counts, latest run |
 | `PATCH` | `/background/tasks/{task_id}` | Change a task |
 | `POST` | `/background/tasks/{task_id}/run` | Queue a run now: `{"query"?, "wait"?}` |
+| `POST` | `/background/tasks/{task_id}/messages` | Send a message to whoever works on it: `{"text", "sender"?, "message_id"?}` |
 | `POST` | `/background/tasks/{task_id}/pause` | Pause its schedule |
 | `POST` | `/background/tasks/{task_id}/resume` | Resume its schedule |
 | `DELETE` | `/background/tasks/{task_id}` | Delete a task |
@@ -701,6 +702,7 @@ Mounted unless background is turned off (`OMNICOREAGENT_BACKGROUND_ENABLED=false
 | `GET` | `/goals` | List goals; `?status=` and `?agent_id=` narrow it |
 | `GET` | `/goals/{goal_id}` | What is done and what is left |
 | `PATCH` | `/goals/{goal_id}` | Change a goal; only what you send changes |
+| `POST` | `/goals/{goal_id}/messages` | [Send a message](/docs/core-concepts/background-agents#send-the-agent-a-message) to whoever works on it: `{"text", "sender"?, "message_id"?}` |
 | `POST` | `/goals/{goal_id}/stop` | Stop a goal and every goal under it: `{"by"?, "reason"?}` |
 | `POST` | `/goals/{goal_id}/resume` | Let a stopped goal go on: `{"by"?}` |
 | `POST` | `/goals/{goal_id}/accept` | Accept everything the agent has claimed: `{"by"?}` |

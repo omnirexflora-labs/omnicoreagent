@@ -71,7 +71,14 @@ would. It took 83 lines of code of its own to carry one small goal safely throug
    nothing is dropped.
 20. **Telling is not answering.** `on_attention` returns nothing that counts. An approval, a
    budget and a goal each have one call that records who decided.
-21. **Names are taken as given** until a request carries a verified user. The app checks.
+21. **A run fetches its messages; nobody pushes them.** The sender doesn't need to know which
+   run is live or in which process. The run reads the task's messages at each step boundary, puts
+   their ids on its own record, and marks them as read after that.
+22. **Words are never an answer.** A message can't approve, grant or accept, whatever it says.
+   Otherwise an email that an agent forwards to itself could.
+23. **No message queue-jumps.** The design had runs started by a person go first. That needs a new
+   column on every store's runs table, so `workers=` does the job instead.
+24. **Names are taken as given** until a request carries a verified user. The app checks.
 
 ## What a crash can leave, and what puts it right
 

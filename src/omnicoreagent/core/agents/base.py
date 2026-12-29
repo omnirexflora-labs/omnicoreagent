@@ -428,6 +428,12 @@ class BaseReactAgent:
         """A steering message becomes the next user message of the run."""
         content = message["content"]
         session_state.messages.append(Message(role="user", content=content))
+        run = current_run()
+        kept = await run.already_in_history(message["id"]) if run is not None else None
+        if kept is not None:
+            # Written by the process that died: only this run's record lacks it.
+            await run.add_message({key: kept.get(key) for key in ("role", "content", "metadata")})
+            return
         await add_message_to_history(
             role="user",
             content=content,
@@ -670,7 +676,7 @@ class BaseReactAgent:
                 if run is not None and steered:
                     # The step number was saved at the boundary; this save
                     # carries the steering messages just added to the record.
-                    await run.step(current_steps)
+                    await run.messages_delivered([m["id"] for m in steered], current_steps)
                 step_span = None
                 if telemetry_recorder is not None:
                     step_span = await telemetry_recorder.start_span(

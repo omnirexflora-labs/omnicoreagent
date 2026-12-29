@@ -65,9 +65,13 @@ async def test_a_message_steered_in_from_outside_is_delivered_once():
     )
 
     steered, stop = await run.begin_step(1)
+    assert stop is False and [m["content"] for m in steered] == ["also Q3"]
+    # Not marked before the caller has it in the conversation: a process that
+    # dies in between leaves it waiting (2 of 147 were lost, 2026-12-29).
+    assert (await store.get_run_state("run_1"))["inbox"][0]["delivered"] is False
+    await run.messages_delivered(["m1"], 1)
     again, _ = await run.begin_step(2)
 
-    assert stop is False and [m["content"] for m in steered] == ["also Q3"]
     assert again == []
     stored = await store.get_run_state("run_1")
     assert stored["inbox"][0]["delivered"] is True and stored["inbox"][0]["content"] is None

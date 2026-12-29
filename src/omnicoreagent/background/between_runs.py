@@ -170,6 +170,8 @@ def wake_up_note(
 
 
 def _why(run: BackgroundRun, now: datetime) -> str:
+    if run.metadata.get("woken_by_message"):
+        return "Someone sent you a message. It follows."
     if run.trigger_type == TriggerType.MANUAL:
         return "You were asked to run now."
     if run.trigger_type == TriggerType.EVENT:

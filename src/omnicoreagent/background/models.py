@@ -468,6 +468,30 @@ class Notice(StrictModel):
     tries: int = 0
 
 
+class Message(StrictModel):
+    """Words for whoever works on a task or a goal (background/messages.py)."""
+
+    message_id: str = Field(default_factory=lambda: f"msg_{uuid4().hex}")
+    task_id: str
+    text: str
+    # Who sent it, as your app says it.
+    sender: str | None = None
+    sent_at: datetime = Field(default_factory=utc_now)
+    # The run that has it, or is about to.
+    taken_by: str | None = None
+    # When that run's own record had it. Kept a while, to recognize a repeat.
+    read_at: datetime | None = None
+    # Whether the prompt-injection check has seen it.
+    checked: bool = False
+
+    @field_validator("text")
+    @classmethod
+    def _text(cls, value: str) -> str:
+        if not value or not value.strip():
+            raise ValueError("the message is empty")
+        return value
+
+
 class AgentStop(StrictModel):
     """An agent whose background work somebody stopped. Kept apart from the
     agent's spec, which every process that registers the agent writes again."""

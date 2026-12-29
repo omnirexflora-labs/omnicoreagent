@@ -29,6 +29,7 @@ from omnicoreagent.background import (
 )
 from omnicoreagent.background.models import (
     AttemptStatus,
+    Message,
     Notice,
     ScheduleType,
     TriggerType,
@@ -705,6 +706,41 @@ async def test_task_store_contract_removes_only_old_runs_that_ended(store_kind, 
         assert {run.run_id for run in await store.list_runs(task_id="done")} == {ended_yesterday}
         assert len(await store.list_attempts(ended_yesterday)) == 1
         assert await store.delete_finished_runs(now - timedelta(days=30)) == 0
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("store_kind", SHARED_CONTRACT_BACKENDS)
+async def test_task_store_contract_messages(store_kind, tmp_path):
+    """A message is kept once, taken by one run at a time, and gone from the
+    unread ones as soon as it is read."""
+    store = await create_store(store_kind, tmp_path)
+    try:
+        now = datetime.now(timezone.utc)
+        for number, task_id in enumerate(("a", "b", "a")):
+            message = Message(message_id=f"m{number}", task_id=task_id, text="hi", sender="ada",
+                              sent_at=now + timedelta(seconds=number))
+            assert await store.save_message(message)
+        assert not await store.save_message(Message(message_id="m0", task_id="a", text="again"))
+        assert [item.message_id for item in await store.list_messages()] == ["m0", "m1", "m2"]
+        mine = await store.list_messages("a")
+        assert [(item.message_id, item.text, item.taken_by) for item in mine] == [("m0", "hi", None), ("m2", "hi", None)]
+
+        took = await asyncio.gather(*(store.take_message("m0", f"run{n}", None) for n in range(5)))
+        assert sum(took) == 1
+        winner = f"run{took.index(True)}"
+        assert (await store.list_messages("a"))[0].taken_by == winner
+        assert not await store.take_message("m0", "late", None)
+        assert await store.take_message("m0", "next", winner), "the run that had it died"
+
+        await store.mark_message_read("m0")
+        assert [item.message_id for item in await store.list_messages("a")] == ["m2"]
+        assert not await store.take_message("m0", "again", "next")
+        assert not await store.save_message(Message(message_id="m0", task_id="a", text="x")), "still known"
+        await store.delete_read_messages(datetime.now(timezone.utc) + timedelta(seconds=5))
+        assert await store.save_message(Message(message_id="m0", task_id="a", text="x")), "forgotten"
+        assert len(await store.list_messages()) == 3
     finally:
         await store.close()
 

@@ -22,6 +22,7 @@ from omnicoreagent.background.errors import (
     TaskAlreadyRegisteredError,
     TaskNotFoundError,
 )
+from omnicoreagent.background.messages import WOKEN_KEY, Messages, SentMessage
 from omnicoreagent.background.models import (
     AgentStop,
     SETTLED_RUN_STATUSES,
@@ -30,6 +31,7 @@ from omnicoreagent.background.models import (
     BackgroundAttempt,
     BackgroundRun,
     BackgroundTaskSpec,
+    Message,
     OverlapPolicy,
     RunStatus,
     WAITING_RUN_STATUSES,
@@ -90,7 +92,14 @@ class BackgroundAgentManager:
         lease_seconds: int = 30,
         run_history_days: int | None = None,
         on_attention: Callable[[Attention], Any] | None = None,
+        workers: int = 1,
     ) -> None:
+        if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
+            raise ValueError("workers must be a whole number (1 or more)")
+        # How many runs this manager executes at a time. With one, a message to
+        # a sleeping agent waits for the run in progress to end.
+        self.workers = workers
+        self._execute_tasks: list[asyncio.Task] = []
         if run_history_days is not None and (
             isinstance(run_history_days, bool)
             or not isinstance(run_history_days, int)
@@ -163,6 +172,8 @@ class BackgroundAgentManager:
         # Tells the app when a person is needed. Give the function to every
         # process that runs the manager: each saves the news it makes itself.
         self._attendant = Attendant(self, on_attention)
+        self._messages = Messages(self)
+        self._supervisor.messages = self._messages
         self._supervisor.attendant = self._scheduler.attendant = self._attendant
         self._inline_execution_tasks = self._supervisor.inline_execution_tasks
         self._active_agent_tasks = self._supervisor.active_agent_tasks
@@ -625,6 +636,10 @@ class BackgroundAgentManager:
         self._stop_event.clear()
         self._running = True
         self._worker_task = asyncio.create_task(self._worker_loop())
+        if self.workers > 1:
+            self._execute_tasks = [
+                asyncio.create_task(self._execute_loop()) for _ in range(self.workers)
+            ]
         self._attendant.start()
 
     async def initialize(self) -> None:
@@ -647,6 +662,10 @@ class BackgroundAgentManager:
             except asyncio.CancelledError:
                 pass
             self._worker_task = None
+        for task in self._execute_tasks:
+            task.cancel()
+        await asyncio.gather(*self._execute_tasks, return_exceptions=True)
+        self._execute_tasks = []
         await self._attendant.close()
         await self._cancel_active_agent_tasks()
         await self._cancel_inline_execution_tasks()
@@ -761,6 +780,24 @@ class BackgroundAgentManager:
         task = await self.task_store.get_task(task_id)
         if not task or not task.enabled:
             raise TaskNotFoundError(f"Task not found: {task_id}")
+        created = await self._start_run(task, query or task.query, {})
+        if wait and created.status == RunStatus.QUEUED:
+            if self._running:
+                return await self.wait_for_run(
+                    created.run_id,
+                    timeout_seconds=timeout_seconds,
+                )
+            return await self.run_until_terminal(
+                created.run_id,
+                timeout_seconds=timeout_seconds,
+            )
+        return created
+
+    async def _start_run(
+        self, task: BackgroundTaskSpec, query: str, noted: dict[str, Any]
+    ) -> BackgroundRun:
+        """Queue a run now, if the policy and the task's overlap policy let it.
+        ``noted`` goes on the run's metadata."""
         await self._refuse_if_stopped(task.agent_id)
         if self.governance_engine is not None:
             require_current_policy_snapshot(
@@ -770,7 +807,8 @@ class BackgroundAgentManager:
                 required=True,
                 capability="background.run.start",
             )
-        run = build_run(task, TriggerType.MANUAL, query or task.query)
+        run = build_run(task, TriggerType.MANUAL, query)
+        run = run.model_copy(update={"metadata": {**run.metadata, **noted}})
         if self.governance_engine is not None:
             await self.governance_engine.authorize(
                 background_run_authority_request(action="start", run=run, task=task)
@@ -802,17 +840,34 @@ class BackgroundAgentManager:
             else "background_run_queued",
             created,
         )
-        if wait and created.status == RunStatus.QUEUED:
-            if self._running:
-                return await self.wait_for_run(
-                    created.run_id,
-                    timeout_seconds=timeout_seconds,
-                )
-            return await self.run_until_terminal(
-                created.run_id,
-                timeout_seconds=timeout_seconds,
-            )
         return created
+
+    async def send_message(
+        self,
+        text: str,
+        *,
+        goal_id: str | None = None,
+        task_id: str | None = None,
+        sender: str | None = None,
+        message_id: str | None = None,
+    ) -> SentMessage:
+        """Send a message to whoever works on a goal or a task. It is saved
+        first, then it finds its way: a run that is under way reads it before its
+        next step, one that waits for a person reads it when it goes on, and an
+        agent that is asleep is woken. The answer's ``state`` says which.
+
+        ``sender`` is shown to the agent. With a ``message_id`` of your own, the
+        same message sent twice arrives once. A message never counts as an
+        approval, a budget or an accepted result."""
+        if (goal_id is None) == (task_id is None):
+            raise ValueError("Say who the message is for: goal_id or task_id")
+        given = {"message_id": message_id} if message_id else {}
+        if goal_id is not None:
+            task_id = (await self.goals.get(goal_id)).task_id
+        return await self._messages.send(Message(task_id=task_id, text=text, sender=sender, **given))
+
+    async def _start_for_message(self, task: BackgroundTaskSpec, query: str) -> BackgroundRun:
+        return await self._start_run(task, query, {WOKEN_KEY: True})
 
     async def enqueue_event_run(
         self,
@@ -1154,8 +1209,9 @@ class BackgroundAgentManager:
                 if self.resume_decided_runs:
                     await self._waiting.look()
                 await self.goals.look()
+                await self._messages.look()
                 dispatched = await self._dispatch_due_schedules()
-                did_work = await self._execute_one()
+                did_work = self.workers == 1 and await self._execute_one()
                 await self._clean_up_when_due()
             except asyncio.CancelledError:
                 raise
@@ -1165,6 +1221,20 @@ class BackgroundAgentManager:
                 dispatched = False
                 did_work = False
             if not dispatched and not did_work:
+                await asyncio.sleep(0.05)
+
+    async def _execute_loop(self) -> None:
+        """One of several workers: it only executes runs, and the worker loop
+        goes on looking after schedules, goals and messages meanwhile."""
+        while not self._stop_event.is_set():
+            try:
+                did_work = await self._execute_one()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning(f"Background worker: {type(exc).__name__}: {exc}")
+                did_work = False
+            if not did_work:
                 await asyncio.sleep(0.05)
 
     async def _dispatch_due_schedules(self, limit: int = 25) -> bool:

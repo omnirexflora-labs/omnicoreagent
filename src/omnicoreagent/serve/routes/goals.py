@@ -10,6 +10,7 @@ from omnicoreagent.background import (
     GoalNotFoundError,
     GoalStatus,
     NotYourGoalError,
+    SentMessage,
 )
 
 from ..models import (
@@ -21,6 +22,7 @@ from ..models import (
     GoalStopRequest,
     GoalsResponse,
     HttpErrorResponse,
+    MessageRequest,
 )
 from ..state import get_config
 from .background import _require_background_manager
@@ -35,6 +37,7 @@ _STATUS = (
     (GoalClosedError, 409),
     (ValueError, 422),
 )
+_REFUSED = tuple(kind for kind, _ in _STATUS)
 
 
 def create_goals_router() -> APIRouter:
@@ -118,6 +121,21 @@ def create_goals_router() -> APIRouter:
         return await _answer(_goals(request).reject(goal_id, result_id, body.note, by=body.by))
 
     @router.post(
+        "/{goal_id}/messages",
+        response_model=SentMessage,
+        summary="Send a message to whoever works on the goal",
+        responses={404: _HTTP_ERROR, 409: _HTTP_ERROR, 503: _HTTP_ERROR},
+    )
+    async def send_goal_message(
+        request: Request, goal_id: str, body: MessageRequest
+    ) -> SentMessage:
+        manager = _require_background_manager(request)
+        try:
+            return await manager.send_message(goal_id=goal_id, **body.model_dump())
+        except _REFUSED as exc:
+            raise _http_error(exc) from exc
+
+    @router.post(
         "/{goal_id}/stop",
         response_model=GoalResponse,
         summary="Stop a goal and every goal under it",
@@ -150,9 +168,13 @@ def _goals(request: Request):
 async def _answer(doing) -> GoalResponse:
     try:
         return _response(await doing)
-    except tuple(kind for kind, _ in _STATUS) as exc:
-        status = next(code for kind, code in _STATUS if isinstance(exc, kind))
-        raise HTTPException(status_code=status, detail=str(exc)) from exc
+    except _REFUSED as exc:
+        raise _http_error(exc) from exc
+
+
+def _http_error(exc: Exception) -> HTTPException:
+    status = next(code for kind, code in _STATUS if isinstance(exc, kind))
+    return HTTPException(status_code=status, detail=str(exc))
 
 
 def _response(goal: Goal) -> GoalResponse:

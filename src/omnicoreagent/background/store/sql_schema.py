@@ -24,6 +24,7 @@ class TaskStoreTables:
     goals: Any
     agent_stops: Any
     notices: Any
+    messages: Any
 
 
 def build_tables(prefix: str = "") -> TaskStoreTables:
@@ -148,6 +149,19 @@ def build_tables(prefix: str = "") -> TaskStoreTables:
         Index(named("background_notices_due"), "due_at"),
     )
 
+    messages = Table(
+        named("background_messages"),
+        metadata,
+        key("message_id", primary_key=True),
+        key("task_id", nullable=False),
+        key("taken_by"),
+        Column("sent_at", DateTime, nullable=False),
+        Column("read_at", DateTime),
+        Column("data", Text, nullable=False),
+        # What a run asks before each step, and a worker every second.
+        Index(named("background_messages_unread"), "read_at", "task_id"),
+    )
+
     return TaskStoreTables(
         metadata=metadata,
         agents=agents,
@@ -158,4 +172,5 @@ def build_tables(prefix: str = "") -> TaskStoreTables:
         goals=goals,
         agent_stops=agent_stops,
         notices=notices,
+        messages=messages,
     )

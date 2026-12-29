@@ -57,6 +57,7 @@ from omnicoreagent.background.models import (
     BackgroundRun,
     BackgroundScheduleState,
     BackgroundTaskSpec,
+    Message,
     Notice,
     OverlapPolicy,
     RunStatus,
@@ -269,6 +270,78 @@ class RedisTaskStore(AbstractTaskStore):
             if found is not None:
                 agents.append(found)
         return self._sorted(agents)
+
+    # --- messages ---------------------------------------------------------
+
+    async def save_message(self, message: Message) -> bool:
+        key = self.key("message", message.message_id)
+
+        async def work(pipe):
+            if await pipe.exists(key):
+                pipe.multi()
+                return False
+            pipe.multi()
+            self._write(pipe, key, message)
+            # Two short lists, by when they were sent: every unread message, and
+            # those of one task, which each of its runs asks for before a step.
+            at = {message.message_id: message.sent_at.timestamp()}
+            pipe.zadd(self.key("unread"), at)
+            pipe.zadd(self.key("unread", message.task_id), at)
+            return True
+
+        return await self._transaction([key], work)
+
+    async def list_messages(self, task_id: str | None = None) -> list[Message]:
+        client = await self._connection()
+        unread = self.key("unread", task_id) if task_id is not None else self.key("unread")
+        found = [
+            await self._load(self.key("message", message_id), Message)
+            for message_id in await client.zrange(unread, 0, -1)
+        ]
+        return [message for message in found if message is not None and message.read_at is None]
+
+    async def _edit_message(self, message_id: str, edit: Callable[[Message], bool]) -> bool:
+        key = self.key("message", message_id)
+
+        async def work(pipe):
+            data = await pipe.hget(key, "data")
+            message = Message.model_validate_json(data) if data else None
+            changed = message is not None and edit(message)
+            pipe.multi()
+            if changed:
+                self._write(pipe, key, message)
+                if message.read_at is not None:
+                    pipe.zrem(self.key("unread"), message_id)
+                    pipe.zrem(self.key("unread", message.task_id), message_id)
+                    pipe.zadd(self.key("read"), {message_id: message.read_at.timestamp()})
+            return changed
+
+        return await self._transaction([key], work)
+
+    async def take_message(self, message_id: str, run_id: str, taken_by: str | None) -> bool:
+        def edit(message: Message) -> bool:
+            if message.read_at is not None or message.taken_by != taken_by:
+                return False
+            message.taken_by = run_id
+            return True
+
+        return await self._edit_message(message_id, edit)
+
+    async def mark_message_read(self, message_id: str) -> None:
+        def edit(message: Message) -> bool:
+            message.read_at = _now()
+            return True
+
+        await self._edit_message(message_id, edit)
+
+    async def delete_read_messages(self, before: datetime) -> None:
+        client = await self._connection()
+        old = await client.zrangebyscore(self.key("read"), "-inf", f"({before.timestamp()}")
+        for message_id in old:
+            async with client.pipeline(transaction=True) as pipe:
+                pipe.delete(self.key("message", message_id))
+                pipe.zrem(self.key("read"), message_id)
+                await pipe.execute()
 
     # --- notices ----------------------------------------------------------
 

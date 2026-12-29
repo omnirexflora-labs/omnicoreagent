@@ -2203,6 +2203,56 @@
         "title": "HttpErrorResponse",
         "type": "object"
       },
+      "MessageRequest": {
+        "properties": {
+          "message_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An id of yours: the same one sent again arrives once",
+            "title": "Message Id"
+          },
+          "sender": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who says it. Shown to the agent, and taken as given",
+            "title": "Sender"
+          },
+          "text": {
+            "description": "What the agent is told",
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "MessageRequest",
+        "type": "object"
+      },
+      "MessageState": {
+        "enum": [
+          "arriving",
+          "waking",
+          "held",
+          "blocked",
+          "repeated"
+        ],
+        "title": "MessageState",
+        "type": "string"
+      },
       "MetricsResponse": {
         "description": "Response model for metrics endpoint.",
         "properties": {
@@ -2691,6 +2741,52 @@
         ],
         "title": "ScheduleType",
         "type": "string"
+      },
+      "SentMessage": {
+        "additionalProperties": false,
+        "description": "What became of a message.",
+        "properties": {
+          "message_id": {
+            "title": "Message Id",
+            "type": "string"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "state": {
+            "$ref": "#/components/schemas/MessageState"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          },
+          "why": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Why"
+          }
+        },
+        "required": [
+          "message_id",
+          "state",
+          "task_id"
+        ],
+        "title": "SentMessage",
+        "type": "object"
       },
       "SessionHistoryResponse": {
         "description": "Response model for session history endpoint.",
@@ -4207,6 +4303,88 @@
         ]
       }
     },
+    "/background/tasks/{task_id}/messages": {
+      "post": {
+        "operationId": "send_task_message_background_tasks__task_id__messages_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MessageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SentMessage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Send a message to whoever works on the task",
+        "tags": [
+          "Background"
+        ]
+      }
+    },
     "/background/tasks/{task_id}/pause": {
       "post": {
         "operationId": "pause_background_task_background_tasks__task_id__pause_post",
@@ -5071,6 +5249,88 @@
           }
         },
         "summary": "Accept every result the agent has claimed",
+        "tags": [
+          "Goals"
+        ]
+      }
+    },
+    "/goals/{goal_id}/messages": {
+      "post": {
+        "operationId": "send_goal_message_goals__goal_id__messages_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "goal_id",
+            "required": true,
+            "schema": {
+              "title": "Goal Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MessageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SentMessage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Send a message to whoever works on the goal",
         "tags": [
           "Goals"
         ]

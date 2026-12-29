@@ -162,6 +162,16 @@ class GoalStopRequest(GoalActRequest):
     reason: str | None = Field(default=None, description="Kept on the goal")
 
 
+class MessageRequest(BaseModel):
+    text: str = Field(..., min_length=1, description="What the agent is told")
+    sender: str | None = Field(
+        default=None, description="Who says it. Shown to the agent, and taken as given"
+    )
+    message_id: str | None = Field(
+        default=None, description="An id of yours: the same one sent again arrives once"
+    )
+
+
 class AgentStopRequest(BaseModel):
     reason: str | None = Field(default=None, description="Kept on the stop")
 

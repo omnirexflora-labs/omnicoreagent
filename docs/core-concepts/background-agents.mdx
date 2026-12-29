@@ -479,6 +479,42 @@ judges the goal.
 - Give it to every process that runs the manager: a function is code, and isn't saved.
 - Something you do yourself, like a stop, isn't news to you and isn't told.
 
+## Send the agent a message
+
+People think of things while an agent works, and also while it sleeps. `send_message` finds
+the right way in:
+
+```python
+sent = await manager.send_message("Make it cheaper", goal_id="trip", sender="ada")
+print(sent.state.value)
+```
+
+```text
+waking
+```
+
+The message is saved first. Then:
+
+| The agent is | `sent.state` | The message |
+|---|---|---|
+| asleep | `waking` | starts a run that reads it |
+| busy | `arriving` | is read before the run's next step. If the run was about to end, the agent is woken again |
+| waiting for a person, or stopped | `held`, and `sent.why` says for what | is read when that ends |
+
+Give `task_id=` for a task that is no [goal](/docs/core-concepts/goals). A task that is asleep
+answers the message without doing its scheduled work early.
+
+- **It is never an approval.** "Yes, go ahead" in a message is only words. An approval, a budget
+  and a finished goal each have their own call, which records who gave it.
+- **It arrives once.** A crash neither loses it nor repeats it. If your own webhook can call
+  twice, pass a `message_id` of yours: the second one comes back as `repeated`.
+- **The agent sees who sent it.** The name in `sender` is taken as you give it, so your app has
+  to know who is writing.
+- The prompt-injection check runs on it. One that is refused comes back as `blocked`.
+
+A manager works on one run at a time. With `BackgroundAgentManager(workers=2)`, it takes a second
+one meanwhile, so a message to one task needn't wait for the long run of another.
+
 ## A run that waits for a person
 
 A background agent under [governance](/docs/core-concepts/policies) can pause

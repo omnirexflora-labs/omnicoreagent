@@ -24,6 +24,7 @@ from omnicoreagent.background.models import (
     BackgroundRun,
     BackgroundScheduleState,
     BackgroundTaskSpec,
+    Message,
     Notice,
     OverlapPolicy,
     RunStatus,
@@ -91,6 +92,7 @@ class InMemoryTaskStore(AbstractTaskStore):
         self._goals: dict[str, Goal] = {}
         self._agent_stops: dict[str, AgentStop] = {}
         self._notices: dict[str, Notice] = {}
+        self._messages: dict[str, Message] = {}
         self._closed = False
 
     async def initialize(self) -> None:
@@ -115,6 +117,41 @@ class InMemoryTaskStore(AbstractTaskStore):
     async def list_agents(self) -> list[BackgroundAgentSpec]:
         async with self._lock:
             return [_copy_model(agent) for agent in self._sorted(self._agents.values())]
+
+    async def save_message(self, message: Message) -> bool:
+        async with self._lock:
+            if message.message_id in self._messages:
+                return False
+            self._messages[message.message_id] = _copy_model(message)
+            return True
+
+    async def list_messages(self, task_id: str | None = None) -> list[Message]:
+        async with self._lock:
+            unread = [
+                _copy_model(message) for message in self._messages.values()
+                if message.read_at is None and task_id in (None, message.task_id)
+            ]
+        return sorted(unread, key=lambda message: message.sent_at)
+
+    async def take_message(self, message_id: str, run_id: str, taken_by: str | None) -> bool:
+        async with self._lock:
+            message = self._messages.get(message_id)
+            if message is None or message.read_at is not None or message.taken_by != taken_by:
+                return False
+            message.taken_by = run_id
+            return True
+
+    async def mark_message_read(self, message_id: str) -> None:
+        async with self._lock:
+            if message_id in self._messages:
+                self._messages[message_id].read_at = _now()
+
+    async def delete_read_messages(self, before: datetime) -> None:
+        async with self._lock:
+            self._messages = {
+                key: message for key, message in self._messages.items()
+                if message.read_at is None or message.read_at >= before
+            }
 
     async def save_notice(self, notice: Notice) -> None:
         async with self._lock:

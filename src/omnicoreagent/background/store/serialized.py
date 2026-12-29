@@ -16,6 +16,7 @@ from omnicoreagent.background.models import (
     BackgroundRun,
     BackgroundScheduleState,
     BackgroundTaskSpec,
+    Message,
     Notice,
     OverlapPolicy,
     RunStatus,
@@ -45,6 +46,23 @@ class SerializedTaskStore(InMemoryTaskStore):
 
     async def list_agents(self) -> list[BackgroundAgentSpec]:
         return await self._read(lambda: InMemoryTaskStore.list_agents(self))
+
+    async def save_message(self, message: Message) -> bool:
+        return await self._mutate(lambda: InMemoryTaskStore.save_message(self, message))
+
+    async def list_messages(self, task_id: str | None = None) -> list[Message]:
+        return await self._read(lambda: InMemoryTaskStore.list_messages(self, task_id))
+
+    async def take_message(self, message_id: str, run_id: str, taken_by: str | None) -> bool:
+        return await self._mutate(
+            lambda: InMemoryTaskStore.take_message(self, message_id, run_id, taken_by)
+        )
+
+    async def mark_message_read(self, message_id: str) -> None:
+        await self._mutate(lambda: InMemoryTaskStore.mark_message_read(self, message_id))
+
+    async def delete_read_messages(self, before: datetime) -> None:
+        await self._mutate(lambda: InMemoryTaskStore.delete_read_messages(self, before))
 
     async def save_notice(self, notice: Notice) -> None:
         await self._mutate(lambda: InMemoryTaskStore.save_notice(self, notice))
@@ -335,6 +353,10 @@ class SerializedTaskStore(InMemoryTaskStore):
                 key: BackgroundAttempt.model_validate(value)
                 for key, value in snapshot.get("attempts", {}).items()
             }
+            self._messages = {
+                key: Message.model_validate(value)
+                for key, value in snapshot.get("messages", {}).items()
+            }
             self._notices = {
                 key: Notice.model_validate(value)
                 for key, value in snapshot.get("notices", {}).items()
@@ -363,6 +385,9 @@ class SerializedTaskStore(InMemoryTaskStore):
                 "schedule_states": {
                     key: value.model_dump(mode="json")
                     for key, value in self._schedule_states.items()
+                },
+                "messages": {
+                    key: value.model_dump(mode="json") for key, value in self._messages.items()
                 },
                 "notices": {
                     key: value.model_dump(mode="json") for key, value in self._notices.items()

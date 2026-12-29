@@ -14,6 +14,7 @@ from omnicoreagent.background.models import (
     BackgroundRun,
     BackgroundScheduleState,
     BackgroundTaskSpec,
+    Message,
     Notice,
     OverlapPolicy,
     RunStatus,
@@ -64,6 +65,26 @@ class AbstractTaskStore(ABC):
         raise NotImplementedError(
             f"{type(self).__name__} cannot remove old runs: it has no delete_finished_runs"
         )
+
+    # Messages to whoever works on a task. Not abstract, as goals are not.
+
+    async def save_message(self, message: Message) -> bool:
+        """Keep a message. False when its id is known: it was sent before."""
+        raise NotImplementedError(f"{type(self).__name__} cannot keep messages")
+
+    async def list_messages(self, task_id: str | None = None) -> list[Message]:
+        """The messages that nobody has read, the oldest first."""
+        raise NotImplementedError(f"{type(self).__name__} cannot keep messages")
+
+    async def take_message(self, message_id: str, run_id: str, taken_by: str | None) -> bool:
+        """Put a message in a run's hands, if it is still in those of ``taken_by``."""
+        raise NotImplementedError(f"{type(self).__name__} cannot keep messages")
+
+    async def mark_message_read(self, message_id: str) -> None:
+        raise NotImplementedError(f"{type(self).__name__} cannot keep messages")
+
+    async def delete_read_messages(self, before: datetime) -> None:
+        raise NotImplementedError(f"{type(self).__name__} cannot keep messages")
 
     # What the app is to be told. Not abstract, as goals are not.
 

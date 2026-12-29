@@ -184,6 +184,10 @@ The name in `created_by` and `by` is taken as you give it. The runtime doesn't l
 people in: your app has to know who is calling before it passes a name on.
 </Warning>
 
+Ada can also [write to the agent](/docs/core-concepts/background-agents#send-the-agent-a-message)
+at any time: `await manager.send_message("No early flights", goal_id="trip", sender="ada")`. A
+message says something. It accepts and changes nothing.
+
 ### The bar can't move by itself
 
 Only the person who set a goal, or your code, can change it:

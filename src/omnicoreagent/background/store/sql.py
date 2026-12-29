@@ -56,6 +56,7 @@ from omnicoreagent.background.models import (
     BackgroundRun,
     BackgroundScheduleState,
     BackgroundTaskSpec,
+    Message,
     Notice,
     OverlapPolicy,
     RunStatus,
@@ -375,6 +376,81 @@ class SqlTaskStore(AbstractTaskStore):
         with self._connection() as connection:
             rows = connection.execute(agents.select().order_by(agents.c.created_at)).all()
         return [self._model(BackgroundAgentSpec, row) for row in rows]
+
+    # --- messages ---------------------------------------------------------
+
+    async def save_message(self, message: Message) -> bool:
+        return await self._call(self._save_message, message)
+
+    def _save_message(self, message: Message) -> bool:
+        from sqlalchemy.exc import IntegrityError
+
+        row = {
+            "message_id": message.message_id,
+            "task_id": message.task_id,
+            "taken_by": message.taken_by,
+            "sent_at": _naive(message.sent_at),
+            "read_at": None,
+            "data": message.model_dump_json(),
+        }
+        try:
+            with self._transaction() as connection:
+                connection.execute(self._tables.messages.insert().values(**row))
+        except IntegrityError:
+            return False
+        return True
+
+    async def list_messages(self, task_id: str | None = None) -> list[Message]:
+        return await self._call(self._list_messages, task_id)
+
+    def _list_messages(self, task_id: str | None) -> list[Message]:
+        messages = self._tables.messages
+        query = messages.select().where(messages.c.read_at.is_(None)).order_by(messages.c.sent_at)
+        if task_id is not None:
+            query = query.where(messages.c.task_id == task_id)
+        with self._connection() as connection:
+            rows = connection.execute(query).fetchall()
+        # The columns say who has it; the message is saved once and stays as sent.
+        return [
+            self._model(Message, row).model_copy(update={"taken_by": row.taken_by}) for row in rows
+        ]
+
+    async def take_message(self, message_id: str, run_id: str, taken_by: str | None) -> bool:
+        return await self._call(self._take_message, message_id, run_id, taken_by)
+
+    def _take_message(self, message_id: str, run_id: str, taken_by: str | None) -> bool:
+        messages = self._tables.messages
+        with self._transaction() as connection:
+            won = connection.execute(
+                messages.update()
+                .where(
+                    messages.c.message_id == message_id,
+                    messages.c.read_at.is_(None),
+                    messages.c.taken_by.is_(None) if taken_by is None else messages.c.taken_by == taken_by,
+                )
+                .values(taken_by=run_id)
+            )
+        return bool(won.rowcount)
+
+    async def mark_message_read(self, message_id: str) -> None:
+        await self._call(self._mark_message_read, message_id)
+
+    def _mark_message_read(self, message_id: str) -> None:
+        messages = self._tables.messages
+        with self._transaction() as connection:
+            connection.execute(
+                messages.update()
+                .where(messages.c.message_id == message_id)
+                .values(read_at=_naive(_now()))
+            )
+
+    async def delete_read_messages(self, before: datetime) -> None:
+        await self._call(self._delete_read_messages, before)
+
+    def _delete_read_messages(self, before: datetime) -> None:
+        messages = self._tables.messages
+        with self._transaction() as connection:
+            connection.execute(messages.delete().where(messages.c.read_at < _naive(before)))
 
     # --- notices ----------------------------------------------------------
 

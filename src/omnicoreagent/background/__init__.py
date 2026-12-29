@@ -24,6 +24,7 @@ from omnicoreagent.background.errors import (
     TaskNotFoundError,
     TaskStoreError,
 )
+from omnicoreagent.background.messages import MessageState, SentMessage
 from omnicoreagent.background.goal_models import Goal, GoalNote, GoalResult, GoalStatus, ResultState
 from omnicoreagent.background.manager import BackgroundAgentManager
 from omnicoreagent.background.models import (
@@ -78,6 +79,7 @@ __all__ = [
     "InMemoryTaskStore",
     "InvalidScheduleError",
     "InvalidTaskStoreError",
+    "MessageState",
     "MongoDbTaskStore",
     "NotYourGoalError",
     "OverlapPolicy",
@@ -93,6 +95,7 @@ __all__ = [
     "RunTimeoutError",
     "ScheduleSpec",
     "SessionPolicy",
+    "SentMessage",
     "SqlTaskStore",
     "TaskAlreadyRegisteredError",
     "TaskNotFoundError",

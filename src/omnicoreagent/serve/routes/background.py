@@ -11,6 +11,8 @@ from omnicoreagent.background import (
     BackgroundAttempt,
     BackgroundRun,
     BackgroundTaskSpec,
+    GoalClosedError,
+    SentMessage,
     RunNotFoundError,
     TaskAlreadyRegisteredError,
     TaskNotFoundError,
@@ -21,6 +23,7 @@ from ..admission import run_slot
 from ..models import (
     AgentStopRequest,
     AgentStopResponse,
+    MessageRequest,
     BackgroundAgentRegistrationRequest,
     BackgroundAgentsResponse,
     BackgroundRunEventsResponse,
@@ -254,6 +257,25 @@ def create_background_router() -> APIRouter:
             return await manager.update_task(task_id, patch)
         except TaskNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.post(
+        "/tasks/{task_id}/messages",
+        response_model=SentMessage,
+        summary="Send a message to whoever works on the task",
+        responses={404: _HTTP_ERROR, 409: _HTTP_ERROR, 503: _HTTP_ERROR},
+    )
+    async def send_task_message(
+        request: Request, task_id: str, body: MessageRequest
+    ) -> SentMessage:
+        manager = _require_background_manager(request)
+        try:
+            return await manager.send_message(task_id=task_id, **body.model_dump())
+        except TaskNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except GoalClosedError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @router.post(
         "/tasks/{task_id}/run",
