@@ -3,6 +3,7 @@
 from omnicoreagent.background.errors import (
     AgentAlreadyRegisteredError,
     AgentNotFoundError,
+    AgentStoppedError,
     BackgroundAgentError,
     GoalAlreadyExistsError,
     GoalClosedError,
@@ -24,6 +25,7 @@ from omnicoreagent.background.errors import (
 from omnicoreagent.background.goal_models import Goal, GoalNote, GoalResult, GoalStatus, ResultState
 from omnicoreagent.background.manager import BackgroundAgentManager
 from omnicoreagent.background.models import (
+    AgentStop,
     BackgroundAgentSpec,
     BackgroundAttempt,
     BackgroundRun,
@@ -51,6 +53,8 @@ __all__ = [
     "AbstractTaskStore",
     "AgentAlreadyRegisteredError",
     "AgentNotFoundError",
+    "AgentStop",
+    "AgentStoppedError",
     "BackgroundAgentError",
     "BackgroundAgentManager",
     "BackgroundAgentSpec",

@@ -50,6 +50,7 @@ from omnicoreagent.background.goal_models import Goal, GoalStatus
 from omnicoreagent.background.models import (
     ACTIVE_RUN_STATUSES,
     TERMINAL_RUN_STATUSES,
+    AgentStop,
     BackgroundAgentSpec,
     BackgroundAttempt,
     BackgroundRun,
@@ -372,6 +373,36 @@ class SqlTaskStore(AbstractTaskStore):
         with self._connection() as connection:
             rows = connection.execute(agents.select().order_by(agents.c.created_at)).all()
         return [self._model(BackgroundAgentSpec, row) for row in rows]
+
+    # --- stopped agents ---------------------------------------------------
+
+    async def save_agent_stop(self, stop: AgentStop) -> None:
+        await self._call(self._save_agent_stop, stop)
+
+    def _save_agent_stop(self, stop: AgentStop) -> None:
+        stops = self._tables.agent_stops
+        with self._transaction() as connection:
+            connection.execute(stops.delete().where(stops.c.agent_id == stop.agent_id))
+            connection.execute(
+                stops.insert().values(agent_id=stop.agent_id, data=stop.model_dump_json())
+            )
+
+    async def get_agent_stop(self, agent_id: str) -> AgentStop | None:
+        return await self._call(self._get_agent_stop, agent_id)
+
+    def _get_agent_stop(self, agent_id: str) -> AgentStop | None:
+        stops = self._tables.agent_stops
+        with self._connection() as connection:
+            row = connection.execute(stops.select().where(stops.c.agent_id == agent_id)).first()
+        return self._model(AgentStop, row) if row else None
+
+    async def delete_agent_stop(self, agent_id: str) -> None:
+        await self._call(self._delete_agent_stop, agent_id)
+
+    def _delete_agent_stop(self, agent_id: str) -> None:
+        stops = self._tables.agent_stops
+        with self._transaction() as connection:
+            connection.execute(stops.delete().where(stops.c.agent_id == agent_id))
 
     # --- goals ------------------------------------------------------------
 

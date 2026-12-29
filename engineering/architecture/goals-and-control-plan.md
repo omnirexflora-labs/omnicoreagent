@@ -44,7 +44,16 @@ would. It took 83 lines of code of its own to carry one small goal safely throug
    gets one from the next look.
 8. **Plain tasks opt in** to memory between runs (`remember_between_runs=True`), so an
    upgrade changes no prompt and starts asking nobody.
-9. **Names are taken as given** until a request carries a verified user. The app checks.
+9. **A stop is a saved mark, read where work starts.** Cancelling alone leaves a gap: a run
+   in progress plans more work after everything was paused. So the mark is saved first, and
+   read when a schedule is due, when a run is claimed, and before each tool call.
+10. **An agent's stop is its own record.** On the agent's spec, the next start of the
+   program would erase it, because it registers the agent again.
+11. **A stop is never put to the policy.** A rule that asks about background work would
+   leave the stop waiting for an answer.
+12. **Stopping a goal stops the goals under it,** and so does its end. Resuming it brings back
+   the ones its stop stopped, not one that was stopped on its own.
+13. **Names are taken as given** until a request carries a verified user. The app checks.
 
 ## What a crash can leave, and what puts it right
 
@@ -55,6 +64,8 @@ would. It took 83 lines of code of its own to carry one small goal safely throug
 | during a run | the run is recovered from its checkpoint, as any background run |
 | after a run, before its goal is brought up to date | the next run reads the same record and runs the checks first |
 | after a goal ends, before its schedule is paused | the next run sees that the goal is over, does not run, and pauses the schedule |
+| after a stop is saved, before the runs are cancelled | a run is recovered, sees the stop when it is claimed, and does not run |
+| after a goal is stopped, before those under it | the next look stops them, for the same stop |
 
 ## Order
 

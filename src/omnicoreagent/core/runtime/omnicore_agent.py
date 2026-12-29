@@ -1032,6 +1032,8 @@ class OmniCoreAgent:
                 )
             # Taken whatever happens next, so a worker this run starts does not.
             work = take_work()
+            if work is not None:
+                run_tracker.before_a_call = work.before_a_call
             if _resume is None:
                 run_tracker.record["surface"] = surface
                 # The request is part of the run from its first save. If the
@@ -1042,15 +1044,15 @@ class OmniCoreAgent:
                     "content": self.privacy_filter.redact(query, boundary="memory"),
                     "at": datetime.now(timezone.utc).isoformat(),
                 }
-                if work is not None:
+                if work is not None and work.carried is not None:
                     # On the record from its first save, so a resume, and the
                     # run after this one, still know what was left open. A run
                     # started over keeps what its earlier attempt settled.
                     run_tracker.record.setdefault("carried", list(work.carried))
-                    if work.budgets:
-                        # Read back by whatever looks at the run later: a
-                        # resume, a top-up, its budget status.
-                        run_tracker.record["goal_budgets"] = work.budgets
+                if work is not None and work.budgets:
+                    # Read back by whatever looks at the run later: a resume, a
+                    # top-up, its budget status.
+                    run_tracker.record["goal_budgets"] = work.budgets
             # Load the model client off the event loop before the heartbeat
             # starts: imported on the loop at a process's first call, it froze
             # it for seconds to minutes, the heartbeat stalled and a second

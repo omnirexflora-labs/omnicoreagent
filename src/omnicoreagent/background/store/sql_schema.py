@@ -22,6 +22,7 @@ class TaskStoreTables:
     runs: Any
     attempts: Any
     goals: Any
+    agent_stops: Any
 
 
 def build_tables(prefix: str = "") -> TaskStoreTables:
@@ -129,6 +130,13 @@ def build_tables(prefix: str = "") -> TaskStoreTables:
         Index(named("background_goals_parent"), "parent_goal_id"),
     )
 
+    agent_stops = Table(
+        named("background_agent_stops"),
+        metadata,
+        key("agent_id", primary_key=True),
+        Column("data", Text, nullable=False),
+    )
+
     return TaskStoreTables(
         metadata=metadata,
         agents=agents,
@@ -137,4 +145,5 @@ def build_tables(prefix: str = "") -> TaskStoreTables:
         runs=runs,
         attempts=attempts,
         goals=goals,
+        agent_stops=agent_stops,
     )

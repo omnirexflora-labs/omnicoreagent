@@ -51,6 +51,7 @@ from omnicoreagent.background.models import (
     ACTIVE_RUN_STATUSES,
     TERMINAL_RUN_STATUSES,
     WAITING_RUN_STATUSES,
+    AgentStop,
     BackgroundAgentSpec,
     BackgroundAttempt,
     BackgroundRun,
@@ -266,6 +267,21 @@ class RedisTaskStore(AbstractTaskStore):
             if found is not None:
                 agents.append(found)
         return self._sorted(agents)
+
+    # --- stopped agents ---------------------------------------------------
+
+    async def save_agent_stop(self, stop: AgentStop) -> None:
+        client = await self._connection()
+        await client.hset(self.key("agent_stops"), stop.agent_id, stop.model_dump_json())
+
+    async def get_agent_stop(self, agent_id: str) -> AgentStop | None:
+        client = await self._connection()
+        data = await client.hget(self.key("agent_stops"), agent_id)
+        return AgentStop.model_validate_json(data) if data else None
+
+    async def delete_agent_stop(self, agent_id: str) -> None:
+        client = await self._connection()
+        await client.hdel(self.key("agent_stops"), agent_id)
 
     # --- goals ------------------------------------------------------------
 

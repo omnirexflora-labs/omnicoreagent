@@ -371,6 +371,40 @@ says "it did happen" or "it did not happen".
 - It reads the last run's record. If you prune run records or background runs
   sooner than the task's schedule comes round, there is nothing left to read.
 
+## Stop an agent
+
+Pausing each task and cancelling each run leaves a gap: a run that is still going can
+start something new in between. `stop_agent` is one call for all of it:
+
+```python
+lost = await manager.stop_agent("steward", reason="Too many emails")
+print([(call["tool_name"], call["arguments"]) for call in lost])
+```
+
+```text
+[('invite', {'email': 'ada@example.com'})]
+```
+
+It saves the stop first. Then it pauses the agent's schedules, holds its
+[goals](/docs/core-concepts/goals) and cancels its runs, the ones in progress included.
+
+- **It stays stopped.** The stop is kept in the task store, apart from the agent, so
+  registering the agent again after a restart doesn't undo it. The agent has no tool to
+  undo it either. Use a [durable store](#task-stores), as for everything that has to
+  survive a restart.
+- **It returns the calls that were cut off.** Each of them may have taken effect, and a
+  stop can't call them back.
+- **A run in another process stops too**, before its next tool call. A tool that is already
+  running there is cancelled within a heartbeat (a quarter of the lease).
+- **No policy question holds it up.** A stop never waits for an approval.
+
+While the agent is stopped, `run_now` and `enqueue_event_run` raise an `AgentStoppedError`
+that gives the reason, and an event from a stream goes to its dead-letter stream.
+`await manager.resume_agent("steward")` lets the agent go on. A task that somebody paused,
+or a goal that somebody stopped on its own, stays as it is.
+
+It covers background work. A run you start yourself with `agent.run` is yours to cancel.
+
 ## A run that waits for a person
 
 A background agent under [governance](/docs/core-concepts/policies) can pause

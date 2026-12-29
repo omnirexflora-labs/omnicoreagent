@@ -167,6 +167,8 @@ class RunTracker:
         # session of its own, but what it saves is its lead's to read.
         lead = current_run()
         self.artifact_session: str = lead.artifact_session if lead is not None else session_id
+        # Awaited before each tool call, a worker's too (core/work.py).
+        self.before_a_call = lead.before_a_call if lead is not None else None
         # This process's claim on the run; a recovered run gets a new owner.
         self.owner = f"owner_{uuid4().hex}"
         # The owner stored when this tracker loaded the record (a resume),

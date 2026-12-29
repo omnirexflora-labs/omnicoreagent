@@ -42,6 +42,7 @@ from omnicoreagent.background.errors import (
 )
 from omnicoreagent.background.goal_models import Goal, GoalStatus
 from omnicoreagent.background.models import (
+    AgentStop,
     ACTIVE_RUN_STATUSES,
     TERMINAL_RUN_STATUSES,
     BackgroundAgentSpec,
@@ -260,6 +261,19 @@ class MongoDbTaskStore(AbstractTaskStore):
             async for document in agents.find().sort("created_at", 1)
         ]
         return self._sorted([agent for agent in found if agent is not None])
+
+    # --- stopped agents ---------------------------------------------------
+
+    async def save_agent_stop(self, stop: AgentStop) -> None:
+        await self._put("agent_stops", stop.agent_id, self._document(stop))
+
+    async def get_agent_stop(self, agent_id: str) -> AgentStop | None:
+        stops = await self._ready("agent_stops")
+        return self._model(await stops.find_one({"_id": agent_id}), AgentStop)
+
+    async def delete_agent_stop(self, agent_id: str) -> None:
+        stops = await self._ready("agent_stops")
+        await stops.delete_one({"_id": agent_id})
 
     # --- goals ------------------------------------------------------------
 

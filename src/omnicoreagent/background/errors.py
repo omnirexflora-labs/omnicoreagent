@@ -37,6 +37,10 @@ class TaskStoreError(BackgroundAgentError):
     """Raised when task-store operations fail."""
 
 
+class AgentStoppedError(BackgroundAgentError):
+    """Raised when starting background work of an agent that was stopped."""
+
+
 class GoalNotFoundError(BackgroundAgentError):
     """Raised when a goal cannot be found."""
 

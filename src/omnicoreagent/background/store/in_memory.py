@@ -18,6 +18,7 @@ from omnicoreagent.background.goal_models import Goal, GoalStatus
 from omnicoreagent.background.models import (
     ACTIVE_RUN_STATUSES,
     TERMINAL_RUN_STATUSES,
+    AgentStop,
     BackgroundAgentSpec,
     BackgroundAttempt,
     BackgroundRun,
@@ -86,6 +87,7 @@ class InMemoryTaskStore(AbstractTaskStore):
         self._attempts: dict[str, BackgroundAttempt] = {}
         self._cancel_requested: set[str] = set()
         self._goals: dict[str, Goal] = {}
+        self._agent_stops: dict[str, AgentStop] = {}
         self._closed = False
 
     async def initialize(self) -> None:
@@ -110,6 +112,19 @@ class InMemoryTaskStore(AbstractTaskStore):
     async def list_agents(self) -> list[BackgroundAgentSpec]:
         async with self._lock:
             return [_copy_model(agent) for agent in self._sorted(self._agents.values())]
+
+    async def save_agent_stop(self, stop: AgentStop) -> None:
+        async with self._lock:
+            self._agent_stops[stop.agent_id] = _copy_model(stop)
+
+    async def get_agent_stop(self, agent_id: str) -> AgentStop | None:
+        async with self._lock:
+            stop = self._agent_stops.get(agent_id)
+            return _copy_model(stop) if stop else None
+
+    async def delete_agent_stop(self, agent_id: str) -> None:
+        async with self._lock:
+            self._agent_stops.pop(agent_id, None)
 
     async def save_goal(self, goal: Goal, expected_version: int | None) -> Goal:
         async with self._lock:

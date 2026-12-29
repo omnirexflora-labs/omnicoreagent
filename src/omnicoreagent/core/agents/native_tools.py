@@ -239,6 +239,8 @@ async def execute_native_turn(
         # stops now, its record shows this call may have had an effect.
         # If the record cannot be saved, the call does not run.
         run = current_run()
+        if run is not None and run.before_a_call is not None:
+            await run.before_a_call()
         if run is not None:
             await run.tool_started(
                 tool_call_id=call_id,

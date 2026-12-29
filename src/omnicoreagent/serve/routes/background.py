@@ -4,6 +4,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from omnicoreagent.background import (
     AgentAlreadyRegisteredError,
+    AgentNotFoundError,
+    AgentStoppedError,
     BackgroundAgentError,
     BackgroundAgentSpec,
     BackgroundAttempt,
@@ -17,6 +19,8 @@ from omnicoreagent.background.models import SETTLED_RUN_STATUSES
 
 from ..admission import run_slot
 from ..models import (
+    AgentStopRequest,
+    AgentStopResponse,
     BackgroundAgentRegistrationRequest,
     BackgroundAgentsResponse,
     BackgroundRunEventsResponse,
@@ -129,6 +133,33 @@ def create_background_router() -> APIRouter:
         return BackgroundStatusResponse(status="deleted")
 
     @router.post(
+        "/agents/{agent_id}/stop",
+        response_model=AgentStopResponse,
+        summary="Stop all of an agent's background work",
+        responses={404: _HTTP_ERROR, 503: _HTTP_ERROR},
+    )
+    async def stop_background_agent(
+        request: Request, agent_id: str, body: AgentStopRequest | None = None
+    ) -> AgentStopResponse:
+        manager = _require_background_manager(request)
+        try:
+            lost = await manager.stop_agent(agent_id, reason=body.reason if body else None)
+        except AgentNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return AgentStopResponse(lost=lost)
+
+    @router.post(
+        "/agents/{agent_id}/resume",
+        response_model=BackgroundStatusResponse,
+        summary="Let a stopped agent's background work go on",
+        responses={503: _HTTP_ERROR},
+    )
+    async def resume_background_agent(request: Request, agent_id: str) -> BackgroundStatusResponse:
+        manager = _require_background_manager(request)
+        await manager.resume_agent(agent_id)
+        return BackgroundStatusResponse(status="resumed")
+
+    @router.post(
         "/tasks",
         response_model=BackgroundTaskSpec,
         summary="Create a background task",
@@ -229,6 +260,7 @@ def create_background_router() -> APIRouter:
         summary="Queue or wait for a manual task run",
         responses={
             404: _HTTP_ERROR,
+            409: _HTTP_ERROR,
             503: _HTTP_ERROR,
             504: {
                 "model": BackgroundRunTimeoutResponse,
@@ -261,6 +293,8 @@ def create_background_router() -> APIRouter:
                     return run
                 _raise_run_timeout(run, wait_timeout, config.request_timeout)
             return run
+        except AgentStoppedError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except TaskNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 

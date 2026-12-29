@@ -231,6 +231,29 @@ call again: it is [a repeat of a lost call](/docs/core-concepts/durable-runs#if-
 A person is asked once, and a no holds for the whole goal. Give the tool a
 [`check`](/docs/core-concepts/durable-runs#let-the-tool-answer) and nobody has to be asked.
 
+## Stop a goal
+
+```python
+goal = await manager.goals.stop("trip", by="ada", reason="Plans changed")
+print(goal.status.value, "|", goal.reason)
+```
+
+```text
+stopped | Stopped by ada: Plans changed
+```
+
+The person who set a goal can stop it, and your code can stop any goal. Every goal under
+it stops too. The stop is saved before anything is cancelled, so a crash or a restart
+can't bring the goal back. A run in progress is cancelled and makes no further tool call,
+whichever process it is in.
+
+A stop can't call back what already left. `goal.lost` names the calls that were cut off,
+so you know what to look into; a goal under it keeps its own.
+
+`await manager.goals.resume("trip", by="ada")` lets it go on, with the goals that its stop
+stopped. The agent has no tool for either. To stop everything an agent does at once, see
+[Stop an agent](/docs/core-concepts/background-agents#stop-an-agent).
+
 ## How a goal ends
 
 | Status | |
@@ -239,6 +262,7 @@ A person is asked once, and a no holds for the whole goal. Give the tool a
 | `waiting` | The agent claims everything that is left. The person who set it accepts or rejects |
 | `met` | Every result is met |
 | `expired` | The end date passed first. `goal.reason` says how much was met |
+| `stopped` | Somebody stopped it, or the goal above it ended. Only `resume` brings it back |
 
 - A claim made before the end date still counts: a waiting goal doesn't expire.
 - A run that is in progress when a goal ends finishes by itself. One that hasn't started,

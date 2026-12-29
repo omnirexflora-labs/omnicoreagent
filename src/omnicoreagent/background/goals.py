@@ -256,6 +256,66 @@ class Goals:
                 await self._due(goal.task_id, utc_now())
         return goal
 
+    async def stop(
+        self,
+        goal_id: str,
+        *,
+        by: str | None = None,
+        reason: str | None = None,
+        wait_seconds: float = 10.0,
+    ) -> Goal:
+        """Stop a goal, and every goal the agent set under it. The stop is saved
+        first, so a restart starts nothing of it again, and only ``resume``
+        undoes it. The agent has no tool for that.
+
+        A stop can't call back what already left: ``goal.lost`` lists the calls
+        whose outcome nobody knows. It waits up to ``wait_seconds`` for a run in
+        progress to end."""
+
+        def end(goal: Goal) -> None:
+            _may_judge(goal, by)
+            if goal.status == GoalStatus.STOPPED and goal.stopped_with is None:
+                return  # stopped already: this finishes what a crash cut short
+            goal.status, goal.stopped_with = GoalStatus.STOPPED, None
+            goal.reason = f"Stopped by {by or DEVELOPER}" + (f": {reason}" if reason else "")
+            goal.closed_at = utc_now()
+
+        await self._change(goal_id, end, when={*OPEN_GOAL_STATUSES, GoalStatus.STOPPED})
+        everything = [goal_id, *await self._stop_below(goal_id, "The goal above it was stopped")]
+        runs = [
+            run
+            for stopped in everything
+            for run in await self._store.list_active_runs(f"goal.{stopped}")
+        ]
+        await self._manager._supervisor.cancel_all(runs, wait_seconds)
+        for run in runs:
+            # The worker does this too, just after the run ends.
+            await self._manager._supervisor.close_goal_run(run.run_id)
+        return await self.get(goal_id)
+
+    async def resume(self, goal_id: str, *, by: str | None = None) -> Goal:
+        """Let a stopped goal go on, with the goals its stop stopped."""
+        above = (await self.get(goal_id)).parent_goal_id
+        parent = await self._store.get_goal(above) if above else None
+        if parent is not None and not parent.is_open:
+            raise GoalClosedError(
+                f"Goal {goal_id} is under {above}, which is {parent.status.value}: "
+                "resume that one, or set a new goal"
+            )
+
+        def go_on(goal: Goal) -> None:
+            _may_judge(goal, by)
+            goal.status, goal.stopped_with, goal.wake_soon = GoalStatus.ACTIVE, None, True
+
+        def go_on_with_it(goal: Goal) -> None:
+            goal.status, goal.stopped_with, goal.wake_soon = GoalStatus.ACTIVE, None, True
+
+        goal = await self._change(goal_id, go_on, when={GoalStatus.STOPPED})
+        for below in await self._store.list_goals(statuses={GoalStatus.STOPPED}):
+            if below.stopped_with == goal_id:
+                await self._change(below.goal_id, go_on_with_it, when={GoalStatus.STOPPED})
+        return goal
+
     async def check_now(self, goal_id: str) -> Goal:
         """Run the goal's checks now, and settle what they say. A worker does
         this before each of the goal's runs and after it."""
@@ -381,12 +441,26 @@ class Goals:
             self._store_keeps_goals = False  # a store from before goals
             return
         for goal in open_goals:
-            if goal.status != GoalStatus.ACTIVE or not self._can_check(goal):
-                continue
             try:
+                if await self._stopped_from_above(goal):
+                    continue
+                if goal.status != GoalStatus.ACTIVE or not self._can_check(goal):
+                    continue
                 await self._look_after(goal)
             except Exception as exc:  # noqa: BLE001 - one goal never stops the others.
                 logger.warning(f"Goal {goal.goal_id}: {type(exc).__name__}: {exc}")
+
+    async def _stopped_from_above(self, goal: Goal) -> bool:
+        """Stop a goal whose parent is over: it was set just as the stop came, or
+        a crash kept the stop from reaching it."""
+        if not goal.parent_goal_id:
+            return False
+        parent = await self._store.get_goal(goal.parent_goal_id)
+        if parent is None or parent.is_open:
+            return False
+        reason = f"The goal above it is {parent.status.value}"
+        await self._stop_below(parent.goal_id, reason, stopped_with=parent.stopped_with)
+        return True
 
     async def _look_after(self, goal: Goal) -> None:
         if await self._store.get_task(goal.task_id) is None:
@@ -488,7 +562,31 @@ class Goals:
             return saved
         raise GoalConflictError(f"Goal {goal_id} keeps changing; try again")
 
+    async def _stop_below(
+        self, goal_id: str, reason: str, *, stopped_with: str | None = None
+    ) -> list[str]:
+        """Stop the goals under one that is over, and theirs; returns their ids."""
+        stopped: list[str] = []
+        above = [goal_id]
+
+        def end(goal: Goal) -> None:
+            goal.status, goal.reason = GoalStatus.STOPPED, reason
+            goal.stopped_with, goal.closed_at = stopped_with or goal_id, utc_now()
+
+        while above:
+            for goal in await self._store.list_goals(parent_goal_id=above.pop()):
+                above.append(goal.goal_id)
+                if goal.is_open:
+                    try:
+                        await self._change(goal.goal_id, end)
+                    except GoalClosedError:
+                        continue  # it ended by itself meanwhile
+                    stopped.append(goal.goal_id)
+        return stopped
+
     async def _go_on(self, goal: Goal) -> None:
+        if await self._store.get_schedule_state(goal.task_id) is None:
+            return  # a crash kept its task from being made: ``look`` makes it
         await self._store.set_schedule_paused(goal.task_id, False)
         await self._wake_if_asked(goal)
 
@@ -502,6 +600,12 @@ class Goals:
         for run in await self._store.list_active_runs(goal.task_id):
             if run.status in {RunStatus.QUEUED, *WAITING_RUN_STATUSES}:
                 await self._manager._supervisor.cancel_run(run.run_id)
+        if goal.status in {GoalStatus.MET, GoalStatus.EXPIRED}:
+            # What was set to reach this goal has nothing left to reach.
+            for below in await self._stop_below(goal.goal_id, f"The goal above it is {goal.status.value}"):
+                await self._manager._supervisor.cancel_all(
+                    await self._store.list_active_runs(f"goal.{below}")
+                )
 
     async def _wake_if_asked(self, goal: Goal) -> None:
         """Wake it now, unless a run is under way: that run's end asks again."""

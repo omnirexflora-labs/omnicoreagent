@@ -18,6 +18,7 @@ from ..models import (
     GoalCreateRequest,
     GoalRejectRequest,
     GoalResponse,
+    GoalStopRequest,
     GoalsResponse,
     HttpErrorResponse,
 )
@@ -113,6 +114,29 @@ def create_goals_router() -> APIRouter:
         request: Request, goal_id: str, result_id: str, body: GoalRejectRequest
     ) -> GoalResponse:
         return await _answer(_goals(request).reject(goal_id, result_id, body.note, by=body.by))
+
+    @router.post(
+        "/{goal_id}/stop",
+        response_model=GoalResponse,
+        summary="Stop a goal and every goal under it",
+        responses={403: _HTTP_ERROR, 404: _HTTP_ERROR, 409: _HTTP_ERROR, 503: _HTTP_ERROR},
+    )
+    async def stop_goal(
+        request: Request, goal_id: str, body: GoalStopRequest | None = None
+    ) -> GoalResponse:
+        body = body or GoalStopRequest()
+        return await _answer(_goals(request).stop(goal_id, by=body.by, reason=body.reason))
+
+    @router.post(
+        "/{goal_id}/resume",
+        response_model=GoalResponse,
+        summary="Let a stopped goal go on",
+        responses={403: _HTTP_ERROR, 404: _HTTP_ERROR, 409: _HTTP_ERROR, 503: _HTTP_ERROR},
+    )
+    async def resume_goal(
+        request: Request, goal_id: str, body: GoalActRequest | None = None
+    ) -> GoalResponse:
+        return await _answer(_goals(request).resume(goal_id, by=body.by if body else None))
 
     return router
 

@@ -32,6 +32,9 @@ class GoalStatus(str, Enum):
     MET = "met"
     # Its end date passed first.
     EXPIRED = "expired"
+    # Somebody ended it. Only the person it answers to, or your code, can have
+    # it go on.
+    STOPPED = "stopped"
 
 
 OPEN_GOAL_STATUSES = {GoalStatus.ACTIVE, GoalStatus.WAITING}
@@ -119,6 +122,9 @@ class Goal(StrictModel):
     notes: list[GoalNote] = Field(default_factory=list)
     # Calls of its runs that were cut off and that nothing has settled.
     lost: list[dict[str, Any]] = Field(default_factory=list)
+    # The goal whose stop also stopped this one, so that one's resume brings
+    # both back.
+    stopped_with: str | None = None
     # Wake it at the next look rather than at its next regular check.
     wake_soon: bool = False
     # What it was before each change by the person who set it.

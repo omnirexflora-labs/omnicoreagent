@@ -451,6 +451,15 @@ class BackgroundAgentSpec(StrictModel):
         return self
 
 
+class AgentStop(StrictModel):
+    """An agent whose background work somebody stopped. Kept apart from the
+    agent's spec, which every process that registers the agent writes again."""
+
+    agent_id: str
+    stopped_at: datetime = Field(default_factory=utc_now)
+    reason: str | None = None
+
+
 class BackgroundTaskSpec(StrictModel):
     task_id: str
     agent_id: str

@@ -15,6 +15,7 @@ from omnicoreagent.background.models import (
     utc_now,
 )
 from omnicoreagent.background.run_helpers import build_run
+from omnicoreagent.background.stops import stopped
 from omnicoreagent.background.store.base import AbstractTaskStore
 from omnicoreagent.governance.capabilities import background_run_authority_request
 from omnicoreagent.core.logging import logger
@@ -55,6 +56,14 @@ class BackgroundScheduleDispatcher:
         due_items = await self.task_store.get_due_schedules(now, limit=remaining)
         for task, state, occurrence_id in due_items:
             if remaining <= 0 or state.next_due_at is None:
+                continue
+            stop = await self.task_store.get_agent_stop(task.agent_id)
+            if stop is not None:
+                # Paused, not passed over: when the agent goes on, its misfire
+                # policy decides about the time it missed.
+                await self.task_store.set_schedule_paused(
+                    task.task_id, True, reason=stopped(stop)
+                )
                 continue
             trigger = TriggerType(task.schedule.type.value)
             occurrences, final_next_due_at = schedule_due_occurrences(

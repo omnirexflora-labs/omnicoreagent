@@ -14,11 +14,13 @@ from omnicoreagent.background.agent_specs import resolve_agent, spec_from_agent
 from omnicoreagent.background.errors import (
     AgentAlreadyRegisteredError,
     AgentNotFoundError,
+    AgentStoppedError,
     RunNotFoundError,
     TaskAlreadyRegisteredError,
     TaskNotFoundError,
 )
 from omnicoreagent.background.models import (
+    AgentStop,
     SETTLED_RUN_STATUSES,
     TERMINAL_RUN_STATUSES,
     BackgroundAgentSpec,
@@ -41,6 +43,7 @@ from omnicoreagent.background.run_helpers import (
     build_run,
 )
 from omnicoreagent.background.scheduler import BackgroundScheduleDispatcher
+from omnicoreagent.background.stops import stopped, was_stopped
 from omnicoreagent.background.store.base import AbstractTaskStore
 from omnicoreagent.background.store.router import TaskStoreRouter
 from omnicoreagent.background.supervisor import BackgroundSupervisor
@@ -644,6 +647,57 @@ class BackgroundAgentManager:
             )
         await self.task_store.set_schedule_paused(task_id, False)
 
+    async def stop_agent(
+        self, agent_id: str, *, reason: str | None = None, wait_seconds: float = 10.0
+    ) -> list[dict[str, Any]]:
+        """Stop all of an agent's background work: its goals, its schedules and
+        the runs in progress. The stop is saved first, so nothing of it starts
+        again after a restart, until ``resume_agent``. The agent has no tool to
+        undo it.
+
+        Returns the tool calls that the stop cut off, or that were already
+        lost: they may have taken effect, and a stop can't call them back. It
+        waits up to ``wait_seconds`` for the runs to end. Call it where the
+        agent is registered, or the calls can't be read. Runs you start yourself
+        with ``agent.run`` are yours to stop."""
+        self._sync_services_config()
+        if not await self.task_store.get_agent(agent_id):
+            raise AgentNotFoundError(f"Agent not found: {agent_id}")
+        # Never asked of the policy: a rule that asks about background work
+        # would leave a stop waiting for an answer.
+        stop = AgentStop(agent_id=agent_id, reason=reason)
+        await self.task_store.save_agent_stop(stop)
+        tasks = await self.task_store.list_tasks(agent_id=agent_id)
+        for task in tasks:
+            state = await self.task_store.get_schedule_state(task.task_id)
+            if state is not None and not state.paused:
+                await self.task_store.set_schedule_paused(
+                    task.task_id, True, reason=stopped(stop)
+                )
+        runs = [
+            run for run in await self.task_store.list_active_runs() if run.agent_id == agent_id
+        ]
+        await self._supervisor.cancel_all(runs, wait_seconds)
+        return [
+            call for run in runs for call in await self._supervisor.lost_calls_of(run) or []
+        ]
+
+    async def resume_agent(self, agent_id: str) -> None:
+        """Let a stopped agent's background work go on. A schedule or goal that
+        was paused or stopped on its own stays so."""
+        await self.task_store.delete_agent_stop(agent_id)
+        for task in await self.task_store.list_tasks(agent_id=agent_id):
+            state = await self.task_store.get_schedule_state(task.task_id)
+            if state is not None and state.paused and was_stopped(state.paused_reason):
+                await self.task_store.set_schedule_paused(task.task_id, False)
+
+    async def _refuse_if_stopped(self, agent_id: str) -> None:
+        stop = await self.task_store.get_agent_stop(agent_id)
+        if stop is not None:
+            raise AgentStoppedError(
+                f"{stopped(stop)}. Call resume_agent({agent_id!r}) to let it go on"
+            )
+
     async def run_now(
         self,
         task_id: str,
@@ -661,6 +715,7 @@ class BackgroundAgentManager:
         task = await self.task_store.get_task(task_id)
         if not task or not task.enabled:
             raise TaskNotFoundError(f"Task not found: {task_id}")
+        await self._refuse_if_stopped(task.agent_id)
         if self.governance_engine is not None:
             require_current_policy_snapshot(
                 task.metadata,
@@ -744,6 +799,7 @@ class BackgroundAgentManager:
         task = await self.task_store.get_task(task_id)
         if not task or not task.enabled:
             raise TaskNotFoundError(f"Task not found: {task_id}")
+        await self._refuse_if_stopped(task.agent_id)
         if self.governance_engine is not None:
             require_current_policy_snapshot(
                 task.metadata,

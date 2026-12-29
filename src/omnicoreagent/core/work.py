@@ -7,7 +7,7 @@ worker puts it here, and the run takes it when it starts.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -19,8 +19,9 @@ class WorkContext:
     """The work one run is part of."""
 
     # Calls of earlier runs whose outcome was lost and that nothing has settled
-    # since (core/tools/uncertain_repeat.py, ``unsettled_calls``).
-    carried: list[dict[str, Any]] = field(default_factory=list)
+    # since (core/tools/uncertain_repeat.py, ``unsettled_calls``). None: this
+    # work does not remember its runs.
+    carried: list[dict[str, Any]] | None = None
     # Tools this run has besides the agent's own (note_progress, for a goal).
     tools: list[Any] = field(default_factory=list)
     # Limits this run spends against besides the policy's:
@@ -29,6 +30,9 @@ class WorkContext:
     # How many messages of the session's history the run starts from. None is
     # all of what the memory settings give.
     history_messages: int | None = None
+    # Awaited before each tool call. It returns if the run may go on, and
+    # otherwise ends it: a run somebody stopped starts nothing more.
+    before_a_call: Callable[[], Awaitable[None]] | None = None
 
 
 _handed_over: ContextVar[WorkContext | None] = ContextVar(

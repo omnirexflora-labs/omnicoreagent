@@ -234,6 +234,14 @@ Create a task: which agent runs which query, on what schedule (manual, once, int
 
 `remember_between_runs=True` joins one run to the next. Each run is told why it woke, how late it is and how the last run ended; and a tool call that an earlier run lost (it was cut off, so nobody knows whether it happened) is not repeated blindly. Off by default: a task without it runs as it always has.
 
+### `resume_agent`
+
+```python
+async def resume_agent(agent_id: str) -> None: ...
+```
+
+Let a stopped agent's background work go on. A schedule or goal that was paused or stopped on its own stays so.
+
 ### `resume_run`
 
 ```python
@@ -299,6 +307,16 @@ async def start() -> None: ...
 ```
 
 Start the worker loop: it runs due schedules and queued runs until `shutdown`.
+
+### `stop_agent`
+
+```python
+async def stop_agent(agent_id: str, *, reason: str | None = None, wait_seconds: float = 10.0) -> list[dict[str, Any]]: ...
+```
+
+Stop all of an agent's background work: its goals, its schedules and the runs in progress. The stop is saved first, so nothing of it starts again after a restart, until `resume_agent`. The agent has no tool to undo it.
+
+Returns the tool calls that the stop cut off, or that were already lost: they may have taken effect, and a stop can't call them back. It waits up to `wait_seconds` for the runs to end. Call it where the agent is registered, or the calls can't be read. Runs you start yourself with `agent.run` are yours to stop.
 
 ### `unregister_agent`
 
@@ -425,6 +443,24 @@ async def reject(goal_id: str, result_id: str, note: str, *, by: str | None = No
 ```
 
 Send a result back with a `note` that says why, and wake the agent to go on.
+
+### `resume`
+
+```python
+async def resume(goal_id: str, *, by: str | None = None) -> Goal: ...
+```
+
+Let a stopped goal go on, with the goals its stop stopped.
+
+### `stop`
+
+```python
+async def stop(goal_id: str, *, by: str | None = None, reason: str | None = None, wait_seconds: float = 10.0) -> Goal: ...
+```
+
+Stop a goal, and every goal the agent set under it. The stop is saved first, so a restart starts nothing of it again, and only `resume` undoes it. The agent has no tool for that.
+
+A stop can't call back what already left: `goal.lost` lists the calls whose outcome nobody knows. It waits up to `wait_seconds` for a run in progress to end.
 
 ### `why_not_run`
 

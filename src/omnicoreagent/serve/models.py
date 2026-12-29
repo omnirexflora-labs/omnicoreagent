@@ -148,6 +148,21 @@ class GoalRejectRequest(GoalActRequest):
     note: str = Field(..., min_length=1, description="Why. The agent works from it")
 
 
+class GoalStopRequest(GoalActRequest):
+    reason: str | None = Field(default=None, description="Kept on the goal")
+
+
+class AgentStopRequest(BaseModel):
+    reason: str | None = Field(default=None, description="Kept on the stop")
+
+
+class AgentStopResponse(BaseModel):
+    status: str = "stopped"
+    lost: list[dict[str, Any]] = Field(
+        description="Tool calls that were cut off: nobody knows whether they happened"
+    )
+
+
 class GoalResponse(BaseModel):
     """A goal as it stands."""
 

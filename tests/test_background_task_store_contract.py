@@ -8,6 +8,7 @@ from uuid import uuid4
 import pytest
 
 from omnicoreagent.background import (
+    AgentStop,
     BackgroundAgentSpec,
     BackgroundAttempt,
     BackgroundRun,
@@ -703,6 +704,26 @@ async def test_task_store_contract_removes_only_old_runs_that_ended(store_kind, 
         assert {run.run_id for run in await store.list_runs(task_id="done")} == {ended_yesterday}
         assert len(await store.list_attempts(ended_yesterday)) == 1
         assert await store.delete_finished_runs(now - timedelta(days=30)) == 0
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("store_kind", SHARED_CONTRACT_BACKENDS)
+async def test_task_store_contract_agent_stops(store_kind, tmp_path):
+    """The stop of an agent outlives the agent being registered again."""
+    store = await create_store(store_kind, tmp_path)
+    try:
+        assert await store.get_agent_stop("agent") is None
+        stop = AgentStop(agent_id="agent", reason="first")
+        await store.save_agent_stop(stop)
+        await store.save_agent_stop(stop.model_copy(update={"reason": "again"}))
+        await store.save_agent(agent_spec())
+        assert (await store.get_agent_stop("agent")).reason == "again"
+        assert await store.get_agent_stop("other") is None
+        await store.delete_agent_stop("agent")
+        await store.delete_agent_stop("agent")
+        assert await store.get_agent_stop("agent") is None
     finally:
         await store.close()
 

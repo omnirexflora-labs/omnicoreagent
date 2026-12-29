@@ -679,6 +679,8 @@ Mounted unless background is turned off (`OMNICOREAGENT_BACKGROUND_ENABLED=false
 | `GET` | `/background/agents` | List registered agents |
 | `GET` | `/background/agents/{agent_id}` | One agent spec |
 | `DELETE` | `/background/agents/{agent_id}` | Delete an agent spec |
+| `POST` | `/background/agents/{agent_id}/stop` | [Stop all of its background work](/docs/core-concepts/background-agents#stop-an-agent): `{"reason"?}`. Returns the calls that were cut off |
+| `POST` | `/background/agents/{agent_id}/resume` | Let it go on |
 | `POST` | `/background/tasks` | Create a task: `task_id`, `query`, `schedule`, and optionally `timeout_seconds`, `retry_policy`, `overlap_policy`, `session_policy`, `workspace_policy` |
 | `GET` | `/background/tasks` | List tasks |
 | `GET` | `/background/tasks/{task_id}` | One task |
@@ -699,6 +701,8 @@ Mounted unless background is turned off (`OMNICOREAGENT_BACKGROUND_ENABLED=false
 | `GET` | `/goals` | List goals; `?status=` and `?agent_id=` narrow it |
 | `GET` | `/goals/{goal_id}` | What is done and what is left |
 | `PATCH` | `/goals/{goal_id}` | Change a goal; only what you send changes |
+| `POST` | `/goals/{goal_id}/stop` | Stop a goal and every goal under it: `{"by"?, "reason"?}` |
+| `POST` | `/goals/{goal_id}/resume` | Let a stopped goal go on: `{"by"?}` |
 | `POST` | `/goals/{goal_id}/accept` | Accept everything the agent has claimed: `{"by"?}` |
 | `POST` | `/goals/{goal_id}/results/{result_id}/accept` | Accept one result |
 | `POST` | `/goals/{goal_id}/results/{result_id}/reject` | Send one back: `{"note", "by"?}` |

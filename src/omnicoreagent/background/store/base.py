@@ -8,6 +8,7 @@ from datetime import datetime
 from omnicoreagent.background.errors import GoalConflictError
 from omnicoreagent.background.goal_models import Goal, GoalStatus
 from omnicoreagent.background.models import (
+    AgentStop,
     BackgroundAgentSpec,
     BackgroundAttempt,
     BackgroundRun,
@@ -62,6 +63,19 @@ class AbstractTaskStore(ABC):
         raise NotImplementedError(
             f"{type(self).__name__} cannot remove old runs: it has no delete_finished_runs"
         )
+
+    # Agents whose background work was stopped. Not abstract, as goals are not.
+
+    async def save_agent_stop(self, stop: AgentStop) -> None:
+        raise NotImplementedError(f"{type(self).__name__} cannot keep a stop")
+
+    async def get_agent_stop(self, agent_id: str) -> AgentStop | None:
+        """The stop an agent is under, or None. A store from before stops has
+        none to give."""
+        return None
+
+    async def delete_agent_stop(self, agent_id: str) -> None:
+        raise NotImplementedError(f"{type(self).__name__} cannot keep a stop")
 
     # Goals. Not abstract: a store written before they existed still runs
     # tasks, and only refuses a goal.
