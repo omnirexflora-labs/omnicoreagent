@@ -465,6 +465,14 @@ class SqlTaskStore(AbstractTaskStore):
         with self._transaction() as connection:
             connection.execute(messages.delete().where(messages.c.read_at < _naive(before)))
 
+    async def delete_messages(self, task_id: str) -> None:
+        await self._call(self._delete_messages, task_id)
+
+    def _delete_messages(self, task_id: str) -> None:
+        messages = self._tables.messages
+        with self._transaction() as connection:
+            connection.execute(messages.delete().where(messages.c.task_id == task_id))
+
     # --- notices ----------------------------------------------------------
 
     async def save_notice(self, notice: Notice) -> None:
@@ -593,6 +601,14 @@ class SqlTaskStore(AbstractTaskStore):
         with self._connection() as connection:
             row = connection.execute(goals.select().where(goals.c.goal_id == goal_id)).first()
         return self._model(Goal, row) if row else None
+
+    async def delete_goal(self, goal_id: str) -> None:
+        await self._call(self._delete_goal, goal_id)
+
+    def _delete_goal(self, goal_id: str) -> None:
+        goals = self._tables.goals
+        with self._transaction() as connection:
+            connection.execute(goals.delete().where(goals.c.goal_id == goal_id))
 
     async def list_goals(
         self,

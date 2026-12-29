@@ -17,6 +17,7 @@ import asyncio
 from collections.abc import Callable
 from datetime import timedelta
 from enum import Enum
+import hashlib
 import inspect
 import json
 from typing import Any
@@ -41,6 +42,8 @@ TELL_SECONDS = 30.0
 # A notice whose state isn't there after this long is about nothing: the
 # process died before the state was saved, or somebody has answered since.
 NOTHING_AFTER_SECONDS = 60.0
+# A task's ID can be as long as a store's key, and a notice's key holds it.
+_KEY_AT_MOST = 255
 
 
 class AttentionKind(str, Enum):
@@ -125,6 +128,9 @@ class Attendant:
     async def _save(self, notice: Notice) -> str | None:
         if self._function is None:
             return None
+        if len(notice.key) > _KEY_AT_MOST:
+            digest = hashlib.sha256(notice.key.encode()).hexdigest()[:32]
+            notice.key = f"{notice.key[: _KEY_AT_MOST - 33]}:{digest}"
         try:
             await self._store.save_notice(notice)
             return notice.key

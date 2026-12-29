@@ -1701,6 +1701,43 @@
         "title": "GoalCreateRequest",
         "type": "object"
       },
+      "GoalMessage": {
+        "additionalProperties": false,
+        "description": "What a person told the agent about the goal (``manager.send_message``).",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "message_id": {
+            "title": "Message Id",
+            "type": "string"
+          },
+          "sender": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sender"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message_id",
+          "at",
+          "text"
+        ],
+        "title": "GoalMessage",
+        "type": "object"
+      },
       "GoalNote": {
         "additionalProperties": false,
         "description": "One thing the agent recorded on the way.",
@@ -1945,6 +1982,25 @@
           "status": {
             "$ref": "#/components/schemas/GoalStatus"
           },
+          "timeout_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timeout Seconds"
+          },
+          "told": {
+            "description": "What people told the agent, as it read it",
+            "items": {
+              "$ref": "#/components/schemas/GoalMessage"
+            },
+            "title": "Told",
+            "type": "array"
+          },
           "updated_at": {
             "format": "date-time",
             "title": "Updated At",
@@ -1982,11 +2038,13 @@
           "ends_at",
           "check_every_seconds",
           "shortest_gap_seconds",
+          "timeout_seconds",
           "pause_after_failures",
           "next_wakeup",
           "wakeup_reason",
           "budget",
           "notes",
+          "told",
           "lost",
           "changes",
           "created_at",
@@ -4913,6 +4971,76 @@
       }
     },
     "/goals": {
+      "delete": {
+        "description": "Every goal they set or judge, with its runs, messages and conversation, for good.",
+        "operationId": "delete_goals_goals_delete",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "user_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "User Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Delete Goals Goals Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpErrorResponse"
+                }
+              }
+            },
+            "description": "Only staff may name another user"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpErrorResponse"
+                }
+              }
+            },
+            "description": "No user_id, or a parameter that isn't valid"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Delete all of a person's goals",
+        "tags": [
+          "Goals"
+        ]
+      },
       "get": {
         "operationId": "list_goals_goals_get",
         "parameters": [
@@ -5047,6 +5175,79 @@
       }
     },
     "/goals/{goal_id}": {
+      "delete": {
+        "description": "Its record, runs, messages and conversation, for good. An open one is stopped first.",
+        "operationId": "delete_goal_goals__goal_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "goal_id",
+            "required": true,
+            "schema": {
+              "title": "Goal Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Delete Goal Goals  Goal Id  Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Delete a goal and every goal under it",
+        "tags": [
+          "Goals"
+        ]
+      },
       "get": {
         "operationId": "get_goal_goals__goal_id__get",
         "parameters": [

@@ -19,7 +19,7 @@ from typing import Any
 
 from fastapi import HTTPException, Request
 
-from omnicoreagent.core.sessions import NotYourSessionError, check_user_id
+from omnicoreagent.core.sessions import NotYourSessionError, check_user_id, user_mark
 
 from .state import get_agent, get_background_manager, get_config
 
@@ -200,17 +200,25 @@ async def claim_for(request: Request, session_id: str) -> None:
         return
     agent = get_agent(request)
     if not identity.staff and await agent.get_session(session_id) is None:
-        if session_id.startswith(_RUNTIME_SESSIONS) or await _is_used(agent, session_id):
+        if session_id.startswith(_RUNTIME_SESSIONS) or await _is_used(
+            agent, session_id, identity.user_id
+        ):
             raise NotYourSessionError(session_id, identity.user_id)
     await agent.claim_session(session_id, identity.user_id)
 
 
-async def _is_used(agent: Any, session_id: str) -> bool:
-    return bool(
-        await agent.get_session_history(session_id)
-        or await agent.list_runs(session_id=session_id, limit=1)
-        or await agent.get_latest_trace(session_id)
-    )
+async def _is_used(agent: Any, session_id: str, user_id: str) -> bool:
+    """Whether something of somebody else's is left under a session's ID."""
+    if await agent.get_session_history(session_id) or await agent.list_runs(
+        session_id=session_id, limit=1
+    ):
+        return True
+    trace = await agent.get_latest_trace(session_id)
+    # Traces outlive a deletion, and by default a restart too, which the memory
+    # store doesn't: people were locked out of their own conversations. The
+    # trace says whose it was (2026-12-29).
+    extra = ((trace or {}).get("metadata") or {}).get("extra") or {}
+    return bool(trace) and extra.get("user_mark") != user_mark(session_id, user_id)
 
 
 _RUNTIME_SESSIONS = ("goal:", "background:")
@@ -239,6 +247,8 @@ _THEIRS: dict[tuple[str, str], Callable[[Request, Identity], Awaitable[None]]] =
     ("POST", "/runs/{run_id}/interrupt"): _their_run,
     ("POST", "/runs/{run_id}/resume"): _their_run,
     ("GET", "/goals"): _anyone,
+    ("DELETE", "/goals"): _anyone,
+    ("DELETE", "/goals/{goal_id}"): _their_goal,
     ("POST", "/goals"): _may_set_goals,
     ("PATCH", "/goals/{goal_id}"): _may_set_goals,
     ("GET", "/goals/{goal_id}"): _their_goal,

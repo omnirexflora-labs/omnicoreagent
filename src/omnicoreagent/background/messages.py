@@ -30,6 +30,7 @@ from omnicoreagent.background.models import (
     BackgroundRun,
     BackgroundTaskSpec,
     Message,
+    RunStatus,
     StrictModel,
     utc_now,
 )
@@ -215,12 +216,21 @@ class Messages:
                 if other is not None and other.status not in TERMINAL_RUN_STATUSES:
                     continue  # a run beside this one is reading it
                 if other is not None and await self._arrived(message, other):
-                    await self._store.mark_message_read(message.message_id)
+                    await self._read(message)
                     continue
             unread.append(message)
         return unread
 
+    async def _read(self, message: Message) -> None:
+        task = await self._store.get_task(message.task_id)
+        goal_id = task.metadata.get(GOAL_KEY) if task is not None else None
+        if goal_id:
+            await self._manager.goals._heard(goal_id, message)
+        await self._store.mark_message_read(message.message_id)
+
     async def _arrived(self, message: Message, run: BackgroundRun) -> bool:
+        if _on_its_own(run) and run.status != RunStatus.COMPLETED:
+            return False  # the next run has another conversation, without it
         record = await self._manager._supervisor.checkpoint_of(run)
         return any(item.get("id") == message.message_id for item in (record or {}).get("inbox") or [])
 
@@ -232,6 +242,7 @@ class RunMessages:
         self._messages = messages
         self._run = run
         self._agent = agent
+        self._taken: dict[str, Message] = {}
 
     async def take(self) -> list[dict[str, Any]]:
         store = self._messages._store
@@ -244,6 +255,7 @@ class RunMessages:
             if message.taken_by == self._run.run_id or await store.take_message(
                 message.message_id, self._run.run_id, message.taken_by
             ):
+                self._taken[message.message_id] = message
                 taken.append(
                     {
                         "id": message.message_id,
@@ -255,8 +267,16 @@ class RunMessages:
         return taken
 
     async def arrived(self, message_ids: list[str]) -> None:
+        if _on_its_own(self._run):
+            return  # it has read them once it completed: see ``_arrived``
         for message_id in message_ids:
-            await self._messages._store.mark_message_read(message_id)
+            await self._messages._read(self._taken.pop(message_id))
+
+
+def _on_its_own(run: BackgroundRun) -> bool:
+    """Whether this run has a conversation that no other run reads
+    (``session_policy={"mode": "run"}``)."""
+    return run.session_id.endswith(run.run_id)
 
 
 def is_safe(agent: Any, text: str) -> bool:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+
 from collections.abc import Iterator
 from contextlib import contextmanager
 
@@ -77,3 +79,9 @@ class SessionsInUse:
         """Free the session, unless another run has it by now."""
         if self._runs.get(session_id) == run_id:
             del self._runs[session_id]
+
+
+def user_mark(session_id: str, user_id: str) -> str:
+    """Tells whether a session's trace is a user's, without naming them: a trace
+    can be exported to services that shouldn't learn who your users are."""
+    return hashlib.sha256(f"{session_id}\n{user_id}".encode()).hexdigest()[:16]

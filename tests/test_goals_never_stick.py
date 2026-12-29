@@ -266,7 +266,7 @@ async def test_a_resume_that_did_not_finish_is_finished_by_the_next(monkeypatch)
         answers_to="ada", parent_goal_id="top", origin="goal:top",
         ends_at=datetime.now(timezone.utc) + timedelta(days=9),
     )
-    await manager.goals._start(below, None)
+    await manager.goals._start(below)
     await manager.goals.stop("top", by="ada")
     real = manager.task_store.save_goal
 

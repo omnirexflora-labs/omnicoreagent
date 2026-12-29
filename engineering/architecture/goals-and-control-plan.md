@@ -39,9 +39,10 @@ would. It took 83 lines of code of its own to carry one small goal safely throug
 5. **A goal is its own record, not more fields on a task.** Task records refuse unknown
    fields, so a new field would break an older worker on the same database.
 6. **Saves are version-checked.** A save succeeds only over the version that was read.
-7. **The task is made before the goal is saved.** A policy that refuses the task leaves no
-   goal behind. A task whose goal is missing runs nothing. A goal whose task is missing
-   gets one from the next look.
+7. **The goal is saved before its task.** Of two set with one ID at the same moment, one wins
+   and the task is made from its record. The task came first at the start, and one caller's goal
+   ran on the other's schedule. A policy that refuses the task has the goal deleted again. A goal
+   whose task is missing gets one from the next look.
 8. **Plain tasks opt in** to memory between runs (`remember_between_runs=True`), so an
    upgrade changes no prompt and starts asking nobody.
 9. **A stop is a saved mark, read where work starts.** Cancelling alone leaves a gap: a run
@@ -89,14 +90,31 @@ would. It took 83 lines of code of its own to carry one small goal safely throug
 27. **Approving and setting goals are asked for** (`can_approve`, `can_set_goals`). The person
     a customer agent talks to is rarely who should approve its refunds, and a goal spends for
     weeks.
-28. **Names are taken as given** in Python, where your own code is asking, and on a server
+28. **An answer is about one call, with its arguments.** A yes about Ben's email said nothing of
+    the one to Ada that was lost, and counted as an answer for it (the review of 2026-12-29).
+29. **What the runtime keeps in a task's metadata starts with `omnicoreagent.`** The rest is
+    the app's: a task that had a `goal_id` of its own was taken for a goal's.
+30. **The rules for goals are left out of a policy's hash** when they are the built-in ones, so
+    that a task saved under 0.8.2 still runs under the policy it was saved with.
+31. **A goal that waits says for what** (`goal.reason`), whatever holds it, and a change of policy
+    or a crash never leaves one that nobody can have go on.
+32. **A goal's budget covers its named sub-agents**, as it covers spawned ones.
+33. **What somebody stopped stays stopped.** The agent is refused the same goal in the same work,
+    and hears of the stop. In other words it can't be told from new work.
+34. **What a person said to a goal is on its record,** the latest 20. The conversation's window
+    forgot it after a few wake-ups.
+35. **Deleting is a person's right and a separate call** (`goals.delete`, `delete_all`). The
+    agent has the conversation, so it is made where the agent is registered.
+36. **Names are taken as given** in Python, where your own code is asking, and on a server
     without `identify=`.
 
 ## What a crash can leave, and what puts it right
 
 | The process dies | Then |
 |---|---|
-| after the task is made, before the goal is saved | the task's run finds no goal and is not run |
+| after the goal is saved, before its task is made | the next look makes the task |
+| after a rejection, a resume or a new end date, before the schedule goes on | the next look has it go on |
+| after some of the goals under one were resumed | the next resume, or the next look, brings back the rest |
 | after the goal is saved, before its schedule is moved up | it wakes at its first regular check |
 | during a run | the run is recovered from its checkpoint, as any background run |
 | after a run, before its goal is brought up to date | the next run reads the same record and runs the checks first |

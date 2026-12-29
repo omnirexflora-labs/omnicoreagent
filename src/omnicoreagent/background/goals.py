@@ -18,11 +18,12 @@ could call an easy version of the work done.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 from datetime import datetime, time as time_of_day, timedelta, timezone
 from functools import partial
 import inspect
+import random
 import re
 import time
 from typing import Any
@@ -44,7 +45,10 @@ from omnicoreagent.background.goal_models import (
     GOAL_KEY,
     NOTES_KEPT,
     OPEN_GOAL_STATUSES,
+    TOLD_CHARACTERS,
+    TOLD_KEPT,
     Goal,
+    GoalMessage,
     GoalNote,
     GoalResult,
     GoalStatus,
@@ -54,6 +58,7 @@ from omnicoreagent.background.models import (
     WAITING_RUN_STATUSES,
     BackgroundRun,
     BackgroundTaskSpec,
+    Message,
     RunStatus,
     ScheduleSpec,
     ScheduleType,
@@ -69,6 +74,8 @@ from omnicoreagent.governance.snapshots import require_current_policy_snapshot
 
 # How often a worker looks for goals whose end date passed, or to wake early.
 LOOK_EVERY_SECONDS = 5.0
+# A goal whose task is missing this long after it was set gets one from a worker.
+MAKE_TASK_AFTER_SECONDS = 10.0
 CHECK_SECONDS = 30.0
 # Messages of the goal's conversation that a run is shown. The record carries
 # what matters, so the conversation need not.
@@ -78,6 +85,8 @@ _SAVE_RETRIES = 20
 # What the app is told of a goal (background/attention.py).
 _NEWS = {GoalStatus.WAITING, GoalStatus.MET, GoalStatus.EXPIRED}
 _AT = "%Y-%m-%d %H:%M UTC"
+# Further than that, dates don't add up any more.
+_LONGEST_DAYS = 100_000
 _EVERY = re.compile(r"^\s*(\d+)\s*([smhdw])\s*$")
 _SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
 
@@ -167,9 +176,12 @@ class Goals:
             check_every_seconds=seconds_of(check_every, "check_every"),
             shortest_gap_seconds=seconds_of(shortest_gap, "shortest_gap"),
             budget=_limits(budget),
+            timeout_seconds=timeout_seconds,
             pause_after_failures=pause_after_failures,
         )
-        return await self._start(goal, timeout_seconds)
+        if goal.created_by == goal.agent_id:
+            raise ValueError(f"created_by is the person who sets the goal, and {goal.agent_id} is its agent")
+        return await self._start(goal)
 
     async def get(self, goal_id: str) -> Goal:
         """The goal as it stands: ``status``, ``done``, ``left``, ``notes``. When
@@ -451,7 +463,65 @@ class Goals:
 
         return await self._change(goal_id, settle)
 
+    async def delete(self, goal_id: str, *, by: str | None = None) -> None:
+        """Delete a goal for good, with every goal under it: its record, its
+        runs, its messages and its conversation. An open one is stopped first.
+        Call it where its agent is registered, which has the conversation."""
+        goal = await self._saved(goal_id)
+        _may_judge(goal, by)
+        # Goals under a goal are its own agent's.
+        agent = self._manager._agents.get(goal.agent_id)
+        if agent is None:
+            raise AgentNotFoundError(
+                f"{goal.agent_id} is not registered in this process, and has the goal's conversation"
+            )
+        if goal.is_open:
+            await self._stop(goal_id, by, "Deleted")
+        family, last = [goal], 0
+        while last < len(family):
+            family += await self._store.list_goals(parent_goal_id=family[last].goal_id)
+            last += 1
+        delete_session = getattr(agent, "delete_session", None)
+        # The record last, so that a deletion that did not finish can be finished.
+        for item in reversed(family):
+            if delete_session is not None:
+                await delete_session(f"goal:{item.goal_id}")
+            await self._store.delete_messages(item.task_id)
+            await self._store.delete_runs_for_task(item.task_id)
+            await self._store.delete_task(item.task_id)
+            await self._store.delete_goal(item.goal_id)
+
+    async def delete_all(self, user_id: str) -> int:
+        """Delete every goal that a person set or judges, for somebody who asks
+        to be forgotten (``agent.delete_sessions`` does their conversations).
+        Returns how many."""
+        deleted = 0
+        for goal in await self._store.list_goals():
+            theirs = goal.created_by_type == "person" and goal.created_by == user_id
+            if not theirs and (goal.judge != user_id or user_id == DEVELOPER):
+                continue
+            if await self._store.get_goal(goal.goal_id) is None:
+                continue  # gone with the one above it
+            await self.delete(goal.goal_id)
+            deleted += 1
+        return deleted
+
     # --- the agent ---------------------------------------------------------
+
+    async def _heard(self, goal_id: str, message: Message) -> None:
+        """A run has read a message: every later run is shown it too."""
+
+        def keep(goal: Goal) -> None:
+            if any(item.message_id == message.message_id for item in goal.told):
+                return
+            text = message.text.strip()
+            text = text if len(text) <= TOLD_CHARACTERS else text[: TOLD_CHARACTERS - 3] + "..."
+            told = GoalMessage(
+                message_id=message.message_id, at=message.sent_at, sender=message.sender, text=text
+            )
+            goal.told = [*goal.told, told][-TOLD_KEPT:]
+
+        await self._change(goal_id, keep, when=set(GoalStatus))
 
     async def note_progress(
         self,
@@ -628,13 +698,20 @@ class Goals:
                 # Asked for in an earlier run: it is under way already.
                 if same.outcome.casefold() == goal.outcome.casefold():
                     return same
-            if len(is_open) >= limits.at_most:
-                raise ValueError(
-                    f"{len(is_open)} goals you set are still open, and {limits.at_most} is the "
-                    f"most: {', '.join(item.goal_id for item in is_open)}. Finish or stop one first"
+            _room_for(is_open, limits.at_most - 1)
+
+            async def still_room() -> None:
+                # Another process may have saved one since: they both see too many.
+                now_open = await self._set_by_agent(agent_id, origin)
+                _room_for(
+                    [item for item in now_open if item.is_open and item.goal_id != goal_id],
+                    limits.at_most - 1,
                 )
+
             later = 0 if starts_now else goal.shortest_gap_seconds
-            saved = await self._start(goal, None, first_wakeup=utc_now() + timedelta(seconds=later))
+            saved = await self._start(
+                goal, first_wakeup=utc_now() + timedelta(seconds=later), once_saved=still_room
+            )
         # The one above it may have been stopped meanwhile.
         return await self.get(goal_id) if await self._stopped_from_above(saved) else saved
 
@@ -741,7 +818,10 @@ class Goals:
 
     async def _look_after(self, goal: Goal) -> None:
         if await self._store.get_task(goal.task_id) is None:
-            await self._make_task(goal, None)
+            # Set just now, whoever set it is about to make it.
+            if utc_now() - goal.created_at > timedelta(seconds=MAKE_TASK_AFTER_SECONDS):
+                await self._make_task(goal)
+                await self._due(goal.task_id, utc_now())
             return
         if goal.ends_at is not None and goal.ends_at <= utc_now():
             busy = await self._store.list_active_runs(goal.task_id)
@@ -797,7 +877,11 @@ class Goals:
         return all(item.check in self._checks for item in goal.results if item.check)
 
     async def _start(
-        self, goal: Goal, timeout_seconds: int | None, *, first_wakeup: datetime | None = None
+        self,
+        goal: Goal,
+        *,
+        first_wakeup: datetime | None = None,
+        once_saved: Callable[[], Awaitable[None]] | None = None,
     ) -> Goal:
         self._know_the_checks(goal)
         if goal.ends_at is not None and goal.ends_at <= utc_now():
@@ -806,25 +890,32 @@ class Goals:
             raise AgentNotFoundError(f"Agent not found: {goal.agent_id}")
         if await self._store.get_goal(goal.goal_id) is not None:
             raise GoalAlreadyExistsError(f"Goal already exists: {goal.goal_id}")
-        # The task first: a policy that refuses it leaves no goal behind. A task
-        # whose goal is missing runs nothing, and a goal whose task is missing
-        # gets one from the next look.
-        await self._make_task(goal, timeout_seconds, wake=False)
+        # The goal first: of two set with one ID at the same moment, one wins, and
+        # everything else follows from its record. The task came first, and one
+        # caller's goal ran on the other's schedule (2026-12-29).
         try:
             saved = await self._store.save_goal(goal, None)
         except GoalConflictError:
             raise GoalAlreadyExistsError(f"Goal already exists: {goal.goal_id}") from None
+        try:
+            if once_saved is not None:
+                await once_saved()
+            await self._make_task(saved)
+        except Exception:
+            # A policy may refuse it, and that leaves no goal behind.
+            await self._store.delete_goal(goal.goal_id)
+            raise
         await self._due(goal.task_id, first_wakeup or utc_now())
         return saved
 
-    async def _make_task(self, goal: Goal, timeout_seconds: int | None, wake: bool = True) -> None:
+    async def _make_task(self, goal: Goal) -> None:
         await self._manager.register_task(
             BackgroundTaskSpec(
                 task_id=goal.task_id,
                 agent_id=goal.agent_id,
                 query="Work toward the goal above. Do what you can now, and record what you find.",
                 schedule=_schedule(goal),
-                timeout_seconds=timeout_seconds,
+                timeout_seconds=goal.timeout_seconds,
                 session_policy={"mode": "fixed", "session_id": f"goal:{goal.goal_id}"},
                 metadata={
                     GOAL_KEY: goal.goal_id,
@@ -834,8 +925,6 @@ class Goals:
             ),
             replace=True,
         )
-        if wake:
-            await self._due(goal.task_id, utc_now())
 
     async def _change(
         self,
@@ -849,7 +938,7 @@ class Goals:
         ``when`` holds the statuses in which this edit may be made. ``tell`` is
         for a change that is news though its status is not (a stop is not, to
         whoever asked for it)."""
-        for _ in range(_SAVE_RETRIES):
+        for lost in range(_SAVE_RETRIES):
             goal = await self._saved(goal_id)
             before = goal.model_copy(deep=True)
             if goal.status not in when:
@@ -866,7 +955,8 @@ class Goals:
                 saved = await self._store.save_goal(goal, before.version)
             except GoalConflictError:
                 await self._manager._attendant.never_mind(notice)
-                await asyncio.sleep(0.01)
+                # Not all at once again: with 40 writers on Redis, 18 gave up.
+                await asyncio.sleep(random.uniform(0, 0.02 * (lost + 1)))
                 continue
             if saved.status != before.status:
                 logger.info(f"Goal {goal_id} is {saved.status.value}")
@@ -978,6 +1068,14 @@ class Goals:
             return None, None
 
 
+def _room_for(is_open: list[Goal], at_most: int) -> None:
+    if len(is_open) > at_most:
+        raise ValueError(
+            f"{len(is_open)} goals you set are still open, and {at_most + 1} is the most: "
+            f"{', '.join(item.goal_id for item in is_open)}. Finish or stop one first"
+        )
+
+
 def _by_agent(agent_id: str) -> str:
     return f"Stopped by {agent_id}: "
 
@@ -1069,6 +1167,8 @@ def seconds_of(value: str | int | timedelta, what: str) -> int:
         seconds = int(value)
     if seconds <= 0:
         raise ValueError(f"{what} must be longer than zero")
+    if seconds > _LONGEST_DAYS * 86400:
+        raise ValueError(f"{what} can be {_LONGEST_DAYS} days at most")
     return seconds
 
 
@@ -1119,6 +1219,12 @@ def goal_brief(
         lines += [
             f"- {note.at.strftime('%Y-%m-%d')}{f' ({note.result_id})' if note.result_id else ''}: {said(note.text)}"
             for note in goal.notes[-_NOTES_SHOWN:]
+        ]
+    if goal.told:
+        lines.append("What you were told, the latest last:")
+        lines += [
+            f"- {item.at.strftime('%Y-%m-%d')}{f', {item.sender}' if item.sender else ''}: {said(item.text)}"
+            for item in goal.told
         ]
     if goal.woke_for:
         lines.append(f"You asked to be woken now: {said(goal.woke_for)}")

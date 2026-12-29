@@ -38,6 +38,7 @@ from omnicoreagent.core.sessions import (
     SessionBusyError,
     SessionsInUse,
     check_user_id,
+    user_mark,
 )
 from omnicoreagent.core.metrics import COUNTERS
 from omnicoreagent.core.runtime import (
@@ -960,6 +961,7 @@ class OmniCoreAgent:
         # so the orphan sweep must be able to tell them from interactive ones.
         started_by = current_telemetry_context()
         surface = (started_by.execution_surface if started_by else None) or "interactive"
+        whose = user_id or (_resume or {}).get("user_id")
         try:
             self._active_run_ids.add(run_id)
             trace_context = await self.telemetry_recorder.start_trace(
@@ -970,7 +972,11 @@ class OmniCoreAgent:
                 session_id=session_id,
                 agent_id=self.name,
                 provenance=provenance,
-                metadata={**self._telemetry_metadata(), "tags": list(tags or [])},
+                metadata={
+                    **self._telemetry_metadata(),
+                    "tags": list(tags or []),
+                    **({"user_mark": user_mark(session_id, whose)} if whose else {}),
+                },
                 input={"query": query} if _resume is None else {"resumed_run_id": run_id},
             )
             if _resume is None:

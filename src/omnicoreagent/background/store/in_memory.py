@@ -166,6 +166,12 @@ class InMemoryTaskStore(AbstractTaskStore):
                 if message.read_at is None or message.read_at >= before
             }
 
+    async def delete_messages(self, task_id: str) -> None:
+        async with self._lock:
+            self._messages = {
+                key: message for key, message in self._messages.items() if message.task_id != task_id
+            }
+
     async def save_notice(self, notice: Notice) -> None:
         async with self._lock:
             self._notices.setdefault(notice.key, _copy_model(notice))
@@ -210,6 +216,10 @@ class InMemoryTaskStore(AbstractTaskStore):
         async with self._lock:
             goal = self._goals.get(goal_id)
             return _copy_model(goal) if goal else None
+
+    async def delete_goal(self, goal_id: str) -> None:
+        async with self._lock:
+            self._goals.pop(goal_id, None)
 
     async def list_goals(
         self,

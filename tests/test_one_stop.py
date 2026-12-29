@@ -15,7 +15,9 @@ import random
 
 import pytest
 
+from omnicoreagent import OmniCoreAgent
 from omnicoreagent.background import (
+    AgentStop,
     AgentStoppedError,
     BackgroundAgentManager,
     Goal,
@@ -27,6 +29,7 @@ from omnicoreagent.background import (
 from omnicoreagent.background import goals as goals_module
 from omnicoreagent.core.tools.local_tools_registry import ToolRegistry
 from test_goals import _agent, _look_often, _runs, _setup, _shown, _until  # noqa: F401
+from test_run_record_survives_trouble import Script
 from test_uncertain_repeat_asks import call
 
 
@@ -295,3 +298,46 @@ def test_stop_and_resume_over_http():
         assert client.post("/background/agents/steward/resume").json()["status"] == "resumed"
         assert client.post("/background/tasks/t/run", json={"wait": True}).status_code == 200
         assert client.post("/background/agents/nobody/stop").status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_was_claimed_just_before_the_stop_does_not_start():
+    agent, manager = await _setup("never", start=False)
+    try:
+        await manager.goals.create("g", outcome="x")
+        run = await manager.run_now("goal.g")
+        claimed = await manager.task_store.claim_run(run.run_id, manager.worker_id, 30)
+        # The stop reaches the store, and not this run: its cancel came too late.
+        await manager.task_store.save_agent_stop(AgentStop(agent_id="steward", reason="enough"))
+        await manager._run_claimed(claimed)
+        ended = await manager.get_run(run.run_id)
+        assert ended.status == RunStatus.CANCELLED and "enough" in ended.error
+        assert agent.llm_connection.calls == []
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_stop_from_another_process_reaches_a_sub_agent_too(tmp_path):
+    store = {"backend": "sql", "url": f"sqlite:///{tmp_path}/tasks.db"}
+    busy = Busy(seconds=0.2)
+    helper = await _agent(*works(), name="helper", tools=busy.tools)
+    lead = OmniCoreAgent(
+        name="steward", system_instruction="x", sub_agents=[helper],
+        model_config={"provider": "openai", "model": "gpt-5.4-mini", "api_key": "k"},
+        agent_config={"guardrail_mode": "off", "enable_workspace_files": False},
+    )
+    await lead.initialize()
+    lead.llm_connection = Script([call("d", tool="delegate_helper", query="work")], "done")
+    runner = BackgroundAgentManager(task_store=store)
+    await runner.register_agent("steward", lead)
+    await runner.start()
+    other = BackgroundAgentManager(task_store=store)
+    try:
+        await runner.goals.create("g", outcome="x")
+        await busy.wait()
+        await other.goals.stop("g", wait_seconds=3)
+        assert busy.started <= 2, "the sub-agent went on"
+    finally:
+        await runner.shutdown()
+        await other.shutdown()

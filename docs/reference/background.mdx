@@ -424,6 +424,22 @@ Set a goal, and wake the agent to start on it.
 
 `outcome` says what is true once the goal is met. `results` are the things that prove it, each a sentence or a `GoalResult`; without any, the outcome is the only one. `created_by` is the person who set it and judges what no check can; without it, your code does. `check_every` ("6h", "1d", or seconds) is how often the agent wakes, and `shortest_gap` the soonest it can ask to be woken in between. `budget` takes the limits of governance budgets, spent by all the goal's runs together. After `pause_after_failures` runs in a row failed, the goal is stopped and says why; None never stops it.
 
+### `delete`
+
+```python
+async def delete(goal_id: str, *, by: str | None = None) -> None: ...
+```
+
+Delete a goal for good, with every goal under it: its record, its runs, its messages and its conversation. An open one is stopped first. Call it where its agent is registered, which has the conversation.
+
+### `delete_all`
+
+```python
+async def delete_all(user_id: str) -> int: ...
+```
+
+Delete every goal that a person set or judges, for somebody who asks to be forgotten (`agent.delete_sessions` does their conversations). Returns how many.
+
 ### `get`
 
 ```python

@@ -305,3 +305,40 @@ async def test_without_a_function_nothing_is_kept():
         await manager.shutdown()
     with pytest.raises(TypeError, match="on_attention"):
         BackgroundAgentManager(task_store="in_memory", on_attention="tell")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("what", ["goal", "task"])
+async def test_the_notice_is_saved_before_the_state_it_is_about(what, monkeypatch):
+    """The other way round, a process that dies in between tells nobody."""
+    agent, manager = await _setup(Broken(), Broken(), tell=lambda item: None, start=False)
+    store, order = manager.task_store, []
+
+    def watch(name, says):
+        real = getattr(store, name)
+
+        async def watched(*args, **kwargs):
+            if says(*args):
+                order.append(name)
+            return await real(*args, **kwargs)
+
+        monkeypatch.setattr(store, name, watched)
+
+    watch("save_notice", lambda notice: True)
+    watch("save_goal", lambda goal, version: goal.status == GoalStatus.MET)
+    watch("set_schedule_paused", lambda task_id, paused: paused and task_id == "t")
+    try:
+        if what == "goal":
+            await manager.goals.create("g", outcome="x")
+            await manager.goals.note_progress("g", "did it", done=True)
+            order.clear()
+            await manager.goals.accept("g")
+            assert order == ["save_notice", "save_goal"]
+        else:
+            await manager.register_task(
+                task_id="t", agent_id="steward", query="q", schedule={"type": "manual"}, pause_after_failures=1
+            )
+            await manager.run_now("t", wait=True)
+            assert order == ["save_notice", "set_schedule_paused"]
+    finally:
+        await manager.shutdown()

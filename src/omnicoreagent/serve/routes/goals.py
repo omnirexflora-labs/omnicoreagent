@@ -25,6 +25,8 @@ from ..models import (
     MessageRequest,
 )
 from ..identity import acting_as, asker, is_theirs, name_of
+from omnicoreagent.background.goal_models import DEVELOPER
+from .sessions import _WHOSE_ERRORS, whose_things
 from ..state import get_config
 from .background import _require_background_manager
 
@@ -61,6 +63,9 @@ def create_goals_router() -> APIRouter:
         identity = asker(request)
         if identity is not None:
             given["created_by"] = identity.user_id
+            if identity.user_id in {DEVELOPER, given["agent_id"]}:
+                # Their goal would read as your code's, or the agent's.
+                raise HTTPException(status_code=403, detail=f"{identity.user_id} can't set goals by that name")
             if not identity.staff and given["agent_id"] != served:
                 raise HTTPException(status_code=403, detail="Only staff may name another agent")
         return await _answer(goals.create(given.pop("goal_id", None), **given))
@@ -170,6 +175,29 @@ def create_goals_router() -> APIRouter:
         request: Request, goal_id: str, body: GoalActRequest | None = None
     ) -> GoalResponse:
         return await _answer(_goals(request).resume(goal_id, by=acting_as(request, body.by if body else None)))
+
+    @router.delete(
+        "",
+        summary="Delete all of a person's goals",
+        description="Every goal they set or judge, with its runs, messages and conversation, for good.",
+        responses={**_WHOSE_ERRORS, 503: _HTTP_ERROR},
+    )
+    async def delete_goals(request: Request, user_id: str | None = None) -> dict:
+        whose = whose_things(request, user_id)
+        return {"status": "deleted", "user_id": whose, "count": await _goals(request).delete_all(whose)}
+
+    @router.delete(
+        "/{goal_id}",
+        summary="Delete a goal and every goal under it",
+        description="Its record, runs, messages and conversation, for good. An open one is stopped first.",
+        responses={403: _HTTP_ERROR, 404: _HTTP_ERROR, 503: _HTTP_ERROR},
+    )
+    async def delete_goal(request: Request, goal_id: str) -> dict:
+        try:
+            await _goals(request).delete(goal_id, by=acting_as(request, None))
+        except _REFUSED as exc:
+            raise _http_error(exc) from exc
+        return {"status": "deleted", "goal_id": goal_id}
 
     return router
 

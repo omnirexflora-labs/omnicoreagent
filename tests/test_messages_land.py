@@ -23,6 +23,7 @@ from omnicoreagent.background import (
     TaskNotFoundError,
 )
 from omnicoreagent.background import messages as messages_module
+from omnicoreagent.background.models import Message
 from omnicoreagent.core.tools.local_tools_registry import ToolRegistry
 from test_goals import _agent, _client, _look_often, _runs, _setup, _shown, _until, note  # noqa: F401
 from test_on_attention import _pays
@@ -351,3 +352,73 @@ def test_a_message_over_http():
         client.post("/goals/g/accept", json={})
         client.post("/goals/g/results/r1/accept", json={})
         assert client.post("/goals/g/messages", json={"text": "hi"}).status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_what_a_person_said_holds_for_every_later_run():
+    """A run is shown the last few messages of the goal's conversation, and "no
+    early flights" was gone from the 5th wake-up on (the 2026-12-29 review)."""
+    agent, manager = await _setup()
+    try:
+        await manager.goals.create("g", outcome="A flight is booked", created_by="ada")
+        await manager.send_message("No early flights", goal_id="g", sender="ada", message_id="m")
+        await _quiet(manager)
+        for _ in range(14):
+            await manager.run_now("goal.g", wait=True)
+        (told,) = (await manager.goals.get("g")).told
+        assert (told.sender, told.text) == ("ada", "No early flights")
+        assert "What you were told, the latest last:" in _shown(agent)
+        assert ", ada: No early flights" in _shown(agent)
+        for number in range(22):
+            await manager.goals._heard("g", Message(message_id=str(number), task_id="goal.g", text="x" * 900))
+        kept = (await manager.goals.get("g")).told
+        assert len(kept) == 20 and len(kept[-1].text) == 500
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_fails_gives_its_message_to_the_next():
+    """With a conversation of its own, nobody else would ever see it."""
+    slow = Slow(0.5)
+    agent = await _agent([call("w", tool="work", n=1)], RuntimeError("503"), "Cheaper it is.", tools=slow.tools)
+    manager = BackgroundAgentManager(task_store="in_memory")
+    await manager.register_agent("steward", agent)
+    await manager.start()
+    try:
+        await manager.register_task(
+            task_id="t", agent_id="steward", query="q", schedule={"type": "manual"}, session_policy={"mode": "run"}
+        )
+        first = await manager.run_now("t")
+        await asyncio.wait_for(slow.busy.wait(), 5)
+        await manager.send_message("Make it cheaper", task_id="t")
+        assert (await manager.wait_for_run(first.run_id, 10)).status == RunStatus.FAILED
+        await _quiet(manager)
+        assert _times(agent, "Make it cheaper") == 1
+        assert len(await manager.list_runs("t")) == 2
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_message_is_marked_as_read_only_once_the_runs_record_has_it(monkeypatch):
+    """In the other order, a process that dies in between loses it."""
+    agent, manager = await _setup("a", start=False)
+    seen = []
+    real = manager.task_store.mark_message_read
+
+    async def looks(message_id):
+        (message,) = await manager.task_store.list_messages()
+        record = await agent.memory_router.get_run_state(message.taken_by)
+        seen.append([item["id"] for item in record["inbox"]])
+        await real(message_id)
+
+    monkeypatch.setattr(manager.task_store, "mark_message_read", looks)
+    try:
+        await manager.goals.create("g", outcome="x")
+        await manager.send_message("hi", goal_id="g", message_id="m")
+        await manager.start()
+        await _quiet(manager)
+        assert seen == [["m"]]
+    finally:
+        await manager.shutdown()

@@ -18,8 +18,13 @@ from omnicoreagent.background.models import (
 
 # Kept on the record, the latest ones: a goal is read whole at every wake-up.
 NOTES_KEPT = 50
+# What people told the agent. Every run is shown all of it, so it isn't long.
+TOLD_KEPT = 20
+TOLD_CHARACTERS = 500
 CHANGES_KEPT = 20
 RESULTS_AT_MOST = 50
+# A store's keys hold 255, and a goal's task and notices put theirs before it.
+GOAL_ID_AT_MOST = 200
 
 # Where a goal's background task says which goal it works on. The other names
 # in a task's metadata are the app's: a CRM's own "goal_id" there cancelled
@@ -101,6 +106,15 @@ class GoalNote(StrictModel):
     text: str
 
 
+class GoalMessage(StrictModel):
+    """What a person told the agent about the goal (``manager.send_message``)."""
+
+    message_id: str
+    at: datetime
+    sender: str | None = None
+    text: str
+
+
 class Goal(StrictModel):
     goal_id: str = Field(default_factory=lambda: f"goal_{uuid4().hex[:12]}")
     agent_id: str
@@ -124,6 +138,8 @@ class Goal(StrictModel):
     check_every_seconds: int = 86400
     # The soonest that the agent can ask to be woken again.
     shortest_gap_seconds: int = 300
+    # The deadline of each run.
+    timeout_seconds: int | None = Field(default=None, ge=1)
     # Stop after this many runs in a row failed. None goes on whatever happens.
     pause_after_failures: int | None = 3
     # The wake-up it asked for, besides its regular checks, and why; and why it
@@ -135,6 +151,9 @@ class Goal(StrictModel):
     budget: list[dict[str, Any]] = Field(default_factory=list)
 
     notes: list[GoalNote] = Field(default_factory=list)
+    # What people told it, as it read it. A run is shown the last few messages of
+    # the conversation, and "no early flights" was gone a week later.
+    told: list[GoalMessage] = Field(default_factory=list)
     # Calls of its runs that were cut off and that nothing has settled.
     lost: list[dict[str, Any]] = Field(default_factory=list)
     # The goal whose stop also stopped this one, so that one's resume brings
@@ -153,6 +172,8 @@ class Goal(StrictModel):
     @field_validator("goal_id")
     @classmethod
     def _goal_id(cls, value: str) -> str:
+        if len(value) > GOAL_ID_AT_MOST:
+            raise ValueError(f"goal_id can have {GOAL_ID_AT_MOST} characters at most")
         return validate_stable_id(value, "goal_id")
 
     @field_validator("agent_id")

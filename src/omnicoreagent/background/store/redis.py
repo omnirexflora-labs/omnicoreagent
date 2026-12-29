@@ -356,6 +356,22 @@ class RedisTaskStore(AbstractTaskStore):
                 pipe.zrem(self.key("read"), message_id)
                 await pipe.execute()
 
+    async def delete_messages(self, task_id: str) -> None:
+        client = await self._connection()
+        # The unread ones have a list by task; the read ones, a week's, do not.
+        unread = await client.zrange(self.key("unread", task_id), 0, -1)
+        read = await client.zrange(self.key("read"), 0, -1)
+        for message_id in [*unread, *read]:
+            message = await self._load(self.key("message", message_id), Message)
+            if message is None or message.task_id != task_id:
+                continue
+            async with client.pipeline(transaction=True) as pipe:
+                pipe.delete(self.key("message", message_id))
+                for kept in ("unread", "read"):
+                    pipe.zrem(self.key(kept), message_id)
+                pipe.zrem(self.key("unread", task_id), message_id)
+                await pipe.execute()
+
     # --- notices ----------------------------------------------------------
 
     async def save_notice(self, notice: Notice) -> None:
@@ -424,12 +440,26 @@ class RedisTaskStore(AbstractTaskStore):
                 pipe.sadd(self.key("open_goals"), saved.goal_id)
             else:
                 pipe.srem(self.key("open_goals"), saved.goal_id)
+            if saved.parent_goal_id:
+                pipe.sadd(self.key("goals_under", saved.parent_goal_id), saved.goal_id)
             return saved
 
         return await self._transaction([key], work)
 
     async def get_goal(self, goal_id: str) -> Goal | None:
         return await self._load(self.key("goal", goal_id), Goal)
+
+    async def delete_goal(self, goal_id: str) -> None:
+        client = await self._connection()
+        goal = await self.get_goal(goal_id)
+        async with client.pipeline(transaction=True) as pipe:
+            pipe.delete(self.key("goal", goal_id))
+            pipe.srem(self.key("goals"), goal_id)
+            pipe.srem(self.key("open_goals"), goal_id)
+            pipe.delete(self.key("goals_under", goal_id))
+            if goal is not None and goal.parent_goal_id:
+                pipe.srem(self.key("goals_under", goal.parent_goal_id), goal_id)
+            await pipe.execute()
 
     async def list_goals(
         self,
@@ -440,7 +470,12 @@ class RedisTaskStore(AbstractTaskStore):
         client = await self._connection()
         only_open = statuses is not None and statuses <= OPEN_GOAL_STATUSES
         found = []
-        for goal_id in await client.smembers(self.key("open_goals" if only_open else "goals")):
+        # A stop asks for the goals under one: not a read of every goal ever set.
+        where = (
+            self.key("goals_under", parent_goal_id) if parent_goal_id is not None
+            else self.key("open_goals" if only_open else "goals")
+        )
+        for goal_id in await client.smembers(where):
             goal = await self.get_goal(goal_id)
             if (
                 goal is not None
@@ -511,6 +546,7 @@ class RedisTaskStore(AbstractTaskStore):
                 pipe.srem(self.key("runs"), run_id)
                 pipe.zrem(self.key("queued"), run_id)
                 pipe.zrem(self.key("leased"), run_id)
+                pipe.srem(self.key("waiting"), run_id)
                 await pipe.execute()
         async with client.pipeline(transaction=True) as pipe:
             pipe.delete(self.key("task_runs", task_id))
@@ -669,6 +705,10 @@ class RedisTaskStore(AbstractTaskStore):
             pipe.zadd(self.key("queued"), {run.run_id: order})
         else:
             pipe.zrem(self.key("queued"), run.run_id)
+        if run.status in WAITING_RUN_STATUSES:
+            pipe.sadd(self.key("waiting"), run.run_id)
+        else:
+            pipe.srem(self.key("waiting"), run.run_id)
         if run.status in TERMINAL_RUN_STATUSES:
             pipe.zrem(self.key("open", run.task_id), run.run_id)
         else:
@@ -930,15 +970,21 @@ class RedisTaskStore(AbstractTaskStore):
         return self._sorted(runs, "queued_at")
 
     async def list_waiting_runs(self) -> list[BackgroundRun]:
-        # Through each task's unfinished runs: ``list_runs`` has no index by
-        # status here and would read every run ever made.
         client = await self._connection()
-        waiting: list[BackgroundRun] = []
-        for task_id in await client.smembers(self.key("tasks")):
-            waiting += [
-                run for run in await self._open_runs(task_id) if run.status in WAITING_RUN_STATUSES
-            ]
-        return self._sorted(waiting, "queued_at")
+        waiting = self.key("waiting")
+        if not await client.exists(self.key("waiting_kept")):
+            # A database from before this list: find them once. A worker asks
+            # every two seconds, and read every task there ever was.
+            for task_id in await client.smembers(self.key("tasks")):
+                for run in await self._open_runs(task_id):
+                    if run.status in WAITING_RUN_STATUSES:
+                        await client.sadd(waiting, run.run_id)
+            await client.set(self.key("waiting_kept"), 1)
+        found = [await self._run(run_id) for run_id in await client.smembers(waiting)]
+        return self._sorted(
+            [run for run in found if run is not None and run.status in WAITING_RUN_STATUSES],
+            "queued_at",
+        )
 
     async def list_claimable_runs(self, limit: int) -> list[BackgroundRun]:
         return await self._claimable(limit)

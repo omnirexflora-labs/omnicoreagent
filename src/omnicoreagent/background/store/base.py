@@ -86,6 +86,10 @@ class AbstractTaskStore(ABC):
     async def delete_read_messages(self, before: datetime) -> None:
         raise NotImplementedError(f"{type(self).__name__} cannot keep messages")
 
+    async def delete_messages(self, task_id: str) -> None:
+        """Remove every message of a task, read or not."""
+        raise NotImplementedError(f"{type(self).__name__} cannot keep messages")
+
     # What the app is to be told. Not abstract, as goals are not.
 
     async def save_notice(self, notice: Notice) -> None:
@@ -132,6 +136,9 @@ class AbstractTaskStore(ABC):
         parent_goal_id: str | None = None,
     ) -> list[Goal]:
         """Goals, the oldest first."""
+        raise NotImplementedError(f"{type(self).__name__} cannot keep goals")
+
+    async def delete_goal(self, goal_id: str) -> None:
         raise NotImplementedError(f"{type(self).__name__} cannot keep goals")
 
     @abstractmethod

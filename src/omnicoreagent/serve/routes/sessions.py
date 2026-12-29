@@ -81,7 +81,9 @@ _WHOSE_ERRORS = {
 }
 
 
-def _whose(request: Request, user_id: str | None) -> str:
+def whose_things(request: Request, user_id: str | None) -> str:
+    """Whose sessions or goals a request is about: the asker's own, or for staff
+    and a server that doesn't ask, whom it names."""
     identity = asker(request)
     if identity is not None:
         if user_id is None or user_id == identity.user_id:
@@ -89,7 +91,7 @@ def _whose(request: Request, user_id: str | None) -> str:
         if not identity.staff:
             raise HTTPException(status_code=403, detail="Only staff may name another user")
     if not user_id:
-        raise HTTPException(status_code=422, detail="user_id is required: whose sessions")
+        raise HTTPException(status_code=422, detail="user_id is required: whose")
     return user_id
 
 
@@ -209,7 +211,7 @@ def create_sessions_router() -> APIRouter:
         ),
         limit: int = Query(100, ge=1, le=500),
     ) -> SessionsResponse:
-        whose = _whose(request, user_id)
+        whose = whose_things(request, user_id)
         sessions = await get_agent(request).list_sessions(whose, limit)
         return SessionsResponse(user_id=whose, sessions=sessions, count=len(sessions))
 
@@ -220,7 +222,7 @@ def create_sessions_router() -> APIRouter:
         responses=_WHOSE_ERRORS,
     )
     async def delete_sessions(request: Request, user_id: str | None = None) -> dict:
-        whose = _whose(request, user_id)
+        whose = whose_things(request, user_id)
         return {
             "status": "deleted",
             "user_id": whose,

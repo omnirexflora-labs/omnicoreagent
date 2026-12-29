@@ -704,6 +704,8 @@ Mounted unless background is turned off (`OMNICOREAGENT_BACKGROUND_ENABLED=false
 | `GET` | `/goals` | List goals; `?status=` and `?agent_id=` narrow it |
 | `GET` | `/goals/{goal_id}` | What is done and what is left |
 | `PATCH` | `/goals/{goal_id}` | Change a goal; only what you send changes |
+| `DELETE` | `/goals/{goal_id}` | [Delete a goal](/docs/core-concepts/goals#delete-a-goal) and every goal under it |
+| `DELETE` | `/goals` | Delete every goal that a person set or judges: `?user_id=`, or with [`identify=`](#who-is-asking) those of who is asking |
 | `POST` | `/goals/{goal_id}/messages` | [Send a message](/docs/core-concepts/background-agents#send-the-agent-a-message) to whoever works on it: `{"text", "sender"?, "message_id"?}` |
 | `POST` | `/goals/{goal_id}/stop` | Stop a goal and every goal under it: `{"by"?, "reason"?}` |
 | `POST` | `/goals/{goal_id}/resume` | Let a stopped goal go on: `{"by"?}` |
@@ -787,8 +789,11 @@ curl -s localhost:8774/telemetry/traces -H "Cookie: login=ada"
 - **The run knows who it is for.** Tools read it with
   [`run_context().user_id`](/docs/core-concepts/memory#tools-know-who-is-asking).
 - **A session belongs to the first person who uses it.** One that your code used before, or
-  that has a trace of an earlier owner, is refused. Hand your existing sessions over with
+  that has a trace of another owner, is refused. Hand your existing sessions over with
   `await agent.claim_session(session_id, user_id)`.
+- **Give the agent a memory store that outlives the process**, such as
+  `memory_router=MemoryRouter("sql")`. Whose a session is, is kept there with the conversation. The
+  default keeps both in memory, so after a restart people start with an empty history.
 - **It fails closed.** If your function raises, nothing runs. A route that isn't in the table
   above is for staff.
 - It covers the agent's API. Your own `routers`, `/prometheus` and the docs pages are as before.
