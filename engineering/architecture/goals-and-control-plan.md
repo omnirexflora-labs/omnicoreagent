@@ -111,9 +111,9 @@ would. It took 83 lines of code of its own to carry one small goal safely throug
     for letter: after a no, "Hello Ada" went out in place of "Hi Ada". Arguments are compared by
     value and by their words, and what other work shares with the lost call says nothing. It is
     a guess, told as one in the docs. Only a tool's `check` knows.
-    Where nobody is asked (`skip`), only a call in which no name or number differs is refused:
-    a wider guess ended all the other work of the tool. A check that said yes holds for other
-    words too.
+    A guess may cost a person a question, never drop work: where nobody is asked (`skip`), only
+    the lost call and the first other one are refused, as on 0.8.2, and a check that said yes is
+    asked about the next one too.
 38. **One side goes on with a run that waited.** A client's `agent.resume` takes it back from the
     queue, or is told that a worker has it. Either one marks where the run stands for the other.
     That holds after a crash and a deadline as well, and a cancel in between ends the run.

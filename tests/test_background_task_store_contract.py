@@ -957,6 +957,25 @@ async def test_redis_finds_the_runs_that_waited_before_it_kept_a_list_of_them(tm
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("store_kind", SHARED_CONTRACT_BACKENDS)
+async def test_task_store_contract_claims_a_run_far_behind_in_the_queue(store_kind, tmp_path):
+    """A worker that leaves some goals to others wants one behind them: 50 such
+    goals kept it from its own work for good (the last review, 2026-12-29)."""
+    store = await create_store(store_kind, tmp_path)
+    try:
+        await store.save_agent(agent_spec())
+        await store.save_task(task_spec("t"))
+        runs = [
+            await store.create_run_with_overlap_guard(background_run("t"), OverlapPolicy.ALLOW_PARALLEL)
+            for _ in range(60)
+        ]
+        last = (await store.list_claimable_runs(limit=100))[-1]
+        assert len(runs) == 60 and (await store.claim_run(last.run_id, "w", 30)).status == RunStatus.CLAIMED
+    finally:
+        await close_store(store)
+
+
+@pytest.mark.asyncio
 async def test_redis_keeps_no_list_of_what_is_gone(tmp_path):
     """The lists only point at records, so nothing showed that they grew."""
     store = await create_store("redis", tmp_path)

@@ -202,6 +202,20 @@ async def test_a_check_that_says_yes_refuses_the_repeat_and_asks_nobody():
 
 
 @pytest.mark.asyncio
+async def test_with_skip_other_work_is_refused_for_one_run_only():
+    """A goal lasts for weeks: Ben's daily mail, asked for just after Ada's was
+    lost, would never have gone again."""
+    agent, manager, box = await _setup(
+        invite(), invite("c2", BEN), "one", invite("c3", BEN), invite("c4"), "two", uncertain="skip"
+    )
+    await manager.goals.create("g", outcome="Reviewed", created_by="amy")
+    for _ in range(2):
+        run = await manager.run_now("goal.g", wait=True)
+        assert run.status == RunStatus.COMPLETED
+    assert box.sent == [ADA["email"], BEN["email"]]
+
+
+@pytest.mark.asyncio
 async def test_a_goal_says_which_of_its_lost_calls_a_check_found():
     """It listed as unknown what the check had confirmed."""
     agent, manager, box = await _setup(

@@ -12,7 +12,7 @@ import asyncio
 
 import pytest
 
-from omnicoreagent.core.likeness import closest, is_the_same, likeness, may_repeat
+from omnicoreagent.core.likeness import closest, likeness, may_repeat
 from omnicoreagent.core.tools.local_tools_registry import ToolRegistry
 from test_goals import _agent
 from test_uncertain_repeat_asks import call
@@ -65,6 +65,7 @@ async def test_after_a_no_the_same_in_other_words_is_asked_about():
     sent, questions = await _talk([ADA], [ADA, AGAIN, AGAIN], ["no", "no"])
     assert sent == []
     assert ADA["body"] in questions[1]["reason"], "it names the lost one"
+    assert "Somebody already said no" in questions[1]["reason"]
 
 
 @pytest.mark.asyncio
@@ -77,17 +78,21 @@ async def test_other_work_that_looks_like_it_is_asked_about_once():
 
 
 @pytest.mark.asyncio
-async def test_with_skip_it_is_refused_however_often_it_is_asked_for():
-    sent, _ = await _talk([ADA], [AGAIN, AGAIN, ADA, ADA], uncertain_repeat="skip")
+@pytest.mark.parametrize("again", [AGAIN, {**ADA, "to": "ada", "body": "Reminder: please bring our tool"}])
+async def test_with_skip_the_lost_call_and_the_first_after_it_never_run(again):
+    """As on 0.8.2: the first other call is the likeliest second try."""
+    sent, _ = await _talk([ADA], [again, again, ADA, ADA, again], uncertain_repeat="skip")
     assert sent == []
 
 
 @pytest.mark.asyncio
-async def test_with_skip_other_work_goes_on_though_it_shares_something():
-    """One lost reminder ended all the others: they had its text."""
-    people = [{**ADA, "to": name} for name in ("ben", "cy", "dan", "eve")]
-    sent, _ = await _talk([ADA], [people[0], *people, AGAIN, ADA], uncertain_repeat="skip")
-    assert sent == people, "the first was held once"
+@pytest.mark.parametrize("text", ["Hi {}, the drill is due back.", "Rent for {} 2027"])
+async def test_with_skip_other_work_goes_on_though_it_looks_alike(text):
+    """A guess about words stopped every other month's rent, with nobody there
+    to see it."""
+    ada, *others = [{"to": "x", "body": text.format(name)} for name in ("Ada", "Ben", "Cy", "Dan", "Eve")]
+    sent, _ = await _talk([ada], [*others, ada], uncertain_repeat="skip")
+    assert sent == others[1:]
 
 
 @pytest.mark.asyncio
@@ -106,15 +111,38 @@ async def test_what_a_person_let_through_is_other_work_though_it_failed():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["ask", "skip"])
-async def test_a_check_that_found_it_done_holds_for_other_words_too(mode):
+async def test_a_check_that_found_it_done_is_asked_about_other_words_too(mode):
     """"Could you review our docs?" went to Ada, whose invitation the check had
-    just found sent. A check by order lets another order through."""
+    just found sent."""
     sent, questions = await _talk(
         [{"to": "ada", "body": "hi"}],
         [{"to": "ada", "body": "Could you review our docs?"}, {"to": "ada"}, {"to": "ben", "body": "hi"}],
         check=lambda to: to == "ada", uncertain_repeat=mode,
     )
     assert sent == [{"to": "ben", "body": "hi"}] and questions == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["ask", "skip"])
+async def test_a_check_drops_nobody_elses_work(mode):
+    """They looked alike, and were refused as done already: Ben and the others
+    were never invited, and only January's rent was paid."""
+    asked = [{"to": f"{name}@acme.com.ng", "body": f"Rent for {month} 2027"}
+             for name, month in (("ada", "February"), ("ben", "January"), ("chi", "March"))]
+    lost = {"to": "ada@acme.com.ng", "body": "Rent for January 2027"}
+    sent, questions = await _talk(
+        [lost], [*asked, lost], check=lambda to, body: {"to": to, "body": body} == lost, uncertain_repeat=mode
+    )
+    assert sent == asked and questions == []
+
+
+@pytest.mark.asyncio
+async def test_where_the_check_can_not_say_a_person_is_asked():
+    sent, questions = await _talk(
+        [ADA], [AGAIN, BEN], ["no", "yes"],
+        check=lambda to, body: True if body == ADA["body"] else None,
+    )
+    assert [item["to"] for item in sent] == ["ben"] and len(questions) == 2
 
 
 @pytest.mark.asyncio
@@ -155,21 +183,3 @@ def test_what_may_be_a_second_try(now, other_work, near):
     known = closest(likeness(lost, item) for item in other_work)
     assert may_repeat(lost, now, known) is near
     assert not may_repeat(lost, {"cc": "", "urgent": True}, {}), "these say nothing"
-
-
-@pytest.mark.parametrize(
-    ("now", "same"),
-    [
-        ({"to": "ada", "body": "Hello Ada, invoice 12 is due on Friday"}, True),
-        ({"to": "ada", "body": "Hi Ada, invoice 12 is due on Friday", "cc": "ben"}, True),
-        ({"to": "ada"}, True),
-        ({"to": "ben", "body": "Hi Ada, invoice 12 is due on Friday"}, False),
-        ({"to": "ada", "body": "Hi Ada, invoice 13 is due on Friday"}, False),
-        ({"to": "ada", "body": "Your drill has been found, come and get it"}, False),
-        ({"cc": "ben"}, False),
-        ({}, False),
-    ],
-)
-def test_what_is_refused_where_nobody_is_asked(now, same):
-    lost = {"to": "ada", "body": "Hi Ada, invoice 12 is due on Friday", "bcc": ""}
-    assert is_the_same(lost, now) is same

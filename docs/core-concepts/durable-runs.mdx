@@ -465,17 +465,18 @@ about the lost one. (Up to 0.8.2 it did: a yes to Ben's payment settled Ada's, a
 paid twice.) From then on, each call is compared with the lost one. Say this was cut off:
 `send_email(to="ada", body="Hi Ada, the drill is due back.")`
 
-| The model asks for | `"ask"` | [`"skip"`](#for-a-whole-agent) |
-|---|---|---|
-| the same email again | Asks, until somebody has answered about this one | Never runs |
-| `to="ada"`, `"Hello Ada, the drill is due back."` | Asks | Never runs |
-| `to="ada"`, `"Your invoice is ready"` | Asks: it has the same `to` | Runs |
-| `to="ben"`, `"Hi Ben, the drill is due back."` | Asks: the text is alike. After one yes to such a call, the text no longer counts, and only Ada's name does | Runs |
-| `to="ben"`, `"Your invoice is ready"` | Runs | Runs |
+| The model asks for | What happens |
+|---|---|
+| the same email again | A person is asked, until one has answered about this email |
+| `to="ada"`, `"Hello Ada, the drill is due back."` | Asked about: the same `to`, and the text is alike |
+| `to="ada"`, `"Your invoice is ready"` | Asked about: the same `to` |
+| `to="ben"`, `"Hi Ben, the drill is due back."` | Asked about: the text is alike. After one yes to such a call, the text no longer counts, and only Ada's name does |
+| `to="ben"`, `"Your invoice is ready"` | Runs |
 
-- Every argument is compared, also inside objects and lists. One that is the same is enough to
-  ask, such as an amount. After a yes, or a call that finished, what that call has in common with
-  the lost one no longer counts. After a no it still does.
+- Every argument with text or a number in it is compared, also inside objects, and in lists place
+  by place. One that is the same is enough to ask, such as an amount. After a yes, or a call that
+  finished, what that call has in common with the lost one no longer counts. After a no it still
+  does.
 - If the person changes the arguments before saying yes, the answer is about the changed call.
 
 This comparison is a guess. The model can word a second try so that nothing in it is like the
@@ -538,9 +539,9 @@ to know:
 - It isn't used for a call whose saved arguments the
   [privacy filter](/docs/core-concepts/privacy) changed (`redact_memory`), or for a call made
   inside `run_code`. A person is asked about those.
-- After a `True`, a call that says the same in other words isn't made either. Nor is one that
-  shares an argument with the lost call and for which `check` says `True` as well. So let it look
-  for what makes a call that one call: an order's ID, not only the customer.
+- After a `True`, `check` is asked about the next calls that look like the lost one too, with their
+  own arguments. A `True` for one of those means that it was done already, and it isn't made. So
+  let `check` look for what makes a call that one call: an order's ID, not only the customer.
 - It is for your own Python tools. An MCP tool has no `check`.
 
 #### For a whole agent
@@ -554,7 +555,7 @@ agent_config = {"governance_config": {"uncertain_repeat": "skip"}}
 | Value | A repeat of a lost call | Good for |
 |---|---|---|
 | `"ask"` (default) | Waits for a person | Agents with someone to answer |
-| `"skip"` | Is not run, however often the model asks. Nor is one that says the same in other words. The first call that differs in a name or a number, or says something else, is held back once, and runs when the model asks for it again. The run goes on, and the model is told to say that the outcome is unknown | Background and unattended agents |
+| `"skip"` | Is not run, however often the model asks. Nor is the first other call of that tool in the run, which may be the lost one in other words. Whatever comes after it runs. The run goes on, and the model is told to say what was not done | Background and unattended agents |
 | `"off"` | Runs | Agents whose tools can all be repeated safely |
 
 Workers an agent starts with `spawn_subagents` use its setting. An agent you pass in

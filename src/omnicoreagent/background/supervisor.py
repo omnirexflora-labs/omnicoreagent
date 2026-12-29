@@ -48,7 +48,7 @@ from omnicoreagent.background.run_helpers import (
     run_until_terminal_sleep_seconds,
 )
 from omnicoreagent.background.stops import stopped
-from omnicoreagent.background.waiting import ASKED_KEY, RESUMED_AFTER_KEY, WAITED_KEY, goes_on
+from omnicoreagent.background.waiting import ASKED_KEY, GOES_ON_KEY, RESUMED_AFTER_KEY, WAITED_KEY, goes_on
 from omnicoreagent.background.store.base import AbstractTaskStore
 from omnicoreagent.core.tools.uncertain_repeat import unsettled_calls
 from omnicoreagent.core.work import WorkContext, working_on
@@ -72,6 +72,8 @@ from omnicoreagent.governance.snapshots import (
 
 # Runs that a worker which leaves some to others looks through at first.
 _LOOK_THROUGH = 200
+# How long a run stays in the queue while a client is at work on it, each time.
+CLIENT_AT_WORK_SECONDS = 5.0
 # How long a cancel waits for a run that a client resumed in this process.
 CLIENT_ENDS_SECONDS = 5.0
 # Turns of a client's resume at getting a run that workers move.
@@ -90,6 +92,8 @@ class _RunningAttempt:
     heartbeat_task: asyncio.Task
     # What the run waited as, when this attempt goes on after a wait.
     waited: RunStatus | None = None
+    # It goes on with its record after a deadline or a lost worker.
+    goes_on: bool = False
 
 
 _ATTEMPT_ALREADY_TERMINAL = object()
@@ -492,7 +496,7 @@ class BackgroundSupervisor:
                 run.run_id, {run.status}, RunStatus(waited),
                 {
                     **release_lease_patch(),
-                    "metadata": {k: v for k, v in run.metadata.items() if k != WAITED_KEY},
+                    "metadata": without_marks(run),
                 },
                 *((None, None) if run.status == RunStatus.QUEUED else (self.worker_id, run.lease_token)),
             )
@@ -519,11 +523,35 @@ class BackgroundSupervisor:
 
     async def _a_client_has(self, run: BackgroundRun) -> bool:
         record = await self.checkpoint_of(run)
-        return (
-            record is not None
-            and record["status"] != "timeout"  # its retry goes on with it
-            and not_resumable(record, run.run_id) is not None
-        )
+        return record is not None and not_resumable(record, run.run_id) is not None
+
+    async def _ready_to_go_on(self, claimed: BackgroundRun) -> bool:
+        """Whether a run that is queued to go on after a deadline or a lost
+        worker can. A client may have gone on with its record meanwhile. While
+        it is at work, the run stays in the queue; what the client finished or
+        was asked is where the run is now."""
+        record = await self.checkpoint_of(claimed)
+        if record is None or record["status"] == "timeout" or not_resumable(record, claimed.run_id) is None:
+            return True
+        if record["status"] == "running":
+            await self.transition_or_cancel_without_attempt(
+                run=claimed, expected={RunStatus.CLAIMED}, next_status=RunStatus.QUEUED,
+                patch={**release_lease_patch(), "queued_at": utc_now() + timedelta(seconds=CLIENT_AT_WORK_SECONDS)},
+            )
+        else:
+            await self._where_a_client_left_it(claimed, record)
+        return False
+
+    async def _where_a_client_left_it(self, run: BackgroundRun, record: dict[str, Any]) -> None:
+        asks = record["status"] == RunStatus.AWAITING_BUDGET.value
+        waits = RunStatus.AWAITING_BUDGET if asks else RunStatus.AWAITING_APPROVAL
+        back = await self.back_to_its_wait(run, waits.value)
+        if back is None or back.status not in WAITING_RUN_STATUSES:
+            return
+        try:
+            await self.as_its_record_says(back, record, just_ran=True)
+        except TaskStoreError:
+            logger.debug(f"Run {run.run_id} moved on meanwhile; the next look sees to it")
 
     async def _for_the_client(self, run_id: str) -> BackgroundRun | None:
         """A run that a client goes on with. One that a worker has queued since
@@ -558,12 +586,15 @@ class BackgroundSupervisor:
     async def resume_for_a_client(
         self, run_id: str, go_on: Callable[[], Awaitable[dict[str, Any]]]
     ) -> dict[str, Any]:
-        """``agent.resume`` of a run that waits here for a person. It goes on
-        with what a worker would give it (its goal's tools, its messages, its
+        """``agent.resume`` of a run that waits here for a person, or for its
+        next try after a deadline or a lost worker. It goes on with what a worker would give it (its goal's tools, its messages, its
         deadline, the look for a stop before each call), and the wait ends when
         it does, or starts again with its next question."""
         run = await self._for_the_client(run_id)
-        if run is None or run.status not in WAITING_RUN_STATUSES:
+        if run is None or not (
+            run.status in WAITING_RUN_STATUSES
+            or (run.status == RunStatus.QUEUED and GOES_ON_KEY in run.metadata)
+        ):
             return await go_on()
         task = await self.task_store.get_task(run.task_id)
         agent = self.agents.get(run.agent_id)
@@ -590,6 +621,12 @@ class BackgroundSupervisor:
         if latest is not None and latest.status == RunStatus.QUEUED and WAITED_KEY in latest.metadata:
             # A worker's look came between the answer and this resume.
             latest = await self.back_to_its_wait(latest, latest.metadata[WAITED_KEY])
+        elif latest is not None and latest.status == RunStatus.QUEUED and GOES_ON_KEY in latest.metadata:
+            # Unless the client got nowhere, or past a deadline of its own: then
+            # the next try is still to come.
+            if record is not None and record["status"] not in {"running", "timeout", "interrupted"}:
+                await self._where_a_client_left_it(latest, record)
+            return
         if record is None or latest is None or latest.status not in WAITING_RUN_STATUSES:
             return  # a worker that has it sees the same record, and lets it go
         try:
@@ -776,7 +813,7 @@ class BackgroundSupervisor:
         """The agent's record of this run is in other hands. After a wait those
         are a client's, whose approved call was done and then marked as failed:
         the run goes back to its wait, and the next look sees how it ended."""
-        if running.waited is None:
+        if running.waited is None and not running.goes_on:
             await self.handle_attempt_failure(
                 running.task, running.run, running.attempt, "exception", exc, agent=running.agent
             )
@@ -787,6 +824,10 @@ class BackgroundSupervisor:
             self.worker_id,
             running.run.lease_token,
         )
+        if running.waited is None:
+            # Queued again: whoever takes it next sees how the client got on.
+            await self.recovery.requeue_run(running.run, resumed=True)
+            return
         await self._leave_to_the_client(running.run, running.waited)
 
     async def resolve_claimed_target(
@@ -812,6 +853,11 @@ class BackgroundSupervisor:
         stop = await self.task_store.get_agent_stop(claimed.agent_id)
         if stop is not None:
             await self.mark_terminal(claimed, RunStatus.CANCELLED, f"Not run: {stopped(stop)}")
+            return
+        if (
+            GOES_ON_KEY in claimed.metadata and WAITED_KEY not in claimed.metadata
+            and not await self._ready_to_go_on(claimed)
+        ):
             return
         if WAITED_KEY in claimed.metadata and await self._a_client_has(claimed):
             await self._leave_to_the_client(claimed, claimed.metadata[WAITED_KEY])
@@ -909,7 +955,7 @@ class BackgroundSupervisor:
             {
                 "started_at": utc_now(),
                 "attempt": attempt_number,
-                "metadata": {k: v for k, v in claimed.metadata.items() if k != WAITED_KEY},
+                "metadata": without_marks(claimed),
             },
             self.worker_id,
             claimed.lease_token,
@@ -942,6 +988,7 @@ class BackgroundSupervisor:
             attempt=attempt,
             heartbeat_task=heartbeat_task,
             waited=claimed.metadata.get(WAITED_KEY),
+            goes_on=GOES_ON_KEY in claimed.metadata,
         )
 
     async def execute_agent_attempt(self, running: _RunningAttempt) -> Any:
@@ -950,7 +997,7 @@ class BackgroundSupervisor:
             await self.mark_terminal(running.run, RunStatus.CANCELLED, "cancelled")
             return _ATTEMPT_ALREADY_TERMINAL
         work, note = await self.work_for(running.run, running.task, running.agent)
-        work.goes_on = running.waited is not None
+        work.goes_on = running.waited is not None or running.goes_on
 
         def shown(text: str) -> str:
             return text if is_safe(running.agent, text) else LEFT_OUT
@@ -1424,6 +1471,10 @@ class BackgroundSupervisor:
         self, attempt: BackgroundAttempt, run: BackgroundRun
     ) -> None:
         await self.transitions.mark_attempt_cancelled(attempt, run)
+
+
+def without_marks(run: BackgroundRun) -> dict[str, Any]:
+    return {key: value for key, value in run.metadata.items() if key not in {WAITED_KEY, GOES_ON_KEY}}
 
 
 async def _timed_out_run(agent: Any, run_id: str) -> bool:

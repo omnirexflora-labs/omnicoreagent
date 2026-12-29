@@ -1246,6 +1246,16 @@ class SqlTaskStore(AbstractTaskStore):
             claimable.append((run, row.version))
         return claimable
 
+    def _its_turn(self, connection, run: BackgroundRun) -> bool:
+        """What ``_claimable`` asks of each run, for one of them: a worker can
+        want one that is far behind in the queue."""
+        tasks = self._tables.tasks
+        row = connection.execute(tasks.select().where(tasks.c.task_id == run.task_id)).first()
+        if row is None or (run.queued_at is not None and _aware(run.queued_at) > _now()):
+            return False
+        policy = self._model(BackgroundTaskSpec, row).overlap_policy
+        return policy != OverlapPolicy.QUEUE_NEXT or not self._has_earlier_work(connection, run)
+
     def _has_earlier_work(self, connection, run: BackgroundRun) -> bool:
         """Is another unfinished run of this task ahead of this one?"""
         runs = self._tables.runs
@@ -1292,8 +1302,7 @@ class SqlTaskStore(AbstractTaskStore):
             run, version = self._require_run(connection, run_id)
             if run.status != RunStatus.QUEUED:
                 raise RunLeaseError(f"Run {run_id} is not queued")
-            claimable = {item.run_id for item, _ in self._claimable(connection, _CLAIM_CANDIDATES)}
-            if run_id not in claimable:
+            if not self._its_turn(connection, run):
                 raise RunLeaseError(f"Run {run_id} is blocked by overlap policy")
             claimed = self._leased(run, worker_id, lease_seconds, claim=True)
             try:

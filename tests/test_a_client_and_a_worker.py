@@ -13,7 +13,9 @@ import pytest
 
 from omnicoreagent.background import AttentionKind, RunStatus
 from omnicoreagent.background import attention as attention_module
+from omnicoreagent.background import supervisor as supervisor_module
 from omnicoreagent.background import waiting as waiting_module
+from omnicoreagent.core.sessions import SessionBusyError
 from omnicoreagent.core.tools.local_tools_registry import ToolRegistry
 from omnicoreagent.governance import PolicyEffect, PolicyRule, build_default_policy
 from test_goals import _agent, _look_often  # noqa: F401
@@ -27,7 +29,7 @@ def _soon(monkeypatch):
     monkeypatch.setattr(waiting_module, "CHECK_EVERY_SECONDS", 0.05)
 
 
-async def _emails_then_ships(*turns, ship_seconds=0.0, start=True, on_attention=None, **task):
+async def _emails_then_ships(*turns, ship_seconds=0.0, start=True, on_attention=None, answered=True, **task):
     """An agent that emails, then asks before it ships. The task is asked about."""
     tools, did = ToolRegistry(), []
 
@@ -61,7 +63,8 @@ async def _emails_then_ships(*turns, ship_seconds=0.0, start=True, on_attention=
     run = await _asking(manager, "t")
     if not start:
         await manager.shutdown()
-    await _approve(agent, run.run_id)
+    if answered:
+        await _approve(agent, run.run_id)
     return agent, manager, run.run_id, did
 
 
@@ -152,9 +155,14 @@ async def test_a_client_that_comes_after_the_worker_is_told_so():
 async def test_the_next_question_of_a_run_a_client_went_on_with_is_told(died, monkeypatch):
     told = []
     agent, manager, run_id, did = await _emails_then_ships(
-        [call("s2", tool="ship", n=2)], "shipped twice", on_attention=told.append
+        [call("s2", tool="ship", n=2)], "shipped twice", on_attention=told.append, answered=False
     )
     try:
+        async def first():
+            return told
+
+        await _seen(first)
+        await _approve(agent, run_id)
         if died:
             # The client's process is gone before it brings the run up to date.
             async def dies(run):
@@ -233,32 +241,106 @@ async def test_a_worker_that_died_with_it_leaves_it_to_go_on_once(found):
         await manager.shutdown()
 
 
-@pytest.mark.asyncio
-async def test_a_run_past_its_deadline_goes_on_once_with_a_client():
+async def _waits_for_its_retry(*turns, seconds=3, on_attention=None):
+    """A run that hit its deadline once, after its approved call."""
     agent, manager, run_id, did = await _emails_then_ships(
-        "shipped", timeout_seconds=1, start=False,
-        retry_policy={"max_retries": 2, "retry_on": ["timeout"], "initial_delay_seconds": 3, "max_delay_seconds": 3},
+        *turns, timeout_seconds=1, start=False, on_attention=on_attention,
+        retry_policy={
+            "max_retries": 2, "retry_on": ["timeout"],
+            "initial_delay_seconds": seconds, "max_delay_seconds": seconds,
+        },
     )
     real, slow = agent.llm_connection.llm_call, [True]
 
     async def llm_call(*args, **kwargs):
-        if slow.pop() if slow else False:
+        if slow and slow.pop():
             await asyncio.sleep(5)
         return await real(*args, **kwargs)
 
     agent.llm_connection.llm_call = llm_call
     await manager.resume_run(run_id)
     await manager.start()
-    try:
-        async def queued_again():
-            run = await manager.get_run(run_id)
-            return run.status == RunStatus.QUEUED and run.attempt == 2
 
-        await _seen(queued_again)
+    async def queued_again():
+        run = await manager.get_run(run_id)
+        return run.status == RunStatus.QUEUED and run.attempt == 2
+
+    await _seen(queued_again)
+    return agent, manager, run_id, did
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("knows_the_manager", [True, False])
+async def test_a_run_past_its_deadline_goes_on_once_with_a_client(knows_the_manager):
+    agent, manager, run_id, did = await _waits_for_its_retry(seconds=1)
+    if not knows_the_manager:  # a client in a process without one
+        agent._resume_in_background = None
+    try:
         assert (await agent.resume(run_id))["status"] == "success"
-        await asyncio.sleep(3)
+
+        async def over():
+            return (await manager.get_run(run_id)).status == RunStatus.COMPLETED
+
+        await _seen(over)
+        await asyncio.sleep(1.2)
         assert (await manager.get_run(run_id)).status == RunStatus.COMPLETED
         assert did == ["email", "ship 1"]
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_client_that_got_nowhere_leaves_the_retry_as_it_was():
+    """The run ended as a timeout, with two tries left."""
+    agent, manager, run_id, did = await _waits_for_its_retry(seconds=1)
+    try:
+        session = (await agent.get_run(run_id))["session_id"]
+        with agent._sessions_in_use.hold(session, "another"):
+            with pytest.raises(SessionBusyError):
+                await agent.resume(run_id)
+        assert (await manager.get_run(run_id)).status == RunStatus.QUEUED
+        assert (await manager.wait_for_run(run_id, 10)).status == RunStatus.COMPLETED
+        assert did == ["email", "ship 1"]
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_question_that_a_client_without_a_manager_ran_into_is_told():
+    told = []
+    agent, manager, run_id, did = await _waits_for_its_retry(
+        [call("s2", tool="ship", n=2)], "shipped twice", seconds=1, on_attention=told.append
+    )
+    agent._resume_in_background = None
+    try:
+        assert (await agent.resume(run_id))["status"] == "awaiting_approval"
+
+        async def asked():
+            return [item for item in told if '{"n": 2}' in item.question]
+
+        await _seen(asked)
+        assert (await manager.get_run(run_id)).status == RunStatus.AWAITING_APPROVAL
+        assert did == ["email", "ship 1"]
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_worker_waits_while_a_client_is_at_work(monkeypatch):
+    monkeypatch.setattr(supervisor_module, "CLIENT_AT_WORK_SECONDS", 0.2)
+    agent, manager, run_id, did = await _waits_for_its_retry(seconds=1)
+    agent._resume_in_background = None
+    real = agent.llm_connection.llm_call
+
+    async def slowly(*args, **kwargs):
+        await asyncio.sleep(2)
+        return await real(*args, **kwargs)
+
+    agent.llm_connection.llm_call = slowly
+    try:
+        assert (await agent.resume(run_id))["status"] == "success"
+        assert (await manager.wait_for_run(run_id, 10)).status == RunStatus.COMPLETED
+        assert did == ["email", "ship 1"] and len(await manager.list_attempts(run_id)) == 2
     finally:
         await manager.shutdown()
 

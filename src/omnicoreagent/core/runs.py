@@ -599,15 +599,18 @@ class RunTracker:
             await self._save()
 
     async def note_repeat_answer(
-        self, lost_call_ids: list[str], *, decision: str, by: str, digest: str | None
+        self, lost_call_ids: list[str], *, decision: str, by: str, digest: str | None,
+        alone: bool = False,
     ) -> None:
         """These calls were lost, and ``by`` might have repeated them: whether it
-        was let run, and the digest of the arguments that the answer is about."""
+        was let run, and the digest of the arguments that the answer is about.
+        ``alone``: nobody was asked."""
         async with self._lock:
             for call in [*self.record["tool_calls"], *(self.record.get("carried") or [])]:
                 if call["tool_call_id"] in lost_call_ids:
                     call[ANSWERS] = [
-                        *answers_on(call), {"decision": decision, "by": by, "digest": digest}
+                        *answers_on(call),
+                        {"decision": decision, "by": by, "digest": digest, **({"alone": True} if alone else {})},
                     ]
             await self._save()
 

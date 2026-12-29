@@ -544,7 +544,7 @@ waits until someone answers it.
 `agent.resume(run_id)`, or `POST /runs/{run_id}/resume`, works too. The run then goes on
 where you called it, with its goal's tools and the task's `timeout_seconds`, and a stop still
 reaches it. Only one side goes on with a run: if a worker was first, `agent.resume` raises a
-`ValueError` that says so, and `manager.wait_for_run(run_id)` gives you the end of it. To have
+`ValueError` that says the run is at work or over, and `manager.wait_for_run(run_id)` gives you the end of it. To have
 your code always be the one, set `manager.resume_decided_runs = False`. The manager then still
 notes how such a run ended.
 

@@ -399,16 +399,16 @@ async def test_skip_never_waits_and_never_runs_the_same_call_again():
 
 
 @pytest.mark.asyncio
-async def test_skip_holds_other_work_once_and_the_lost_call_for_good():
-    """The model is told to ask again if it is for different work."""
+async def test_skip_refuses_the_first_other_call_and_lets_the_rest_through():
+    """It is the likeliest second try. In the same run it stays refused."""
     agent, ledger = await _agent(
-        [call("c1")], [call("c2", order_id="7", amount=1)], [call("c3", order_id="7", amount=1)],
-        [call("c4")], [call("c5")], "done", uncertain_repeat="skip",
+        [call("c1")], [call("c2", order_id="7", amount=1)], [call("c3", order_id="8", amount=1)],
+        [call("c4", order_id="7", amount=1)], [call("c5")], "done", uncertain_repeat="skip",
     )
     await _lose_the_first_call(agent, ledger)
 
     assert (await agent.resume("r1"))["status"] == "success"
-    assert ledger == ["1042", "7"]
+    assert ledger == ["1042", "8"]
 
 
 @pytest.mark.asyncio

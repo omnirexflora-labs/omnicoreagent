@@ -11,7 +11,7 @@ from omnicoreagent.background.errors import (
     RunNotFoundError,
     TaskStoreError,
 )
-from omnicoreagent.background.models import WAITING_RUN_STATUSES, BackgroundRun, RunStatus
+from omnicoreagent.background.models import WAITING_RUN_STATUSES, BackgroundRun
 from omnicoreagent.core.logging import logger
 from omnicoreagent.core.runs import decided_waiting, not_resumable
 
@@ -29,9 +29,11 @@ REFUSED_AGAIN_SECONDS = 300.0
 
 # What a run's metadata says once a worker, not a client, queued it again.
 RESUMED_AFTER_KEY = "resumed_after"
-# On a queued run that goes on with its record (after a wait, a deadline or a lost
-# worker), until it starts: the wait it goes back to when a client has it.
+# On a run that was queued after its wait, until it starts: what it waited as.
 WAITED_KEY = "omnicoreagent.waited_as"
+# On one that is queued to go on with its record after a deadline or a lost
+# worker, until it starts. A client can have gone on with that record.
+GOES_ON_KEY = "omnicoreagent.goes_on"
 # The questions of its record that a waiting run was parked with.
 ASKED_KEY = "omnicoreagent.asked"
 
@@ -121,7 +123,7 @@ class WaitingRuns:
 
 def goes_on(run: BackgroundRun) -> dict[str, Any]:
     """The metadata of a run that is queued to go on with its record."""
-    return {WAITED_KEY: RunStatus.AWAITING_APPROVAL.value, **run.metadata}
+    return {**run.metadata, GOES_ON_KEY: True}
 
 
 def went_on_without_the_client(run: BackgroundRun) -> bool:
