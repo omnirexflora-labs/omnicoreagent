@@ -225,6 +225,12 @@ model call), the summary takes one slot of the window, and the most recent
 messages fill the rest. A tool call and its result are kept together. Without
 `summary`, the older messages are simply left out of the run.
 
+That model call is part of the run: it is in the trace (`purpose`
+`context_summary`) and counts toward the run's [budgets](/docs/core-concepts/budgets).
+When a budget cannot cover the summary and about as much again for the answer,
+or the call fails, the run goes on with the recent messages. The older ones
+stay in the store, and the next run tries again.
+
 | `memory_config` key | Values | What it does |
 |---|---|---|
 | `mode` | `"sliding_window"` (default), `"token_budget"` | Count the window in messages, or in tokens |

@@ -88,7 +88,7 @@ async def prepare_history_sliding_window(
         )
         summary_content = format_summary_content(summary_text)
     except Exception as e:
-        logger.error(f"Summarization failed: {e}. Falling back to truncation.")
+        _note_no_summary(e)
         return split_recent(messages, window_size)[1], []
 
     summary_message = {
@@ -184,7 +184,7 @@ async def prepare_history_token_budget(
         )
         summary_content = format_summary_content(summary_text)
     except Exception as e:
-        logger.error(f"Summarization failed: {e}. Falling back to truncation.")
+        _note_no_summary(e)
         return _truncate_to_token_budget(messages, max_tokens, model), []
 
     summary_tokens = count_tokens(summary_content, model)
@@ -219,6 +219,17 @@ async def prepare_history_token_budget(
         logger.warning(f"Final token count {final_tokens} exceeds budget {max_tokens}")
 
     return working_memory, summarized_ids
+
+
+def _note_no_summary(error: Exception) -> None:
+    """Why the older messages are left out this time. They stay in the store,
+    so the next read tries again."""
+    from omnicoreagent.core.budgets import SpendNotNeeded
+
+    if isinstance(error, SpendNotNeeded):
+        logger.info(f"No history summary: {error}. Sending the recent messages alone.")
+    else:
+        logger.error(f"Summarization failed: {error}. Falling back to truncation.")
 
 
 def _truncate_to_token_budget(

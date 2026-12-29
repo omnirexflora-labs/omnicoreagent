@@ -98,6 +98,11 @@ resumed, and the call really cost $0.001321.
     fit, the call is not made. A hold larger than the whole limit never fits:
     raise the limit (or lower `max_tokens`), since topping up by the
     shortfall covers only that one call.
+
+    The calls that summarize a long conversation are held and counted the same
+    way. The summary of a session's [history](/docs/core-concepts/memory#long-conversations-windows-and-summaries)
+    is one the run can do without: where it does not fit, the run goes on with
+    the recent messages, and nobody is asked for more budget.
   </Step>
   <Step title="The real cost replaces the hold">
     When the call returns, the hold is settled at its priced cost (a call that fails or is cancelled after it was sent is counted at no cost, though your provider may bill it) and its

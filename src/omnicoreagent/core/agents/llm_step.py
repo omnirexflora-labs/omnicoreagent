@@ -27,6 +27,7 @@ from omnicoreagent.core.budgets import (
     RunAwaitingBudget,
     current_budgets,
     estimate_model_call,
+    optional_spend,
 )
 from omnicoreagent.core.token_usage import (
     Usage,
@@ -882,6 +883,41 @@ class AgentLlmStepRunner:
             return extract_response_content(response, default="")
 
         return summarize_for_context
+
+    async def summarize_history(
+        self, llm_connection: Any, messages: list[dict[str, Any]], *, telemetry_recorder: Any
+    ) -> str:
+        """The model call that writes a conversation's summary at the start of
+        a run: traced, and charged to the run's budgets like any other.
+
+        It used to be made straight on the connection, so no budget saw it: an
+        agent woken 8 times with a session limit of 6 calls made 10
+        (2026-12-29). The run can do without it, so a budget too small for the
+        summary and about as much again for the turn it is for refuses it
+        (``SpendNotNeeded``), and the caller sends the recent messages alone.
+        """
+        with optional_spend():
+            budgets = current_budgets()
+            if budgets is not None and budgets.enabled:
+                estimate = estimate_model_call(
+                    llm_connection,
+                    messages,
+                    max_output_tokens=_max_output_tokens(llm_connection),
+                )
+                await budgets.check_room("model_calls", 2)
+                await budgets.check_room("model_tokens", 2 * estimate.input_tokens)
+                if estimate.cost_usd is not None:
+                    await budgets.check_room("model_cost_usd", 2 * estimate.cost_usd)
+            response, _, _, _ = await self._call_model(
+                llm_connection=llm_connection,
+                messages=messages,
+                telemetry_recorder=telemetry_recorder,
+                context_evidence=context_evidence(
+                    messages, canonicalizer=telemetry_recorder.canonicalize_for_digest
+                ),
+                purpose="context_summary",
+            )
+        return extract_response_content(response, default="")
 
     async def _record_resource_guard_halt(
         self,
