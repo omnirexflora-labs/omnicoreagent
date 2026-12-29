@@ -137,6 +137,14 @@ class AbstractTaskStore(ABC):
     @abstractmethod
     async def list_active_runs(self, task_id: str | None = None) -> list[BackgroundRun]: ...
 
+    async def list_waiting_runs(self) -> list[BackgroundRun]:
+        """Runs parked until a person answers. A worker asks every few seconds,
+        so a store whose ``list_runs`` reads its whole history overrides this."""
+        waiting: list[BackgroundRun] = []
+        for status in (RunStatus.AWAITING_APPROVAL, RunStatus.AWAITING_BUDGET):
+            waiting += await self.list_runs(status=status)
+        return waiting
+
     @abstractmethod
     async def list_claimable_runs(self, limit: int) -> list[BackgroundRun]: ...
 

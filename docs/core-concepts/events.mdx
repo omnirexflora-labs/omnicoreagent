@@ -272,14 +272,14 @@ workspace policy allows.
 | Lifecycle event | Meaning |
 |---|---|
 | `background_task_scheduled` | A scheduled occurrence created a run. |
-| `background_run_queued` | A run was created and queued. |
+| `background_run_queued` | A run was created and queued, or queued again after a wait. When a worker ended the wait by itself, `resumed_after` says on what: `approved`, `denied`, `granted`, `expired` or `mixed`. |
 | `background_run_claimed` | A worker claimed the run with a lease. |
 | `background_run_started` | Agent execution started. |
 | `background_run_heartbeat` | The active worker refreshed the run's lease. |
 | `background_run_retrying` | A failed attempt entered retry. |
 | `background_run_recovered` | An expired lease was recovered and the run requeued; `resumed: true` when the next attempt continues from its checkpoint instead of starting over. |
-| `background_run_awaiting_approval` | The agent paused for a person's approval; the run waits, holding its task's slot, until it is resumed. |
-| `background_run_awaiting_budget` | The agent paused because a budget ran out; the run waits for a top-up, then a resume. |
+| `background_run_awaiting_approval` | The agent paused for a person's approval; the run waits, holding its task's slot, until the approval is decided or expires. |
+| `background_run_awaiting_budget` | The agent paused because a budget ran out; the run waits for a top-up or a refusal. |
 | `background_run_completed` | The run completed. |
 | `background_run_failed` | The run failed for good. |
 | `background_run_timeout` | The run exceeded its timeout. |

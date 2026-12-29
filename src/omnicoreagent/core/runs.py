@@ -804,7 +804,11 @@ def resume_cause(record: dict[str, Any], now: datetime | None = None) -> dict[st
 
 
 def decided_waiting(
-    record: dict[str, Any], *, grace_seconds: float, now: datetime | None = None
+    record: dict[str, Any],
+    *,
+    grace_seconds: float,
+    now: datetime | None = None,
+    include_expired: bool = False,
 ) -> dict[str, Any] | None:
     """What a waiting run was decided as, when nobody has resumed it since.
 
@@ -813,6 +817,11 @@ def decided_waiting(
     of them is older than the grace period, which leaves a client that is about
     to resume the time to do it. Returns ``{"decision": ..., "decided_at": ...}``
     (``approved``, ``denied``, ``granted``, ``expired`` or ``mixed``), or None.
+
+    An approval nobody decided in time stays ``pending`` on the record until a
+    resume or a late decision marks it. With ``include_expired`` it counts as
+    decided when it expired; without it, a run whose approvals all ran out is
+    not picked up.
 
     Found by the support desk ramp at 100 users (2026-10-07): 119 runs sat in
     ``awaiting_approval`` with their approval ``approved``, because the resume
@@ -828,20 +837,27 @@ def decided_waiting(
     if not decisions or not_resumable(record, record["run_id"]) is not None:
         return None
     # A decision recorded before decided_at existed counts from the run's last
-    # save.
-    stamps = [
-        datetime.fromisoformat(
-            item.get("decided_at") or record.get("updated_at") or record["created_at"]
+    # save. One still pending here is past its expiry: ``not_resumable`` is None.
+    counted = [
+        (item["expires_at"], "expired")
+        if item.get("status") == "pending"
+        else (
+            item.get("decided_at") or record.get("updated_at") or record["created_at"],
+            item.get("status"),
         )
         for item in decisions
-        if item.get("status") != "pending"
+        if include_expired or item.get("status") != "pending"
     ]
+    stamps = [datetime.fromisoformat(at) for at, _ in counted]
     if not stamps:
         return None
     decided_at = max(stamps)
     if ((now or datetime.now(timezone.utc)) - decided_at).total_seconds() < grace_seconds:
         return None
-    outcomes = {item.get("status") for item in decisions if item.get("status") != "pending"}
+    # An approval the run already used, at an earlier pause, is not the answer
+    # it is waiting for now.
+    outcomes = {status for _, status in counted}
+    outcomes = outcomes - {"used"} or outcomes
     return {
         "decision": outcomes.pop() if len(outcomes) == 1 else "mixed",
         "decided_at": decided_at.isoformat(),

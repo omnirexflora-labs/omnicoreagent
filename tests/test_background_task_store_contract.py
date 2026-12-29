@@ -468,6 +468,40 @@ async def test_task_store_contract_deterministic_indexes_and_work_queues(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("store_kind", SHARED_CONTRACT_BACKENDS)
+async def test_task_store_contract_lists_the_runs_that_wait_for_a_person(store_kind, tmp_path):
+    """A worker asks for these every few seconds: only waiting runs come back,
+    of any task, and not once they are queued again."""
+    store = await create_store(store_kind, tmp_path)
+    try:
+        await store.save_agent(agent_spec())
+        for task_id in ("approval", "budget", "busy"):
+            await store.save_task(task_spec(task_id))
+            await store.create_run_with_overlap_guard(background_run(task_id), OverlapPolicy.ALLOW_PARALLEL)
+        parked = {"approval": RunStatus.AWAITING_APPROVAL, "budget": RunStatus.AWAITING_BUDGET}
+        for _ in range(3):
+            claimed = await store.claim_next_run("worker", 30)
+            await store.transition_run(
+                claimed.run_id, {RunStatus.CLAIMED}, RunStatus.RUNNING, {}, "worker", claimed.lease_token
+            )
+            if claimed.task_id in parked:
+                await store.transition_run(
+                    claimed.run_id, {RunStatus.RUNNING}, parked[claimed.task_id],
+                    {"lease_owner": None, "lease_token": None, "lease_expires_at": None},
+                    "worker", claimed.lease_token,
+                )
+
+        waiting = await store.list_waiting_runs()
+        assert {(run.task_id, run.status) for run in waiting} == set(parked.items())
+
+        answered = next(run for run in waiting if run.task_id == "approval")
+        await store.transition_run(answered.run_id, {RunStatus.AWAITING_APPROVAL}, RunStatus.QUEUED, {}, None, None)
+        assert [run.task_id for run in await store.list_waiting_runs()] == ["budget"]
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("store_kind", SHARED_CONTRACT_BACKENDS)
 async def test_task_store_contract_claim_lease_attempt_and_cancel(
     store_kind, tmp_path
 ):

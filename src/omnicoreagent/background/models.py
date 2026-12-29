@@ -99,9 +99,11 @@ class RunStatus(str, Enum):
     CANCELLED = "cancelled"
     TIMEOUT = "timeout"
     SKIPPED = "skipped"
-    # The agent paused for a person's approval; resume_run queues it again.
+    # The agent paused for a person's approval; queued again once it is decided
+    # or expires (background/waiting.py), or by resume_run.
     AWAITING_APPROVAL = "awaiting_approval"
-    # The agent paused because a budget ran out; a top-up, then resume_run.
+    # The agent paused because a budget ran out; queued again once a person has
+    # answered.
     AWAITING_BUDGET = "awaiting_budget"
 
 
