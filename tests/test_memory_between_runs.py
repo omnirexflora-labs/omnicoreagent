@@ -13,12 +13,13 @@ the option, a task runs exactly as it did.
 
 from __future__ import annotations
 
+import logging
 import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from omnicoreagent import OmniCoreAgent
+from omnicoreagent import MemoryRouter, OmniCoreAgent
 from omnicoreagent.background import BackgroundAgentManager, BackgroundRun, RunStatus
 from omnicoreagent.background.between_runs import wake_up_note
 from omnicoreagent.background.models import TriggerType
@@ -136,6 +137,26 @@ async def test_an_answer_settles_it_for_the_runs_after():
     assert third.status == RunStatus.COMPLETED, "asked a second time about one lost call"
     assert box.sent == [ADA["email"]] * 3
     assert "cut off" not in _asked(agent).split("Wake-up note")[1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["approve", "deny"])
+async def test_an_answer_about_somebody_else_leaves_it_open_for_the_runs_after(decision):
+    agent, manager, box = await _setup(
+        invite(), "sent?", invite(who=BEN), "ben", invite(who={"email": "cy@example.com"}), "cy", invite(), "x"
+    )
+    await _wake(manager)
+    second = await _wake(manager)
+    (approval,) = (await agent.get_run(second.run_id))["approvals"]
+    await agent.resolve_approval(second.run_id, approval["approval_id"], decision=decision, approver="alice")
+    await manager.resume_run(second.run_id)
+    await manager.run_until_terminal(second.run_id, 20)
+
+    third, fourth = await _wake(manager), await _wake(manager)
+
+    assert third.status == RunStatus.COMPLETED, "asked a second time about somebody else"
+    assert fourth.status == RunStatus.AWAITING_APPROVAL, "Ada was invited again"
+    assert box.sent.count(ADA["email"]) == 1 and box.sent[-1] == "cy@example.com"
 
 
 @pytest.mark.asyncio
@@ -351,3 +372,34 @@ def test_the_note_says_why_it_woke_and_how_late(run, says):
 def test_the_note_says_how_the_last_run_ended(ended, says):
     previous = _run(finished_at=NOW - timedelta(days=1), **ended)
     assert says in wake_up_note(_run(), previous, [], NOW)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("memory, warned", [(None, True), ("sql", False)])
+async def test_a_saved_task_with_an_agent_that_forgets_is_warned_about(
+    tmp_path, monkeypatch, caplog, memory, warned
+):
+    """The first example of the goals page was set up like that, and nothing said
+    that a crash would make it send an email twice (the 2026-12-29 review)."""
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path}/memory.db")
+    agent = OmniCoreAgent(
+        name="steward", system_instruction="x",
+        model_config={"provider": "openai", "model": "gpt-5.4-mini", "api_key": "k"},
+        **({"memory_router": MemoryRouter(memory)} if memory else {}),
+    )
+    store = {"backend": "sql", "url": f"sqlite:///{tmp_path}/tasks.db"}
+    manager = BackgroundAgentManager(task_store=store)
+    await manager.register_agent("steward", agent)
+    with caplog.at_level(logging.WARNING):
+        await manager.register_task(
+            task_id="plain", agent_id="steward", query="q", schedule={"type": "manual"}
+        )
+        assert "keeps its memory in this process" not in caplog.text
+        await manager.goals.create("g", outcome="x")
+        await manager.goals.create("h", outcome="y")
+        assert caplog.text.count("keeps its memory in this process") == int(warned)
+        # And at each start, not only when the goal is set.
+        caplog.clear()
+        after = BackgroundAgentManager(task_store=store)
+        await after.register_agent("steward", agent, replace=True)
+        assert caplog.text.count("keeps its memory in this process") == int(warned)

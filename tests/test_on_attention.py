@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+import time
 
 import pytest
 
@@ -83,6 +84,61 @@ async def test_an_approval_is_told_with_what_an_app_needs_to_answer_it():
         run = await manager.task_store.get_run(item.run_id)
         assert run.status == RunStatus.COMPLETED
         assert await manager.task_store.claim_notice() is None, "nothing is left to tell"
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy_asks_too", [False, True])
+async def test_the_question_says_that_it_may_have_happened_already(policy_asks_too):
+    """Without that, somebody says yes, and the order is paid twice."""
+    items, paid = [], []
+    given = _pays()
+    if not policy_asks_too:
+        given["governance_config"]["policy"].rules.ask.pop(0)
+
+    def pay(order_id: str, amount: float) -> dict:
+        paid.append(order_id)
+        if len(paid) == 1:
+            time.sleep(0.5)  # it was paid, and the answer never came back
+        return {}
+
+    given["tools"].register_tool("pay", description="Pays.")(pay)
+    turns = [[call("p1")], "sent?", [call("p2")], "paid", [call("p3", order_id="7", amount=1)], "paid"]
+    agent, manager = await _setup(*turns, tell=items.append, start=False, **given)
+    agent.agent.tool_call_timeout = 0.15
+
+    async def wake(yes):
+        items.clear()
+        run = await manager.run_now("goal.g", wait=True)
+        if yes:
+            assert run.status == RunStatus.AWAITING_APPROVAL
+            await manager._attendant.deliver()
+            (approval,) = items[0].approvals
+            await agent.resolve_approval(run.run_id, approval["approval_id"], decision="approve", approver="ada")
+            await manager.resume_run(run.run_id)
+            run = await manager.run_until_terminal(run.run_id, 20)
+        assert run.status == RunStatus.COMPLETED, run.error
+        return items[0] if yes else None
+
+    try:
+        await manager.goals.create("g", outcome="The orders are paid", created_by="ada")
+        first = await wake(yes=policy_asks_too)
+        assert first is None or first.question.endswith("42}"), "nothing to warn of yet"
+        assert [call["tool_name"] for call in (await manager.goals.get("g")).lost] == ["pay"]
+
+        again = await wake(yes=True)
+
+        assert again.question.endswith(
+            "An earlier pay call in an earlier run, with the same arguments, may already have "
+            "taken effect: its outcome is unknown. Check before you approve this one."
+        )
+        (approval,) = again.approvals
+        assert approval["warning"] in again.question and approval["reason"]
+        assert approval["earlier_calls"][0]["same_arguments"] is True
+        assert (await manager.goals.get("g")).lost == [], "the yes settled it"
+        later = await wake(yes=policy_asks_too)
+        assert later is None or "may already" not in later.question
     finally:
         await manager.shutdown()
 

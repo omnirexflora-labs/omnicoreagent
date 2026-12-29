@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -589,11 +590,13 @@ class RunTracker:
         self, lost_call_ids: list[str], *, decision: str, by: str, digest: str | None
     ) -> None:
         """These calls were lost, and ``by`` might have repeated them: whether it
-        was let run. It settles them, so nobody is asked about them again."""
+        was let run, and the digest of the arguments that the answer is about."""
         async with self._lock:
             for call in [*self.record["tool_calls"], *(self.record.get("carried") or [])]:
                 if call["tool_call_id"] in lost_call_ids:
-                    call["repeat_answer"] = {"decision": decision, "by": by, "digest": digest}
+                    call[ANSWERS] = [
+                        *answers_on(call), {"decision": decision, "by": by, "digest": digest}
+                    ]
             await self._save()
 
     async def wait_with(self, approval_id: str, tool_call_id: str) -> None:
@@ -949,6 +952,55 @@ def cut_off_with_its_program(call: dict[str, Any], by_id: dict[str, dict[str, An
     return call.get("state") == "started" and parent is not None and parent.get("state") != "started"
 
 
+# Where a lost call keeps what was decided about calls that may repeat it.
+ANSWERS = "repeat_answers"
+# What an answer says it came from, when a tool's own check gave it.
+BY_CHECK = "check"
+
+
+def answers_on(call: dict[str, Any]) -> list[dict[str, Any]]:
+    """The answers a lost call holds. Records of 0.8.2 hold one, by itself."""
+    before = call.get("repeat_answer")
+    return [*([before] if before else []), *(call.get(ANSWERS) or [])]
+
+
+def exact_arguments(record: dict[str, Any], call: dict[str, Any]) -> dict[str, Any] | None:
+    """The arguments a recorded call was made with, or None when the record no
+    longer has them as they were (the privacy filter changed them)."""
+    for message in reversed((record.get("context") or {}).get("messages") or []):
+        for made in (message.get("metadata") or {}).get("tool_calls") or []:
+            if made.get("id") != call["tool_call_id"]:
+                continue
+            raw = (made.get("function") or {}).get("arguments")
+            try:
+                arguments = json.loads(raw or "{}") if isinstance(raw, str) else raw
+            except ValueError:
+                return None
+            same = arguments_digest(arguments) == call.get("arguments_digest")
+            return arguments if same and isinstance(arguments, dict) else None
+    return None
+
+
+def shown_arguments(record: dict[str, Any], call: dict[str, Any]) -> str:
+    """A lost call's arguments, to put in a sentence for a person."""
+    arguments = call.get("arguments") if call.get("from_run") else exact_arguments(record, call)
+    if arguments is None:
+        return ""
+    text = json.dumps(arguments, default=str, ensure_ascii=False)
+    return ", " + (text if len(text) <= 200 else text[:197] + "...")
+
+
+def settled(call: dict[str, Any], answers: list[dict[str, Any]] | None = None) -> bool:
+    """Whether an answer says what is to become of this lost call itself: a
+    check's, or one about its own arguments."""
+    digest = call.get("arguments_digest")
+    return any(
+        answer["decision"] != "pending"
+        and (answer["by"] == BY_CHECK or digest is None or answer["digest"] == digest)
+        for answer in (answers_on(call) if answers is None else answers)
+    )
+
+
 def earlier_calls(
     record: dict[str, Any],
     *,
@@ -990,7 +1042,7 @@ def earlier_calls(
             )
     # The ones an earlier run of the same task or goal left behind.
     for call in record.get("carried") or []:
-        if call.get("tool_name") == tool_name and call.get("repeat_answer") is None:
+        if call.get("tool_name") == tool_name and not settled(call):
             found.append(
                 {
                     "tool_call_id": call.get("tool_call_id"),
@@ -1003,10 +1055,15 @@ def earlier_calls(
             )
     unknown = [call for call in found if call["outcome"] == "unknown"]
     if unknown:
-        which = "the same" if any(call["same_arguments"] for call in unknown) else "different"
+        which = "the same arguments"
+        if not any(call["same_arguments"] for call in unknown):
+            latest = unknown[-1]["tool_call_id"]
+            held = [*calls, *(record.get("carried") or [])]
+            lost = next(call for call in held if call.get("tool_call_id") == latest)
+            which = f"different arguments{shown_arguments(record, lost)}"
         where = "an earlier run" if all(call.get("from_run") for call in unknown) else "this run"
         return found, (
-            f"An earlier {tool_name} call in {where}, with {which} arguments, may already "
+            f"An earlier {tool_name} call in {where}, with {which}, may already "
             "have taken effect: its outcome is unknown. Check before you approve this one."
         )
     if found:

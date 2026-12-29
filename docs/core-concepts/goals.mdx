@@ -32,11 +32,15 @@ are the same each time; a real model words its notes in its own way.
 
 ## Set one from your code
 
+A program that is started again after a crash or a deploy goes on where it was. For that,
+the goal and the agent both keep what they know in a database: `sql` reads its address from
+`DATABASE_URL`, such as `sqlite:///./steward.db`.
+
 ```python
 import asyncio
 
-from omnicoreagent import BackgroundAgentManager, OmniCoreAgent, ToolRegistry
-from omnicoreagent.background import GoalResult
+from omnicoreagent import BackgroundAgentManager, MemoryRouter, OmniCoreAgent, ToolRegistry
+from omnicoreagent.background import GoalAlreadyExistsError, GoalResult
 
 tools = ToolRegistry()
 accepted: list[str] = []
@@ -49,41 +53,49 @@ def invite(email: str) -> dict:
     return {"invited": email}
 
 
+def print_it(item):
+    print(item.kind.value, "|", item.question)  # your chat, email or ticket goes here
+
+
 async def main():
     agent = OmniCoreAgent(
         name="steward",
         system_instruction="You look after the docs of a small project.",
         model_config={"provider": "openai", "model": "gpt-5.4-mini"},
         local_tools=tools,
+        memory_router=MemoryRouter("sql"),
     )
-    manager = BackgroundAgentManager(task_store="sql")
+    manager = BackgroundAgentManager(task_store="sql", on_attention=print_it)
     await manager.register_agent("steward", agent, replace=True)
 
     @manager.goals.check
     def count_accepted() -> int:
         return len(accepted)
 
-    await manager.goals.create(
-        "docs-reviewers",
-        outcome="Two people have agreed to review the docs",
-        results=[GoalResult(text="Two people said yes", target=2, check="count_accepted")],
-        ends_at="2027-01-29",
-        check_every="1d",
-        budget=[{"meter": "model_cost_usd", "limit": 5.0}],
-    )
+    try:
+        await manager.goals.create(
+            "docs-reviewers",
+            outcome="Two people have agreed to review the docs",
+            results=[GoalResult(text="Two people said yes", target=2, check="count_accepted")],
+            ends_at="2027-01-29",
+            check_every="1d",
+            budget=[{"meter": "model_cost_usd", "limit": 5.0}],
+        )
+    except GoalAlreadyExistsError:
+        pass  # set on an earlier start
     await manager.start()
 
     goal = await manager.goals.get("docs-reviewers")
     print(goal.status.value, "| done:", [r.text for r in goal.done], "| left:", [r.text for r in goal.left])
+    await asyncio.Event().wait()  # the agent works for as long as this program runs
 
 
 asyncio.run(main())
 ```
 
-Once it is met, the same line prints:
-
 ```text
-met | done: ['Two people said yes'] | left: []
+active | done: [] | left: ['Two people said yes']
+goal_over | The goal "Two people have agreed to review the docs" is met
 ```
 
 `goals.create`, `goals.get` and `goals.list` are the whole of it: one way to set a goal,
@@ -309,8 +321,13 @@ await manager.register_agent(
 If the process dies while a tool runs, nobody knows whether the call happened. A goal
 remembers it for as long as the goal lives, in `goal.lost`, and the agent can't just make the
 call again: it is [a repeat of a lost call](/docs/core-concepts/durable-runs#if-the-model-asks-for-a-lost-call-again).
-A person is asked once, and a no holds for the whole goal. Give the tool a
-[`check`](/docs/core-concepts/durable-runs#let-the-tool-answer) and nobody has to be asked.
+A person is asked, and a no holds for the whole goal: that call isn't made again, even if it
+turns out later that it never happened. So give a tool that acts on the world a
+[`check`](/docs/core-concepts/durable-runs#let-the-tool-answer) when you can. It says what
+happened, and nobody has to be asked.
+
+All of this is read from the agent's own memory store, so give the agent one that outlives
+the process, as the first example does. The manager warns when it hasn't.
 
 ## Stop a goal
 

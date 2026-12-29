@@ -420,8 +420,8 @@ the money moved. The runtime doesn't repeat the call, and tells the model to che
 first. But the model can still ask to pay again.
 
 When it does, the runtime asks a person before it runs that second payment, even if
-no approval rule covers the tool. It asks **once for each lost call**, and the answer
-settles it. (Up to 0.8.0 it ran the second call, unless an approval rule stopped it.)
+no approval rule covers the tool. The question names the call that was lost. (Up to 0.8.0
+it ran the second call, unless an approval rule stopped it.)
 
 ```mermaid
 flowchart TD
@@ -448,15 +448,21 @@ flowchart TD
 
 "Repeats" means the same tool, whatever the arguments: a second attempt rarely looks
 identical, and the question says which it is. Your policy still comes first. A deny
-rule stays a no, and an ask rule asks every time, as before.
+rule stays a no, and an ask rule asks every time, with the warning on the question.
 
 ### What each answer does
 
-| Answer | This call | Later calls to the same tool |
+| Answer | This call | The same arguments again |
 |---|---|---|
 | **Yes** | Runs once | Run without a question |
-| **No** | Not run; the model hears why, with the person's note, and the run goes on | The same arguments are refused without a new question; other arguments run |
+| **No** | Not run; the model hears why, with the person's note, and the run goes on | Refused without a new question |
 | **No answer** before the approval expires (24 hours by default) | The same as a no, when the run is next resumed (a started background manager resumes it by itself) | The same as a no |
+
+An answer is about the call it was asked for. Say Ada's payment was lost, and the model
+asks to pay Ben. You are asked once, in case Ben's is a second try at the lost one. After
+that, payments to anybody else run without a question, and one to Ada is still asked
+about: a yes to Ben says nothing about hers. (Up to 0.8.2 it did, and Ada could be paid
+twice.)
 
 If the approved call is cut off too, that is a new lost call, and a new question.
 

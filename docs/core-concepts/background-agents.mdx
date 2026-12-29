@@ -386,8 +386,8 @@ Wake-up note:
 
 Second, that list is more than words. If the agent calls `invite` again, it is treated
 as [a repeat of a lost call](/docs/core-concepts/durable-runs#if-the-model-asks-for-a-lost-call-again):
-a person is asked once, and the answer settles it for later runs too. A call that
-nobody settles is passed on from run to run. Your `uncertain_repeat` setting still
+a person is asked, and a yes or no about that same call settles it for later runs too. A
+call that nobody settles is passed on from run to run. Your `uncertain_repeat` setting still
 decides, so `"skip"` and `"off"` work as they do inside one run.
 
 To have nobody asked, give the tool a
@@ -397,6 +397,9 @@ says "it did happen" or "it did not happen".
 
 - It is off unless you turn it on, so existing tasks keep their prompt and start
   asking nobody.
+- It reads the last run's record, so give the agent a memory store that outlives the
+  process, like `memory_router=MemoryRouter("sql")`. The manager warns when the tasks are
+  saved and the agent's memory isn't.
 - It needs one run at a time: a task with `overlap_policy="allow_parallel"` is refused.
 - The note is part of the prompt, so it holds the last run's answer or error (up to
   300 characters) and the lost calls' arguments.
@@ -451,7 +454,7 @@ manager = BackgroundAgentManager(task_store="sql", on_attention=tell_me)
 
 | `item.kind` | When | Answer it with |
 |---|---|---|
-| `approval` | A run asks to make a tool call. `item.approvals` has each `approval_id`, `tool_name` and `arguments` | [`agent.resolve_approval`](#a-run-that-waits-for-a-person) |
+| `approval` | A run asks to make a tool call. `item.approvals` has each `approval_id`, `tool_name` and `arguments`, and a `warning` when an earlier call may already have done it | [`agent.resolve_approval`](#a-run-that-waits-for-a-person) |
 | `budget` | A run needs more than its budget has left | [`agent.grant_budget`](/docs/core-concepts/budgets) or `deny_budget` |
 | `accept` | The agent claims that a [goal](/docs/core-concepts/goals) is done | `manager.goals.accept` or `reject` |
 | `goal_over` | A goal is met, ran out of time, or stopped because its runs failed | |
@@ -461,6 +464,7 @@ manager = BackgroundAgentManager(task_store="sql", on_attention=tell_me)
 
 ```text
 May steward do this? invite {"email": "ada@example.com"}
+May steward do this? invite {"email": "ada@example.com"}. An earlier invite call in an earlier run, with the same arguments, may already have taken effect: its outcome is unknown. Check before you approve this one.
 Is this done? My Lisbon trip is planned. A plan for three days: Alfama, Belem, Sintra.
 Task digest is paused. 3 runs in a row failed. The last error: the mail server did not answer
 ```
