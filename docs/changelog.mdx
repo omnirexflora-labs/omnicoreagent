@@ -9,6 +9,54 @@ icon: 'clock-rotate-left'
 Every release and its full release notes are also published on
 [GitHub Releases](https://github.com/omnirexflora-labs/omnicoreagent/releases).
 
+<Update label="Next release" description="Not published yet">
+
+Work that lasts longer than one run, and who it is for. All of it is optional: an agent that uses none of it
+works as it did. What changes for an app that upgrades is in
+[Upgrading](/docs/upgrading).
+
+### Added
+
+- **[Goals](/docs/core-concepts/goals).** Give an agent an outcome, the results that prove it, an end date and a
+  budget. It wakes, works on what is left, and stops when the goal is met. Your function or the person who set it
+  decides that, never the agent. `manager.goals`, `/goals` over HTTP, or tools for the agent itself
+  (`creates_goals=`), with limits.
+- **An agent chooses when it wakes next**, within the limits of its goal.
+- **[Runs that remember the one before](/docs/core-concepts/background-agents#runs-that-remember-the-one-before).** A
+  wake-up note, and a call that a crash cut off isn't blindly repeated by a later run. Always on for goals;
+  `remember_between_runs=True` for a task.
+- **[One stop](/docs/core-concepts/background-agents#stop-an-agent)** for a goal with every goal under it, or for everything an
+  agent does. It outlives a restart, and the agent can't undo it.
+- **[`on_attention`](/docs/core-concepts/background-agents#tell-your-app-when-a-person-is-needed)** calls your function when a
+  person is needed. A crash loses none of it.
+- **[`send_message`](/docs/core-concepts/background-agents#send-the-agent-a-message)** reaches an agent that is asleep, busy or
+  waiting, once.
+- **[`pause_after_failures`](/docs/core-concepts/background-agents#pause-a-task-that-keeps-failing).** A schedule that keeps
+  failing pauses and says why. Three in a row for goals; tasks opt in.
+- **[A session belongs to a user](/docs/core-concepts/memory#whose-conversation-it-is)** (`user_id=`), who can have many. Tools
+  read who is asking with `run_context()`. With [`OmniServe(identify=)`](/docs/how-to-guides/omniserve#who-is-asking) your app
+  says who sent a request, and a person reaches only what is theirs. The runtime keeps no profile of anybody.
+- `run_history_days` and `workers` on `BackgroundAgentManager`.
+
+### Changed
+
+- **A background run that waited for a person goes on by itself** once it is answered, or once the question expires.
+  It held its task until somebody called `resume_run`.
+- **A second message in a busy session is refused** with `SessionBusyError` (409 over HTTP) before anything of it is
+  saved.
+- **Summaries of a long history count toward budgets.**
+- **Retention is applied every day**, not only when the process starts.
+
+### Fixed
+
+- A failed summary no longer removes the older messages it was to replace.
+- Two calls to the same sub-agent in one step take turns. One used to fail.
+- **A yes about one call no longer settles another.** After a call was lost, any answer about the same tool counted for
+  it, so the lost one could be repeated without a question. An answer is about the call that was shown, with its
+  arguments.
+
+</Update>
+
 <Update label="0.8.2" description="December 2026 · Python 3.12+">
 
 One new default, and fixes for payments, crash recovery, and what one session or an agent's own tools could reach.

@@ -1,6 +1,6 @@
 ---
 title: Upgrading
-description: 'From 0.3 to 0.4, and each later release up to 0.8.2: what runs unchanged, what was removed, and the defaults and schemas that changed'
+description: 'From 0.3 to 0.4, and each later release: what runs unchanged, what was removed, and the defaults and schemas that changed'
 icon: 'arrow-up-right-dots'
 ---
 
@@ -345,6 +345,26 @@ event triggers when ready.
 | **A repeat of a call whose outcome was lost** | Ran, unless an approval rule stopped it | The run waits for a person, once for each lost call | Mark tools that are safe to repeat with `idempotent=True`. For agents nobody watches, set `governance_config={"uncertain_repeat": "skip"}`. To keep the old behaviour, set `"off"` ([details](/docs/core-concepts/durable-runs#if-the-model-asks-for-a-lost-call-again)) |
 | **Artifacts** | Any session of an agent could list and read them | Each session finds only its own; older ones still open by ID | If one deployment serves several users, delete the old files in `workspace/artifacts/` |
 | **A policy file or `AGENTS.md` in `files_dir`** | The agent's file tools could change it | They can't, and the policy's hash changes | Register that agent's background tasks again |
+
+## From 0.8.2 to the next release
+
+Code that runs on 0.8.2 runs unchanged. Goals, users, messages and stops are new, and do nothing
+until you use them. Your data stays where it is: new tables are added at the first start.
+
+<Warning>
+**Stop the 0.8.2 workers first** if you will use goals or stops. A worker on 0.8.2 that shares the
+task store doesn't know them: it runs a stopped agent's task, and a goal without its tools.
+</Warning>
+
+| Area | 0.8.2 | Next release | What to do |
+|---|---|---|---|
+| **A background run that waits for a person** | Went on only when you called `resume_run`. An unanswered question held its task for good | A started manager has it go on by itself, seconds after the answer. A question that expired counts as a no. Questions that expired before the upgrade go on at the first start | Nothing. To decide now and resume later yourself, set `manager.resume_decided_runs = False` |
+| **A second message in a session that is busy** | Could end up in the run in progress; 500 over HTTP | Refused before anything is saved: `SessionBusyError`, 409 over HTTP. It is still a `RuntimeError` | Wait for the run, or give it the message with `agent.steer` |
+| **Two calls to one sub-agent in one step** | One of them failed | They take turns | Nothing |
+| **Summaries of a long history** | Not counted toward budgets. A failed one removed the older messages all the same | Counted. A failed one leaves the messages | A session with a tight budget and summaries may reach it sooner |
+| **Retention of traces and run records** | Applied once, when the process started | Applied every day | Nothing |
+| **`POST /background/runs/{id}/resume`** | Answered `queued` | Answers the run's status | Read the status |
+| **A custom task store** | | Goals, messages and stops need new methods, and say so with `NotImplementedError`. Tasks run as before | Add them when you want to use those ([task stores](/docs/core-concepts/background-agents#task-stores)) |
 
 See the full [Changelog](/docs/changelog) for the rest.
 
