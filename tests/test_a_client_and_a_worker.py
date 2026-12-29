@@ -290,6 +290,23 @@ async def test_a_run_past_its_deadline_goes_on_once_with_a_client(knows_the_mana
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("knows_the_manager", [True, False])
+async def test_a_run_cancelled_before_its_retry_is_not_resumed(knows_the_manager):
+    """Its record said "timeout", which a client can go on with, and it did."""
+    agent, manager, run_id, did = await _waits_for_its_retry()
+    if not knows_the_manager:
+        agent._resume_in_background = None
+    try:
+        await manager.cancel_run(run_id)
+        with pytest.raises(ValueError, match="cancelled"):
+            await agent.resume(run_id)
+        assert did == ["email", "ship 1"]
+        assert (await manager.get_run(run_id)).status == RunStatus.CANCELLED
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_a_client_that_got_nowhere_leaves_the_retry_as_it_was():
     """The run ended as a timeout, with two tries left."""
     agent, manager, run_id, did = await _waits_for_its_retry(seconds=1)

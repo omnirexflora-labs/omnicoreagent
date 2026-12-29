@@ -137,6 +137,15 @@ async def test_a_check_drops_nobody_elses_work(mode):
 
 
 @pytest.mark.asyncio
+async def test_with_skip_nothing_the_check_can_not_tell_apart_is_sent():
+    sent, _ = await _talk(
+        [ADA], [AGAIN, AGAIN, ADA], uncertain_repeat="skip",
+        check=lambda to, body: True if body == ADA["body"] else None,
+    )
+    assert sent == []
+
+
+@pytest.mark.asyncio
 async def test_where_the_check_can_not_say_a_person_is_asked():
     sent, questions = await _talk(
         [ADA], [AGAIN, BEN], ["no", "yes"],

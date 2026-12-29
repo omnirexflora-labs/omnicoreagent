@@ -391,7 +391,8 @@ later runs. After a yes it was made once more. After a no it isn't made in that 
 run that asks for it is doing its own work, and nobody is asked. (In a
 [goal](/docs/core-concepts/goals#calls-that-were-cut-off), a no holds until the goal ends.) A
 call that nobody settles is passed on from run to run. Your `uncertain_repeat` setting still
-decides, so `"skip"` and `"off"` work as they do inside one run.
+decides. With `"skip"`, the lost call is never made again, and the first other call of that tool is
+refused in the run it came in. A later run may make it.
 
 To have nobody asked, give the tool a
 [`check`](/docs/core-concepts/durable-runs#let-the-tool-answer): a function that says

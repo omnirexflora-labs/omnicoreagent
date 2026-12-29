@@ -565,8 +565,8 @@ class BackgroundSupervisor:
                 run = await self.back_to_its_wait(run, run.metadata[WAITED_KEY])
                 if run is None:
                     continue
-                if run.status == RunStatus.CANCELLED:
-                    raise ValueError(f"Run {run_id} was cancelled")
+            if run.status == RunStatus.CANCELLED:
+                raise ValueError(f"Run {run_id} was cancelled")
             if run.status in {RunStatus.CLAIMED, RunStatus.RUNNING}:
                 if run.lease_expires_at is not None and ensure_utc(run.lease_expires_at) <= utc_now():
                     # Its worker is gone. Queued again first, so that no other

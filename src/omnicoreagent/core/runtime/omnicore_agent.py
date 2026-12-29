@@ -2231,7 +2231,14 @@ class OmniCoreAgent:
         if not self._initialized:
             await self.initialize()
         record = await self._run_record(run_id)
-        if record is None or record.get("status") in _ENDED_RUN_STATUSES:
+
+        def is_over(current: dict[str, Any]) -> bool:
+            # One past its deadline can still go on (``resume``), so a cancel
+            # ends that too: it was resumed, and sent a second email.
+            can_go_on = status == "cancelled" and current.get("status") == "timeout"
+            return current.get("status") in _ENDED_RUN_STATUSES and not can_go_on
+
+        if record is None or is_over(record):
             return record
         spent = None
         budgets = self._build_run_budgets(
@@ -2244,7 +2251,7 @@ class OmniCoreAgent:
             spent = await budgets.settle()
 
         def close(current: dict[str, Any]) -> None:
-            if current.get("status") in _ENDED_RUN_STATUSES:
+            if is_over(current):
                 return
             current["status"] = status
             # A process still running it loses the run, as in a takeover: its

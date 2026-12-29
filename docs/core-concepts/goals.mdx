@@ -332,7 +332,8 @@ If the process dies while a tool runs, nobody knows whether the call happened. A
 remembers it for as long as the goal lives, in `goal.lost`, and the agent can't just make the
 call again: it is [a repeat of a lost call](/docs/core-concepts/durable-runs#if-the-model-asks-for-a-lost-call-again).
 A person is asked, and a no holds for the whole goal: that call isn't made again, even if it
-turns out later that it never happened. The same in other words
+turns out later that it never happened. A tool that is called with the same arguments every day
+needs something that tells the days apart, such as a date. The same in other words
 [is asked about again](/docs/core-concepts/durable-runs#what-each-answer-does), as far as the
 runtime can tell that it is the same. So give a tool that acts on the world a
 [`check`](/docs/core-concepts/durable-runs#let-the-tool-answer) when you can. It says what

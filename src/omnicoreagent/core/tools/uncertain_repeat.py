@@ -208,7 +208,8 @@ def _is_open_to(record: dict, call: dict, answers: list[dict], now: dict, *, ask
     one, which nobody has answered. ``asks``: there is somebody to ask.
     ``near``: the calls that a check found done, and can't tell from this one."""
     if call in near:
-        return asks
+        # With nobody to ask, the first such call is refused, as after any loss.
+        return asks or not any(a.get("alone") for a in answers)
     own = call.get("arguments_digest")
     if any(a["by"] == BY_CHECK or (a["digest"] == own and a["decision"] == "approve") for a in answers):
         return False  # known, or repeated with somebody's yes

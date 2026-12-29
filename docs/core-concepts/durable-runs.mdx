@@ -528,10 +528,10 @@ def invite(email: str, note: str = "") -> dict:
 |---|---|
 | `True` | The same call is not run, and the model is told it was already done. Nobody is asked |
 | `False` | It runs. Nobody is asked |
-| `None`, an error, or no answer in 30 seconds | A person is asked, as without a check |
+| `None`, an error, or no answer in 30 seconds | As without a check: a person is asked, or with `"skip"` it is refused |
 
 `check` takes the lost call's arguments by name, any or all of them, and can be
-`async`. It runs only after a call was lost, never on an ordinary call. Three things
+`async`. It runs only after a call was lost, never on an ordinary call. Four things
 to know:
 
 - **Return `None` when it's too early to say.** A call that ran past its time limit may
