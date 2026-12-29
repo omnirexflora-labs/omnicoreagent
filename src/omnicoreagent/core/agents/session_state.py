@@ -24,6 +24,11 @@ class AgentSessionStateStore:
             )
         return self.states[key]
 
+    def busy(self, session_id: str) -> bool:
+        """Whether a run is in progress in this session."""
+        state = self.states.get((session_id, self.agent_name))
+        return state is not None and state.state not in (AgentState.IDLE, AgentState.ERROR)
+
     def reset_for_run(self, session_id: str, debug: bool) -> SessionState:
         session_state = self.get(session_id=session_id, debug=debug)
         session_state.messages = []

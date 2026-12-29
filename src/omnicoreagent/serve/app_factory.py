@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from omnicoreagent.governance.errors import GovernanceError
 
 from omnicoreagent.core.logging import logger
+from omnicoreagent.core.sessions import SessionBusyError
 from omnicoreagent.core.runtime import construction
 
 from .admission import RunAdmission, ServerBusyError, default_max_concurrent_runs
@@ -89,6 +90,25 @@ def create_omniserve_app(
                 ),
                 "max_concurrent_runs": exc.limit,
                 "retry_after": exc.retry_after,
+            },
+        )
+
+    @app.exception_handler(SessionBusyError)
+    async def session_busy(request, exc: SessionBusyError):
+        # Refused before anything of the message was saved. It was a 500 that
+        # said "Agent is not in a valid state to run" (2026-12-29).
+        steer = f"POST /runs/{exc.run_id}/steer" if exc.run_id else "POST /runs/{run_id}/steer"
+        return JSONResponse(
+            status_code=409,
+            content={
+                "error": "SessionBusy",
+                "message": (
+                    "This session already has a run in progress, and this message was "
+                    f"not saved. To give it to that run, {steer}; to start a new run, "
+                    "wait for that one to end, or use another session_id."
+                ),
+                "session_id": exc.session_id,
+                "run_id": exc.run_id,
             },
         )
 

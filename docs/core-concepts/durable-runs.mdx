@@ -627,6 +627,31 @@ resume: success | Q2 revenue was 410, Q3 revenue was 455, and the change from Q2
 
 Both calls work across processes through the shared store.
 
+### A second message while a run is in progress
+
+An agent runs one thing at a time in a session. A message that arrives in a
+session whose run is still going is refused with `SessionBusyError`, and nothing of it is
+kept: no run, no history, and nothing of it reaches the run in progress. The
+error names that run, so you can give it the message:
+
+```python
+from omnicoreagent import SessionBusyError
+
+
+async def say(agent, session_id, message):
+    try:
+        return await agent.run(message, session_id=session_id)
+    except SessionBusyError as busy:
+        # Heard at the run's next step, instead of starting a second run.
+        return await agent.steer(busy.run_id, message)
+```
+
+`agent.active_run_id(session_id)` tells you beforehand: the run in progress, or
+`None`. A run waiting for a person is not in progress, so its session takes new
+messages. Other sessions are never affected. The check covers one agent object
+in one process: if several processes serve the same agent, send each session to
+one of them.
+
 ## Runs a dead process left behind
 
 Interactive runs do not self-recover when their process dies: they stay
@@ -945,6 +970,17 @@ live in the [OmniCoreAgent reference](/docs/reference/omnicoreagent):
     `get_run` and `get_run_trajectory` return `None` instead of raising. Verify
     both processes use the same `memory_router` (the default in-memory store is
     not shared) and that the record has not aged past `run_retention_days`.
+  </Accordion>
+
+  <Accordion title="SessionBusyError: Session … is busy">
+    A run is still in progress in that session, and the message was not saved:
+
+    ```text
+    SessionBusyError: Session desk is busy: run run_prime is still in progress, and this message was not saved. To give it to that run, call steer('run_prime', message). To start a new run, wait for that one to end, or use another session_id.
+    ```
+
+    See [A second message while a run is in progress](#a-second-message-while-a-run-is-in-progress).
+    Code that catches `RuntimeError` still catches it.
   </Accordion>
 
   <Accordion title="ValueError: … only a running run can be interrupted / it cannot be steered">

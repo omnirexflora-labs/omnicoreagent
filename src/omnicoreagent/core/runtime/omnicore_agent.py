@@ -30,6 +30,7 @@ from omnicoreagent.core.runs import (
     resume_cause,
     supports_run_state,
 )
+from omnicoreagent.core.sessions import SessionsInUse
 from omnicoreagent.core.metrics import COUNTERS
 from omnicoreagent.core.runtime import (
     builder,
@@ -226,6 +227,9 @@ class OmniCoreAgent:
         # Runs this process is executing now: the orphan sweep never claims
         # one of its own, whatever its heartbeat says.
         self._active_run_ids: set[str] = set()
+        # Sessions with a run in progress here: a second message is refused
+        # before anything of it is saved.
+        self._sessions_in_use = SessionsInUse()
         # Run IDs made by ``generate_run_id`` and not yet run.
         self._fresh_run_ids: set[str] = set()
         # Heartbeats of claimed orphans whose resume has not started its own.
@@ -821,10 +825,45 @@ class OmniCoreAgent:
 
         Returns:
             Dict containing response, session_id, trace_id, and run_id.
+
+        Raises:
+            SessionBusyError: this agent already has a run in progress in the
+                session. Nothing of this message is saved; ``steer`` gives it
+                to the run in progress.
         """
         if not session_id:
             session_id = self.generate_session_id()
+        run_id = run_id or self.generate_run_id()
+        with self._sessions_in_use.hold(session_id, run_id):
+            return await self._run_in_session(
+                query,
+                session_id,
+                run_id,
+                on_event,
+                tags=tags,
+                provenance=provenance,
+                _resume=_resume,
+                _resume_cause=_resume_cause,
+            )
 
+    def active_run_id(self, session_id: str) -> Optional[str]:
+        """The run this agent has in progress in a session, or None when the
+        session is free. A message for a busy session goes to ``steer``."""
+        return self._sessions_in_use.run_in(session_id)
+
+    async def _run_in_session(
+        self,
+        query: str,
+        session_id: str,
+        run_id: str,
+        on_event: Any = None,
+        *,
+        tags: Optional[List[str]] = None,
+        provenance: Optional[Dict[str, Any]] = None,
+        _resume: Optional[Dict[str, Any]] = None,
+        _resume_cause: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """``run``, once the session is this run's."""
         self._ensure_telemetry()
         now = time.monotonic()
         if now >= self._telemetry_retention_next:
@@ -839,7 +878,6 @@ class OmniCoreAgent:
             self._run_retention_next = now + RETENTION_EVERY_SECONDS
             await self._apply_run_retention(trigger="automatic")
 
-        run_id = run_id or self.generate_run_id()
         # An ID this agent just made has no record to find: no read to know it.
         # Taken out of the set so a second run with the same ID does read.
         fresh_run_id = run_id in self._fresh_run_ids
@@ -1082,25 +1120,30 @@ class OmniCoreAgent:
             if run_budgets is not None and (_resume is not None or retry_of is not None):
                 # What an earlier attempt of this run held and never committed.
                 await run_budgets.release_stale()
-            async with run_tracker.active(), active_budgets(run_budgets):
-                response = await self.agent.run(
-                    **({"on_event": emit_delta} if delivery is not None else {}),
-                    system_prompt=runtime_prompt,
-                    query=query or "",
-                    resume=_resume,
-                    llm_connection=self.llm_connection,
-                    add_message_to_history=self._store_message_with_telemetry,
-                    message_history=self._get_messages_with_telemetry,
-                    debug=self.debug,
-                    telemetry_recorder=self.telemetry_recorder,
-                    telemetry_run_header=self._telemetry_run_header(),
-                    **execution.build_agent_run_kwargs(
-                        mcp_client=self.mcp_client,
-                        local_tools=self.local_tools,
-                        session_id=session_id,
-                        sub_agents=self.sub_agents,
-                    ),
-                )
+            try:
+                async with run_tracker.active(), active_budgets(run_budgets):
+                    response = await self.agent.run(
+                        **({"on_event": emit_delta} if delivery is not None else {}),
+                        system_prompt=runtime_prompt,
+                        query=query or "",
+                        resume=_resume,
+                        llm_connection=self.llm_connection,
+                        add_message_to_history=self._store_message_with_telemetry,
+                        message_history=self._get_messages_with_telemetry,
+                        debug=self.debug,
+                        telemetry_recorder=self.telemetry_recorder,
+                        telemetry_run_header=self._telemetry_run_header(),
+                        **execution.build_agent_run_kwargs(
+                            mcp_client=self.mcp_client,
+                            local_tools=self.local_tools,
+                            session_id=session_id,
+                            sub_agents=self.sub_agents,
+                        ),
+                    )
+            finally:
+                # The answer is saved; what is left is this run's own record
+                # and trace. The next message need not wait for them.
+                self._sessions_in_use.release(session_id, run_id)
 
             formatted_response = execution.format_run_response(
                 response=response,
@@ -1619,6 +1662,7 @@ class OmniCoreAgent:
             if (
                 record.get("agent_name") != self.name
                 or run_id in self._active_run_ids
+                or self.active_run_id(record.get("session_id")) is not None
                 or record.get("surface") == "background"
                 or not lease_expired(record)
             ):
@@ -1654,6 +1698,8 @@ class OmniCoreAgent:
                     decided is None
                     or record.get("agent_name") != self.name
                     or record["run_id"] in self._active_run_ids
+                    # Its session is taken: the next sweep finds it again.
+                    or self.active_run_id(record.get("session_id")) is not None
                     or record.get("surface") == "background"
                 ):
                     continue
