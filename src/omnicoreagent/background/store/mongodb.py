@@ -50,6 +50,7 @@ from omnicoreagent.background.models import (
     BackgroundRun,
     BackgroundScheduleState,
     BackgroundTaskSpec,
+    Notice,
     OverlapPolicy,
     RunStatus,
     ScheduleType,
@@ -60,6 +61,7 @@ from omnicoreagent.background.store.base import (
     AbstractTaskStore,
     ended_before,
     goal_conflict,
+    claimed,
     goal_to_save,
 )
 
@@ -213,6 +215,7 @@ class MongoDbTaskStore(AbstractTaskStore):
         await runs.create_index([("task_id", 1), ("occurrence_id", 1)])
         await runs.create_index([("lease_expires_at", 1)])
         await self._collection("tasks").create_index([("agent_id", 1)])
+        await self._collection("notices").create_index([("due_at", 1)])
         await self._collection("goals").create_index([("status", 1)])
         await self._collection("goals").create_index([("parent_goal_id", 1)])
         await self._collection("attempts").create_index(
@@ -261,6 +264,34 @@ class MongoDbTaskStore(AbstractTaskStore):
             async for document in agents.find().sort("created_at", 1)
         ]
         return self._sorted([agent for agent in found if agent is not None])
+
+    # --- notices ----------------------------------------------------------
+
+    async def save_notice(self, notice: Notice) -> None:
+        notices = await self._ready("notices")
+        await notices.update_one(
+            {"_id": notice.key}, {"$setOnInsert": self._document(notice)}, upsert=True
+        )
+
+    async def claim_notice(self) -> Notice | None:
+        notices = await self._ready("notices")
+        while True:
+            now = _now()
+            document = await notices.find_one({"due_at": {"$lte": now}}, sort=[("due_at", 1)])
+            if document is None:
+                return None
+            before = self._model(document, Notice)
+            notice = claimed(before, now)
+            won = await notices.update_one(
+                {"_id": notice.key, "tries": before.tries}, {"$set": self._document(notice)}
+            )
+            if won.modified_count:
+                return notice
+            # Another worker claimed or deleted it first: look for the next.
+
+    async def delete_notice(self, key: str) -> None:
+        notices = await self._ready("notices")
+        await notices.delete_one({"_id": key})
 
     # --- stopped agents ---------------------------------------------------
 

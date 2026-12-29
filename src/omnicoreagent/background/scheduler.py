@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from omnicoreagent.background.attention import Attendant
 from omnicoreagent.background.event_log import BackgroundEventLog
 from omnicoreagent.background.models import (
     BackgroundRun,
@@ -38,6 +39,8 @@ class BackgroundScheduleDispatcher:
         governance_engine=None,
         emit_run: Callable[..., Awaitable[None]] | None = None,
     ) -> None:
+        # Replaced by the manager, which knows the app's function.
+        self.attendant = Attendant(None, None)
         self.task_store = task_store
         self.event_log = event_log
         self.governance_engine = governance_engine
@@ -117,6 +120,7 @@ class BackgroundScheduleDispatcher:
                             " Register the task again with replace=True to bind it "
                             "to the current policy."
                         )
+                    await self.attendant.about_pause(task.agent_id, task.task_id, reason)
                     await self.task_store.set_schedule_paused(task.task_id, True, reason=reason)
                     logger.warning(f"Background task {task.task_id!r} schedule paused. {reason}")
                     raise

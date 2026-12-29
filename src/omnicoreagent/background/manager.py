@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Callable
 from datetime import timedelta
 from typing import Any
 from uuid import uuid4
@@ -11,6 +12,7 @@ from uuid import uuid4
 from omnicoreagent.core.logging import logger
 
 from omnicoreagent.background.agent_goals import AgentGoals
+from omnicoreagent.background.attention import Attendant, Attention
 from omnicoreagent.background.agent_specs import resolve_agent, spec_from_agent
 from omnicoreagent.background.errors import (
     AgentAlreadyRegisteredError,
@@ -87,6 +89,7 @@ class BackgroundAgentManager:
         worker_id: str | None = None,
         lease_seconds: int = 30,
         run_history_days: int | None = None,
+        on_attention: Callable[[Attention], Any] | None = None,
     ) -> None:
         if run_history_days is not None and (
             isinstance(run_history_days, bool)
@@ -157,6 +160,10 @@ class BackgroundAgentManager:
         # Work that lasts longer than one run: set, read and settle goals here.
         self.goals = Goals(self)
         self._supervisor.goals = self.goals
+        # Tells the app when a person is needed. Give the function to every
+        # process that runs the manager: each saves the news it makes itself.
+        self._attendant = Attendant(self, on_attention)
+        self._supervisor.attendant = self._scheduler.attendant = self._attendant
         self._inline_execution_tasks = self._supervisor.inline_execution_tasks
         self._active_agent_tasks = self._supervisor.active_agent_tasks
         self._events = self._event_log.local_events
@@ -618,6 +625,7 @@ class BackgroundAgentManager:
         self._stop_event.clear()
         self._running = True
         self._worker_task = asyncio.create_task(self._worker_loop())
+        self._attendant.start()
 
     async def initialize(self) -> None:
         """Prepare the task store. ``start`` and the first use call it for you."""
@@ -639,6 +647,7 @@ class BackgroundAgentManager:
             except asyncio.CancelledError:
                 pass
             self._worker_task = None
+        await self._attendant.close()
         await self._cancel_active_agent_tasks()
         await self._cancel_inline_execution_tasks()
         await self._event_log.cancel_event_tasks()

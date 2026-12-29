@@ -23,6 +23,7 @@ class TaskStoreTables:
     attempts: Any
     goals: Any
     agent_stops: Any
+    notices: Any
 
 
 def build_tables(prefix: str = "") -> TaskStoreTables:
@@ -137,6 +138,16 @@ def build_tables(prefix: str = "") -> TaskStoreTables:
         Column("data", Text, nullable=False),
     )
 
+    notices = Table(
+        named("background_notices"),
+        metadata,
+        key("notice_key", primary_key=True),
+        Column("due_at", DateTime, nullable=False),
+        Column("tries", Integer, nullable=False),
+        Column("data", Text, nullable=False),
+        Index(named("background_notices_due"), "due_at"),
+    )
+
     return TaskStoreTables(
         metadata=metadata,
         agents=agents,
@@ -146,4 +157,5 @@ def build_tables(prefix: str = "") -> TaskStoreTables:
         attempts=attempts,
         goals=goals,
         agent_stops=agent_stops,
+        notices=notices,
     )

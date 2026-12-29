@@ -66,7 +66,12 @@ would. It took 83 lines of code of its own to carry one small goal safely throug
 18. **Failures are counted from the saved runs,** not in memory, so a restart doesn't start
    the count again. A resume does. A goal that keeps failing is `stopped`, not a second kind
    of pause, so there is one way to have it go on.
-19. **Names are taken as given** until a request carries a verified user. The app checks.
+19. **News is saved before the state it is about,** and checked against that state when it is
+   delivered. Saved after, a crash in between would lose it; one that turns out to be about
+   nothing is dropped.
+20. **Telling is not answering.** `on_attention` returns nothing that counts. An approval, a
+   budget and a goal each have one call that records who decided.
+21. **Names are taken as given** until a request carries a verified user. The app checks.
 
 ## What a crash can leave, and what puts it right
 

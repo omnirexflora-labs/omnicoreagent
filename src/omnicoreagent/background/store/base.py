@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from omnicoreagent.background.errors import GoalConflictError
 from omnicoreagent.background.goal_models import Goal, GoalStatus
@@ -14,6 +14,7 @@ from omnicoreagent.background.models import (
     BackgroundRun,
     BackgroundScheduleState,
     BackgroundTaskSpec,
+    Notice,
     OverlapPolicy,
     RunStatus,
     TERMINAL_RUN_STATUSES,
@@ -63,6 +64,20 @@ class AbstractTaskStore(ABC):
         raise NotImplementedError(
             f"{type(self).__name__} cannot remove old runs: it has no delete_finished_runs"
         )
+
+    # What the app is to be told. Not abstract, as goals are not.
+
+    async def save_notice(self, notice: Notice) -> None:
+        """Keep a notice; one with the same key stays as it is."""
+        raise NotImplementedError(f"{type(self).__name__} cannot keep notices")
+
+    async def claim_notice(self) -> Notice | None:
+        """The next notice that is due, for this caller only: it is not due
+        again until its claim ends (``claimed``)."""
+        return None
+
+    async def delete_notice(self, key: str) -> None:
+        raise NotImplementedError(f"{type(self).__name__} cannot keep notices")
 
     # Agents whose background work was stopped. Not abstract, as goals are not.
 
@@ -247,6 +262,18 @@ def goal_conflict(goal: Goal, expected_version: int | None) -> GoalConflictError
     if expected_version is None:
         return GoalConflictError(f"Goal {goal.goal_id} already exists")
     return GoalConflictError(f"Goal {goal.goal_id} changed since version {expected_version}")
+
+
+# How long one delivery of a notice has before it is due again, doubled with each
+# try and an hour at most.
+_NOTICE_CLAIM_SECONDS = 60
+
+
+def claimed(notice: Notice, now: datetime) -> Notice:
+    wait = min(_NOTICE_CLAIM_SECONDS * 2**notice.tries, 3600)
+    return notice.model_copy(
+        update={"due_at": now + timedelta(seconds=wait), "tries": notice.tries + 1}
+    )
 
 
 def goal_to_save(goal: Goal, expected_version: int | None) -> Goal:

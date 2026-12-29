@@ -451,6 +451,23 @@ class BackgroundAgentSpec(StrictModel):
         return self
 
 
+class Notice(StrictModel):
+    """Something to tell the app (background/attention.py), saved before the
+    state it is about and deleted once it was told."""
+
+    key: str
+    agent_id: str
+    task_id: str
+    run_id: str | None = None
+    goal_id: str | None = None
+    # The state it is about: a status, or the reason a schedule stopped.
+    state: str
+    created_at: datetime = Field(default_factory=utc_now)
+    # Nobody may deliver it before this: whoever claims it moves it on.
+    due_at: datetime = Field(default_factory=utc_now)
+    tries: int = 0
+
+
 class AgentStop(StrictModel):
     """An agent whose background work somebody stopped. Kept apart from the
     agent's spec, which every process that registers the agent writes again."""

@@ -29,6 +29,7 @@ from omnicoreagent.background import (
 )
 from omnicoreagent.background.models import (
     AttemptStatus,
+    Notice,
     ScheduleType,
     TriggerType,
     build_occurrence_id,
@@ -704,6 +705,32 @@ async def test_task_store_contract_removes_only_old_runs_that_ended(store_kind, 
         assert {run.run_id for run in await store.list_runs(task_id="done")} == {ended_yesterday}
         assert len(await store.list_attempts(ended_yesterday)) == 1
         assert await store.delete_finished_runs(now - timedelta(days=30)) == 0
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("store_kind", SHARED_CONTRACT_BACKENDS)
+async def test_task_store_contract_notices(store_kind, tmp_path):
+    """Each notice goes to one caller at a time, the oldest first, and is due
+    again later unless it was deleted."""
+    store = await create_store(store_kind, tmp_path)
+    try:
+        now = datetime.now(timezone.utc)
+        for number in range(6):
+            await store.save_notice(
+                Notice(key=f"n{number}", agent_id="agent", task_id="task", state="met",
+                       due_at=now - timedelta(seconds=60 - number))
+            )
+        await store.save_notice(Notice(key="n0", agent_id="agent", task_id="task", state="again"))
+        first = await store.claim_notice()
+        assert (first.key, first.state, first.tries) == ("n0", "met", 1)
+        assert first.due_at > now + timedelta(seconds=50)
+        claims = await asyncio.gather(*(store.claim_notice() for _ in range(9)))
+        assert sorted(item.key for item in claims if item) == ["n1", "n2", "n3", "n4", "n5"]
+        await store.delete_notice("n1")
+        await store.delete_notice("n1")
+        assert await store.claim_notice() is None
     finally:
         await store.close()
 

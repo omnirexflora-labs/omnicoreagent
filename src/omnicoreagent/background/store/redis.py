@@ -57,6 +57,7 @@ from omnicoreagent.background.models import (
     BackgroundRun,
     BackgroundScheduleState,
     BackgroundTaskSpec,
+    Notice,
     OverlapPolicy,
     RunStatus,
     ScheduleType,
@@ -67,6 +68,7 @@ from omnicoreagent.background.store.base import (
     AbstractTaskStore,
     ended_before,
     goal_conflict,
+    claimed,
     goal_to_save,
 )
 
@@ -267,6 +269,39 @@ class RedisTaskStore(AbstractTaskStore):
             if found is not None:
                 agents.append(found)
         return self._sorted(agents)
+
+    # --- notices ----------------------------------------------------------
+
+    async def save_notice(self, notice: Notice) -> None:
+        client = await self._connection()
+        async with client.pipeline(transaction=True) as pipe:
+            pipe.hsetnx(self.key("notices"), notice.key, notice.model_dump_json())
+            pipe.zadd(self.key("notices_due"), {notice.key: notice.due_at.timestamp()}, nx=True)
+            await pipe.execute()
+
+    async def claim_notice(self) -> Notice | None:
+        due, kept = self.key("notices_due"), self.key("notices")
+
+        async def work(pipe):
+            now = _now()
+            first = await pipe.zrangebyscore(due, "-inf", now.timestamp(), start=0, num=1)
+            data = await pipe.hget(kept, first[0]) if first else None
+            pipe.multi()
+            if data is None:
+                return None
+            notice = claimed(Notice.model_validate_json(data), now)
+            pipe.hset(kept, notice.key, notice.model_dump_json())
+            pipe.zadd(due, {notice.key: notice.due_at.timestamp()})
+            return notice
+
+        return await self._transaction([due], work)
+
+    async def delete_notice(self, key: str) -> None:
+        client = await self._connection()
+        async with client.pipeline(transaction=True) as pipe:
+            pipe.zrem(self.key("notices_due"), key)
+            pipe.hdel(self.key("notices"), key)
+            await pipe.execute()
 
     # --- stopped agents ---------------------------------------------------
 

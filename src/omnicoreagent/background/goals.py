@@ -71,6 +71,8 @@ CHECK_SECONDS = 30.0
 HISTORY_MESSAGES = 12
 _NOTES_SHOWN = 10
 _SAVE_RETRIES = 20
+# What the app is told of a goal (background/attention.py).
+_NEWS = {GoalStatus.WAITING, GoalStatus.MET, GoalStatus.EXPIRED}
 _AT = "%Y-%m-%d %H:%M UTC"
 _EVERY = re.compile(r"^\s*(\d+)\s*([smhdw])\s*$")
 _SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
@@ -292,7 +294,13 @@ class Goals:
         return await self._stop(goal_id, by, why, wait_seconds)
 
     async def _stop(
-        self, goal_id: str, by: str | None, why: str, wait_seconds: float = 10.0
+        self,
+        goal_id: str,
+        by: str | None,
+        why: str,
+        wait_seconds: float = 10.0,
+        *,
+        tell: bool = False,
     ) -> Goal:
         def end(goal: Goal) -> None:
             _may_judge(goal, by)
@@ -302,7 +310,9 @@ class Goals:
             goal.reason = why
             goal.closed_at = utc_now()
 
-        await self._change(goal_id, end, when={*OPEN_GOAL_STATUSES, GoalStatus.STOPPED})
+        await self._change(
+            goal_id, end, when={*OPEN_GOAL_STATUSES, GoalStatus.STOPPED}, tell=tell
+        )
         everything = [goal_id, *await self._stop_below(goal_id, "The goal above it was stopped")]
         runs = [
             run
@@ -576,7 +586,7 @@ class Goals:
     async def stop_failing(self, goal_id: str, reason: str) -> None:
         """Its runs fail one after another. ``resume`` lets it go on."""
         try:
-            await self._stop(goal_id, None, reason, wait_seconds=0)
+            await self._stop(goal_id, None, reason, wait_seconds=0, tell=True)
         except GoalClosedError:
             pass  # it is over already
 
@@ -705,10 +715,17 @@ class Goals:
             await self._due(goal.task_id, utc_now())
 
     async def _change(
-        self, goal_id: str, edit: Callable[[Goal], None], *, when: Any = OPEN_GOAL_STATUSES
+        self,
+        goal_id: str,
+        edit: Callable[[Goal], None],
+        *,
+        when: Any = OPEN_GOAL_STATUSES,
+        tell: bool = False,
     ) -> Goal:
         """Read, edit, decide and save, again if someone else saved meanwhile.
-        ``when`` holds the statuses in which this edit may be made."""
+        ``when`` holds the statuses in which this edit may be made. ``tell`` is
+        for a change that is news though its status is not (a stop is not, to
+        whoever asked for it)."""
         for _ in range(_SAVE_RETRIES):
             goal = await self.get(goal_id)
             before = goal.model_copy(deep=True)
@@ -719,9 +736,13 @@ class Goals:
                 _decide(goal)
             if goal == before:
                 return goal
+            notice = None
+            if goal.status != before.status and (tell or goal.status in _NEWS):
+                notice = await self._manager._attendant.about_goal(goal, before.version)
             try:
                 saved = await self._store.save_goal(goal, before.version)
             except GoalConflictError:
+                await self._manager._attendant.never_mind(notice)
                 await asyncio.sleep(0.01)
                 continue
             if saved.status != before.status:

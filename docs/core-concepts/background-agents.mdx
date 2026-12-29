@@ -437,6 +437,48 @@ or a goal that somebody stopped on its own, stays as it is.
 
 It covers background work. A run you start yourself with `agent.run` is yours to cancel.
 
+## Tell your app when a person is needed
+
+An agent that works by itself still needs people now and then, and they aren't watching.
+Give the manager one function, and it is called when there is something for a person:
+
+```python
+async def tell_me(item):
+    await my_chat.post(item.person or "ops", item.question)
+
+manager = BackgroundAgentManager(task_store="sql", on_attention=tell_me)
+```
+
+| `item.kind` | When | Answer it with |
+|---|---|---|
+| `approval` | A run asks to make a tool call. `item.approvals` has each `approval_id`, `tool_name` and `arguments` | [`agent.resolve_approval`](#a-run-that-waits-for-a-person) |
+| `budget` | A run needs more than its budget has left | [`agent.grant_budget`](/docs/core-concepts/budgets) or `deny_budget` |
+| `accept` | The agent claims that a [goal](/docs/core-concepts/goals) is done | `manager.goals.accept` or `reject` |
+| `goal_over` | A goal is met, ran out of time, or stopped because its runs failed | |
+| `paused` | A schedule stopped by itself, after failures or because the policy changed | `manager.resume_task` |
+
+`item.question` is text to show a person:
+
+```text
+May steward do this? invite {"email": "ada@example.com"}
+Is this done? My Lisbon trip is planned. A plan for three days: Alfama, Belem, Sintra.
+Task digest is paused. 3 runs in a row failed. The last error: the mail server did not answer
+```
+
+Every item also has `agent_id`, `task_id`, `run_id` and `goal_id`, and `person`, the one who
+judges the goal.
+
+- **It only tells.** Your function's return value answers nothing. An answer goes through the
+  calls in the table, which record who gave it.
+- **A crash loses nothing.** Each item is saved before the state it is about, and is done only
+  once your function has returned. If the process dies in between, or your function fails, it
+  is called again a minute later, then at longer and longer intervals. So one item can arrive
+  twice: `item.id` is the same both times.
+- It can be `async` or plain, and has 30 seconds. One that hangs holds up the next item, not
+  the agents.
+- Give it to every process that runs the manager: a function is code, and isn't saved.
+- Something you do yourself, like a stop, isn't news to you and isn't told.
+
 ## A run that waits for a person
 
 A background agent under [governance](/docs/core-concepts/policies) can pause

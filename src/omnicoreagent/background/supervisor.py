@@ -11,6 +11,7 @@ import inspect
 from inspect import Parameter
 from typing import Any
 
+from omnicoreagent.background.attention import Attendant
 from omnicoreagent.background.agent_specs import resolve_agent
 from omnicoreagent.background.errors import RunLeaseError, RunNotFoundError, TaskStoreError
 from omnicoreagent.core.logging import logger
@@ -92,6 +93,8 @@ class BackgroundSupervisor:
         event_log: BackgroundEventLog,
         emit_run: Callable[..., Awaitable[None]] | None = None,
     ) -> None:
+        # Replaced by the manager, which knows the app's function.
+        self.attendant = Attendant(None, None)
         self.task_store = task_store
         self.agents = agents
         self.worker_id = worker_id
@@ -347,6 +350,7 @@ class BackgroundSupervisor:
         if GOAL_KEY in task.metadata:
             await self.goals.stop_failing(task.metadata[GOAL_KEY], reason)
         else:
+            await self.attendant.about_pause(task.agent_id, task.task_id, reason)
             await self.task_store.set_schedule_paused(task.task_id, True, reason=reason)
 
     async def close_agent_run(self, run: BackgroundRun, status: RunStatus, error: str | None) -> None:
@@ -810,6 +814,7 @@ class BackgroundSupervisor:
             self.worker_id,
             running.run.lease_token,
         )
+        await self.attendant.about_run(running.run, status)
         waiting = await self.transition_or_cancel(
             run=running.run,
             attempt=running.attempt,

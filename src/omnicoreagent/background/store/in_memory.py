@@ -24,6 +24,7 @@ from omnicoreagent.background.models import (
     BackgroundRun,
     BackgroundScheduleState,
     BackgroundTaskSpec,
+    Notice,
     OverlapPolicy,
     RunStatus,
     ScheduleType,
@@ -35,6 +36,7 @@ from omnicoreagent.background.store.base import (
     AbstractTaskStore,
     ended_before,
     goal_conflict,
+    claimed,
     goal_to_save,
 )
 
@@ -88,6 +90,7 @@ class InMemoryTaskStore(AbstractTaskStore):
         self._cancel_requested: set[str] = set()
         self._goals: dict[str, Goal] = {}
         self._agent_stops: dict[str, AgentStop] = {}
+        self._notices: dict[str, Notice] = {}
         self._closed = False
 
     async def initialize(self) -> None:
@@ -112,6 +115,24 @@ class InMemoryTaskStore(AbstractTaskStore):
     async def list_agents(self) -> list[BackgroundAgentSpec]:
         async with self._lock:
             return [_copy_model(agent) for agent in self._sorted(self._agents.values())]
+
+    async def save_notice(self, notice: Notice) -> None:
+        async with self._lock:
+            self._notices.setdefault(notice.key, _copy_model(notice))
+
+    async def claim_notice(self) -> Notice | None:
+        async with self._lock:
+            now = _now()
+            due = [notice for notice in self._notices.values() if notice.due_at <= now]
+            if not due:
+                return None
+            notice = claimed(min(due, key=lambda item: item.due_at), now)
+            self._notices[notice.key] = notice
+            return _copy_model(notice)
+
+    async def delete_notice(self, key: str) -> None:
+        async with self._lock:
+            self._notices.pop(key, None)
 
     async def save_agent_stop(self, stop: AgentStop) -> None:
         async with self._lock:

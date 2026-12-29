@@ -56,6 +56,7 @@ from omnicoreagent.background.models import (
     BackgroundRun,
     BackgroundScheduleState,
     BackgroundTaskSpec,
+    Notice,
     OverlapPolicy,
     RunStatus,
     ScheduleType,
@@ -66,6 +67,7 @@ from omnicoreagent.background.store.base import (
     AbstractTaskStore,
     ended_before,
     goal_conflict,
+    claimed,
     goal_to_save,
 )
 from omnicoreagent.core.sql_schema import create_tables
@@ -373,6 +375,61 @@ class SqlTaskStore(AbstractTaskStore):
         with self._connection() as connection:
             rows = connection.execute(agents.select().order_by(agents.c.created_at)).all()
         return [self._model(BackgroundAgentSpec, row) for row in rows]
+
+    # --- notices ----------------------------------------------------------
+
+    async def save_notice(self, notice: Notice) -> None:
+        await self._call(self._save_notice, notice)
+
+    @staticmethod
+    def _notice_row(notice: Notice) -> dict[str, Any]:
+        return {
+            "notice_key": notice.key,
+            "due_at": _naive(notice.due_at),
+            "tries": notice.tries,
+            "data": notice.model_dump_json(),
+        }
+
+    def _save_notice(self, notice: Notice) -> None:
+        from sqlalchemy.exc import IntegrityError
+
+        try:
+            with self._transaction() as connection:
+                connection.execute(self._tables.notices.insert().values(**self._notice_row(notice)))
+        except IntegrityError:
+            pass  # kept already
+
+    async def claim_notice(self) -> Notice | None:
+        return await self._call(self._claim_notice)
+
+    def _claim_notice(self) -> Notice | None:
+        notices = self._tables.notices
+        while True:
+            now = _now()
+            due = notices.select().where(notices.c.due_at <= _naive(now)).order_by(notices.c.due_at)
+            with self._connection() as connection:
+                row = connection.execute(due.limit(1)).first()
+            if row is None:
+                return None
+            before = self._model(Notice, row)
+            notice = claimed(before, now)
+            with self._transaction() as connection:
+                won = connection.execute(
+                    notices.update()
+                    .where(notices.c.notice_key == notice.key, notices.c.tries == before.tries)
+                    .values(**self._notice_row(notice))
+                )
+            if won.rowcount:
+                return notice
+            # Another worker claimed or deleted it first: look for the next.
+
+    async def delete_notice(self, key: str) -> None:
+        await self._call(self._delete_notice, key)
+
+    def _delete_notice(self, key: str) -> None:
+        notices = self._tables.notices
+        with self._transaction() as connection:
+            connection.execute(notices.delete().where(notices.c.notice_key == key))
 
     # --- stopped agents ---------------------------------------------------
 

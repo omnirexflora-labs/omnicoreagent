@@ -16,8 +16,10 @@ from omnicoreagent.background.models import (
     BackgroundRun,
     BackgroundScheduleState,
     BackgroundTaskSpec,
+    Notice,
     OverlapPolicy,
     RunStatus,
+    utc_now,
 )
 from omnicoreagent.background.store.in_memory import InMemoryTaskStore
 
@@ -43,6 +45,17 @@ class SerializedTaskStore(InMemoryTaskStore):
 
     async def list_agents(self) -> list[BackgroundAgentSpec]:
         return await self._read(lambda: InMemoryTaskStore.list_agents(self))
+
+    async def save_notice(self, notice: Notice) -> None:
+        await self._mutate(lambda: InMemoryTaskStore.save_notice(self, notice))
+
+    async def claim_notice(self) -> Notice | None:
+        if not await self._read(lambda: _anything_due(self)):
+            return None  # asked twice a second: only a claim writes
+        return await self._mutate(lambda: InMemoryTaskStore.claim_notice(self))
+
+    async def delete_notice(self, key: str) -> None:
+        await self._mutate(lambda: InMemoryTaskStore.delete_notice(self, key))
 
     async def save_agent_stop(self, stop: AgentStop) -> None:
         await self._mutate(lambda: InMemoryTaskStore.save_agent_stop(self, stop))
@@ -322,6 +335,10 @@ class SerializedTaskStore(InMemoryTaskStore):
                 key: BackgroundAttempt.model_validate(value)
                 for key, value in snapshot.get("attempts", {}).items()
             }
+            self._notices = {
+                key: Notice.model_validate(value)
+                for key, value in snapshot.get("notices", {}).items()
+            }
             self._agent_stops = {
                 key: AgentStop.model_validate(value)
                 for key, value in snapshot.get("agent_stops", {}).items()
@@ -347,6 +364,9 @@ class SerializedTaskStore(InMemoryTaskStore):
                     key: value.model_dump(mode="json")
                     for key, value in self._schedule_states.items()
                 },
+                "notices": {
+                    key: value.model_dump(mode="json") for key, value in self._notices.items()
+                },
                 "agent_stops": {
                     key: value.model_dump(mode="json")
                     for key, value in self._agent_stops.items()
@@ -365,3 +385,8 @@ class SerializedTaskStore(InMemoryTaskStore):
                 },
                 "cancel_requested": sorted(self._cancel_requested),
             }
+
+
+async def _anything_due(store: InMemoryTaskStore) -> bool:
+    now = utc_now()
+    return any(notice.due_at <= now for notice in store._notices.values())
