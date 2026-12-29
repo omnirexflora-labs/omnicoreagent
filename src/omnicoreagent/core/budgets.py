@@ -168,9 +168,17 @@ class BudgetLedger:
     contract in ``AbstractMemoryStore``.
     """
 
-    def __init__(self, store: Any) -> None:
+    def __init__(self, store: Any, goals: BudgetLedger | None = None) -> None:
         self.store = store
+        # Where the counters of goals are kept, for a sub-agent with a memory
+        # store of its own: a goal has one budget, with the agent it belongs to.
+        self._goals = None if goals is None or goals.store is store else goals
         self.enabled = supports_budgets(store)
+
+    def _of(self, key: str) -> Any:
+        if self._goals is not None and key.startswith(f"{BudgetScope.GOAL.value}:"):
+            return self._goals._of(key)
+        return self.store
 
     async def usage(self, key: str) -> dict[str, float]:
         """What has been spent against this budget."""
@@ -311,7 +319,11 @@ class BudgetLedger:
     @property
     def batches(self) -> bool:
         """Whether the store applies several keys' changes as one step."""
-        return self.enabled and bool(getattr(self.store, "batches_budget_changes", False))
+        return (
+            self.enabled
+            and self._goals is None
+            and bool(getattr(self.store, "batches_budget_changes", False))
+        )
 
     async def apply_many(self, changes: list[tuple[str, dict]]) -> list[dict[str, Any]]:
         """Apply the changes of one call, one per key, in as few store calls as
@@ -390,7 +402,7 @@ class BudgetLedger:
         if not self.enabled:
             return []
         try:
-            return list(await self.store.get_budget_grant_history(key))
+            return list(await self._of(key).get_budget_grant_history(key))
         except Exception as exc:
             if not self._is_unsupported(exc):
                 raise
@@ -429,7 +441,7 @@ class BudgetLedger:
         if not self.enabled:
             return
         try:
-            await self.store.delete_budget_state(key)
+            await self._of(key).delete_budget_state(key)
         except Exception as exc:
             if not self._is_unsupported(exc):
                 raise
@@ -447,7 +459,7 @@ class BudgetLedger:
         if not self.enabled:
             return {}
         try:
-            return await self.store.get_budget_state(key) or {}
+            return await self._of(key).get_budget_state(key) or {}
         except Exception as exc:
             if not self._is_unsupported(exc):
                 raise
@@ -468,7 +480,7 @@ class BudgetLedger:
         if not self.enabled:
             return None
         try:
-            return await self.store.apply_budget_change(key, change)
+            return await self._of(key).apply_budget_change(key, change)
         except Exception as exc:
             if self._is_unsupported(exc):
                 return None

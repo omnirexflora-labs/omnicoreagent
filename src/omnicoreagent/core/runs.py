@@ -219,6 +219,13 @@ class RunTracker:
             "agent_version": agent_version,
             # Who the run is for. A worker's is its lead's.
             "user_id": lead.record.get("user_id") if lead is not None else None,
+            # And what the goals its lead works on may still spend. A named
+            # sub-agent spent as it liked: 13 model calls under a limit of 3.
+            **(
+                {"goal_budgets": lead.record["goal_budgets"]}
+                if lead is not None and lead.record.get("goal_budgets")
+                else {}
+            ),
             "status": "running",
             "step": 0,
             # What the user asked, kept on the record from its first save, so a

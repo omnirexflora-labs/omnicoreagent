@@ -115,7 +115,7 @@ class Messages:
         if not getattr(agent, "_initialized", True):
             await agent.initialize()  # which is what builds the guardrail
         message.checked = True
-        return not _safe(agent, message.text)
+        return not is_safe(agent, message.text)
 
     async def _deliver(
         self, task: BackgroundTaskSpec, goal: Goal | None, said: dict[str, Any]
@@ -237,7 +237,7 @@ class RunMessages:
         store = self._messages._store
         taken = []
         for message in await self._messages._unread(self._run.task_id, self._run.run_id):
-            if not message.checked and not _safe(self._agent, message.text):
+            if not message.checked and not is_safe(self._agent, message.text):
                 logger.warning(f"Message {message.message_id} was refused by the prompt-injection check")
                 await store.mark_message_read(message.message_id)
                 continue
@@ -259,7 +259,8 @@ class RunMessages:
             await self._messages._store.mark_message_read(message_id)
 
 
-def _safe(agent: Any, text: str) -> bool:
+def is_safe(agent: Any, text: str) -> bool:
+    """What the agent's own injection check says of a text it is about to read."""
     guardrail = getattr(agent, "guardrail", None)
     return guardrail is None or guardrail.check(text).is_safe
 

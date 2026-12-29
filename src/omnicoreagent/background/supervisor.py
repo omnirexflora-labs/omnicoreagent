@@ -29,6 +29,7 @@ from omnicoreagent.background.models import (
     WAITING_RUN_STATUSES,
     utc_now,
 )
+from omnicoreagent.background.messages import is_safe
 from omnicoreagent.background.recovery import BackgroundRunRecovery
 from omnicoreagent.background.between_runs import BetweenRuns, remembers
 from omnicoreagent.background.failures import PAUSE_KEY, failed_in_a_row, why_paused
@@ -73,6 +74,9 @@ from omnicoreagent.governance.snapshots import (
 ANOTHER_WORKER_SECONDS = 30.0
 # How long a cancel waits for a run that a client resumed in this process.
 CLIENT_ENDS_SECONDS = 5.0
+# In place of what an earlier run wrote, when the agent's injection check finds
+# an instruction in it: a hostile email that it quoted, for one.
+LEFT_OUT = "(left out: it reads like an instruction)"
 
 
 @dataclass(slots=True)
@@ -740,7 +744,13 @@ class BackgroundSupervisor:
             await self.mark_terminal(running.run, RunStatus.CANCELLED, "cancelled")
             return _ATTEMPT_ALREADY_TERMINAL
         work, note = await self.work_for(running.run, running.task, running.agent)
-        query = build_run_context(running.run, note)
+
+        def shown(text: str) -> str:
+            return text if is_safe(running.agent, text) else LEFT_OUT
+
+        query = build_run_context(running.run, note and note(said=shown))
+        if note is not None:
+            work.asked = build_run_context(running.run, note(said=lambda text: ""))
         agent_task = asyncio.create_task(
             self.run_agent_with_run_context(
                 agent=running.agent,
@@ -764,8 +774,9 @@ class BackgroundSupervisor:
 
     async def work_for(
         self, run: BackgroundRun, task: BackgroundTaskSpec, agent: Any
-    ) -> tuple[WorkContext, str | None]:
-        """What a run is handed besides its question, and its wake-up note."""
+    ) -> tuple[WorkContext, Callable[..., str] | None]:
+        """What a run is handed besides its question, and what writes its
+        wake-up note."""
         work, note = None, None
         if GOAL_KEY in run.metadata:
             work, note = await self.prepare_goal_run(run, agent)
@@ -815,7 +826,9 @@ class BackgroundSupervisor:
         store = getattr(agent, "memory_router", None)
         return await unsettled_calls(record, store, keep_refusals=keep_refusals)
 
-    async def prepare_goal_run(self, run: BackgroundRun, agent: Any) -> tuple[WorkContext, str]:
+    async def prepare_goal_run(
+        self, run: BackgroundRun, agent: Any
+    ) -> tuple[WorkContext, Callable[..., str]]:
         goal = await self.goals._saved(run.metadata[GOAL_KEY])
         work, note = await self.between_runs.prepare(
             run, agent, keep_refusals=True, last_known=goal.lost
@@ -824,7 +837,7 @@ class BackgroundSupervisor:
         work.budgets = await self.goals.budgets_of(goal)
         work.history_messages = HISTORY_MESSAGES
         work.user_id = goal.judge if goal.judge != DEVELOPER else None
-        return work, f"{note}\n\n{goal_brief(goal)}"
+        return work, lambda said: f"{note(said=said)}\n\n{goal_brief(goal, said=said)}"
 
     async def close_goal_run(self, run_id: str) -> None:
         """A goal's run ended for good: its goal is brought up to date. If the

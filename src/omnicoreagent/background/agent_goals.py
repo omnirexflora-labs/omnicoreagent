@@ -57,6 +57,8 @@ class AgentGoalTools:
         self._origin = origin
         self._above = above
         self._in_background = in_background
+        # Whether this run has heard which of its goals somebody stopped.
+        self._told = False
 
     async def create_goal(
         self,
@@ -67,6 +69,15 @@ class AgentGoalTools:
     ) -> dict[str, Any]:
         run = current_run()
         run_id = run.run_id if run is not None else self._origin
+        stopped = [] if self._told else await self._goals._stopped_by_others(self._agent_id, self._origin)
+        self._told = True
+        if stopped and outcome.strip().casefold() not in {item.outcome.casefold() for item in stopped}:
+            # Once in a run: the same goal in other words can't be told from new work.
+            raise ValueError(
+                "Nothing is set yet. Goals you set before were stopped: "
+                + "; ".join(f'"{item.outcome}" ({item.reason})' for item in stopped[-5:])
+                + ". If this one is for the same, leave it. If it is for something else, set it again"
+            )
         goal = await self._goals._create_by_agent(
             # Asked again after a crash, the same request is the same goal.
             f"goal_{hashlib.sha256(f'{run_id}|{outcome.strip()}'.encode()).hexdigest()[:12]}",

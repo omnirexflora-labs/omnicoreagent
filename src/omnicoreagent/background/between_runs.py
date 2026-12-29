@@ -12,6 +12,7 @@ upgrade changes no prompt and starts asking nobody.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from functools import partial
 from datetime import datetime, timedelta
 import json
 from typing import Any
@@ -72,8 +73,9 @@ class BetweenRuns:
         *,
         keep_refusals: bool = False,
         last_known: list[dict[str, Any]] | None = None,
-    ) -> tuple[WorkContext, str]:
-        """The work context and the wake-up note of a run about to start.
+    ) -> tuple[WorkContext, Callable[..., str]]:
+        """The work context of a run about to start, and what writes its wake-up
+        note (``wake_up_note``, which needs only ``said``).
         ``last_known`` stands in when no earlier run has a record any more."""
         earlier = await self._earlier_runs(run)
         left_open = await self._left_open(
@@ -82,13 +84,18 @@ class BetweenRuns:
         if left_open is None:
             left_open = [dict(call) for call in last_known or []]
         await ask_the_checks(left_open, getattr(agent, "local_tools", None))
-        note = wake_up_note(
+        note = partial(
+            wake_up_note,
             run,
             earlier[0] if earlier else None,
             [call for call in left_open if call.get("happened") is not None or not settled(call)],
         )
         # One that did not happen is no repeat of anything: the run may do it.
-        carried = [call for call in left_open if call.pop("happened", None) is not False]
+        carried = [
+            {key: value for key, value in call.items() if key != "happened"}
+            for call in left_open
+            if call.get("happened") is not False
+        ]
         return WorkContext(carried=carried), note
 
     async def _earlier_runs(self, run: BackgroundRun) -> list[BackgroundRun]:
@@ -155,19 +162,21 @@ def wake_up_note(
     previous: BackgroundRun | None,
     left_open: list[dict[str, Any]],
     now: datetime | None = None,
+    said: Callable[[str], str] = str,
 ) -> str:
-    """Why this run started, how late, how the last one ended, and what it left."""
+    """Why this run started, how late, how the last one ended, and what it left.
+    ``said`` has the last word on what earlier runs wrote themselves."""
     now = now or utc_now()
     lines = [
         "Wake-up note:",
         f"- It is {_time(now)}. {_why(run, now)}",
-        f"- {_how_it_ended(previous)}",
+        f"- {_how_it_ended(previous, said)}",
     ]
     if left_open:
         lines.append(
             "- These calls of an earlier run were cut off before their result was saved:"
         )
-        lines += [f"  - {_lost(call)}" for call in left_open]
+        lines += [f"  - {_lost(call, said)}" for call in left_open]
     return "\n".join(lines)
 
 
@@ -187,27 +196,27 @@ def _why(run: BackgroundRun, now: datetime) -> str:
     return f"Your schedule started this run, due at {_time(run.due_at)}: it is {_for_how_long(late)} late."
 
 
-def _how_it_ended(previous: BackgroundRun | None) -> str:
+def _how_it_ended(previous: BackgroundRun | None, said: Callable[[str], str]) -> str:
     if previous is None:
         return "This is the first run of this task."
     when = _time(previous.finished_at or previous.triggered_at)
     if previous.status == RunStatus.COMPLETED:
-        answer = _short(previous.result_preview)
+        answer = said(_short(previous.result_preview))
         return f"The last run completed at {when}." + (f" Its answer: {answer}" if answer else "")
     how = {
         RunStatus.FAILED: "failed",
         RunStatus.TIMEOUT: "ran out of time",
         RunStatus.CANCELLED: "was cancelled",
     }[previous.status]
-    error = _short(previous.error)
+    error = said(_short(previous.error))
     # "cancelled: cancelled" says nothing.
     why = f": {error}" if error and error != "cancelled" else ""
     return f"The last run {how} at {when}{why}{'' if why.endswith('.') else '.'}"
 
 
-def _lost(call: dict[str, Any]) -> str:
+def _lost(call: dict[str, Any], said: Callable[[str], str]) -> str:
     arguments = call.get("arguments")
-    shown = "" if arguments is None else f" {_short(json.dumps(arguments, default=str))}"
+    shown = "" if arguments is None else f" {said(_short(json.dumps(arguments, default=str)))}"
     outcome = {
         True: "it did happen. Do not do it again.",
         False: "it did not happen.",

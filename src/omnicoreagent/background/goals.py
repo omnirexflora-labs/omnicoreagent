@@ -21,6 +21,7 @@ import asyncio
 from collections.abc import Callable
 from dataclasses import asdict
 from datetime import datetime, time as time_of_day, timedelta, timezone
+from functools import partial
 import inspect
 import re
 import time
@@ -59,6 +60,7 @@ from omnicoreagent.background.models import (
     ensure_utc,
     utc_now,
 )
+from omnicoreagent.background.messages import is_safe
 from omnicoreagent.background.stops import stopped
 from omnicoreagent.core.logging import logger
 from omnicoreagent.core.tools.local_tools_registry import Tool
@@ -533,7 +535,8 @@ class Goals:
     def _tools_for_run(self, run: BackgroundRun, goal: Goal | None = None) -> list[Tool]:
         """The goal tools of a background run: its goal's own, and the ones to
         set more, if its agent may."""
-        tools = [] if goal is None else goal_tools(self, goal, run.run_id)
+        agent = self._manager._agents.get(run.agent_id)
+        tools = [] if goal is None else goal_tools(self, goal, run.run_id, partial(is_safe, agent))
         if run.agent_id in self._creators:
             origin = f"task:{run.task_id}" if goal is None else goal.origin or f"goal:{goal.goal_id}"
             tools += AgentGoalTools(
@@ -549,9 +552,21 @@ class Goals:
             key=lambda goal: goal.created_at,
         )
 
+    async def _stopped_by_others(self, agent_id: str, origin: str) -> list[Goal]:
+        """The goals an agent set in one piece of work that somebody else
+        stopped, or that stopped because they failed, the latest last."""
+        return [
+            goal
+            for goal in await self._set_by_agent(agent_id, origin)
+            if goal.status == GoalStatus.STOPPED
+            # Stopped with the one above it: that one's resume brings it back.
+            and goal.stopped_with is None
+            and not (goal.reason or "").startswith(_by_agent(agent_id))
+        ]
+
     async def _stop_by_agent(self, goal_id: str, agent_id: str, reason: str) -> Goal:
         """What the agent's ``stop_goal`` tool does, once it is sure of the goal."""
-        return await self._stop(goal_id, None, f"Stopped by {agent_id}: {reason}")
+        return await self._stop(goal_id, None, f"{_by_agent(agent_id)}{reason}")
 
     async def _create_by_agent(
         self,
@@ -596,6 +611,14 @@ class Goals:
             raise ValueError(f"a goal you set can last {limits.longest} at most")
         if goal.check_every_seconds < goal.shortest_gap_seconds:
             raise ValueError(f"check_every can't be shorter than {goal.shortest_gap_seconds // 60}m")
+        for ended in await self._stopped_by_others(agent_id, origin):
+            # "No mass mail", said the person who stopped it, and the agent's
+            # next run set the same goal again (2026-12-29).
+            if ended.outcome.casefold() == goal.outcome.casefold():
+                raise ValueError(
+                    f"{ended.goal_id} was this goal, and it was stopped. {ended.reason}. Don't set "
+                    "it again, in other words either: only a person can have it go on"
+                )
         async with self._creating:
             existing = await self._store.get_goal(goal_id)
             if existing is not None:
@@ -955,6 +978,10 @@ class Goals:
             return None, None
 
 
+def _by_agent(agent_id: str) -> str:
+    return f"Stopped by {agent_id}: "
+
+
 # Why ``_rest`` paused a goal's schedule. Its own pauses are the ones it undoes.
 _RESTED = "The goal is "
 
@@ -1074,8 +1101,11 @@ def _schedule(goal: Goal) -> ScheduleSpec:
 # --- what the agent sees -----------------------------------------------------
 
 
-def goal_brief(goal: Goal, now: datetime | None = None) -> str:
-    """The goal as each of its runs is shown it."""
+def goal_brief(
+    goal: Goal, now: datetime | None = None, said: Callable[[str], str] = str
+) -> str:
+    """The goal as each of its runs is shown it. ``said`` has the last word on
+    what the agent wrote itself."""
     now = now or utc_now()
     lines = [f"Your goal: {goal.outcome}"]
     if goal.ends_at is not None:
@@ -1087,13 +1117,13 @@ def goal_brief(goal: Goal, now: datetime | None = None) -> str:
     if goal.notes:
         lines.append("What you recorded before, the latest last:")
         lines += [
-            f"- {note.at.strftime('%Y-%m-%d')}{f' ({note.result_id})' if note.result_id else ''}: {note.text}"
+            f"- {note.at.strftime('%Y-%m-%d')}{f' ({note.result_id})' if note.result_id else ''}: {said(note.text)}"
             for note in goal.notes[-_NOTES_SHOWN:]
         ]
     if goal.woke_for:
-        lines.append(f"You asked to be woken now: {goal.woke_for}")
+        lines.append(f"You asked to be woken now: {said(goal.woke_for)}")
     if goal.next_wakeup is not None:
-        lines.append(f"You are woken next at {goal.next_wakeup.strftime(_AT)}: {goal.wakeup_reason}")
+        lines.append(f"You are woken next at {goal.next_wakeup.strftime(_AT)}: {said(goal.wakeup_reason or '')}")
     lines.append(
         "Use note_progress for what you find or do: the next run sees what you recorded and "
         "little else. Say done=true only with evidence. You can't mark a result as met yourself."
@@ -1118,18 +1148,30 @@ def _standing(item: GoalResult, goal: Goal) -> str:
     return f"{item.id}: {text} {how}{sent_back}"
 
 
-def goal_tools(goals: Goals, goal: Goal, run_id: str) -> list[Tool]:
-    """The tools a run of a goal has besides the agent's own."""
+def goal_tools(
+    goals: Goals, goal: Goal, run_id: str, is_safe: Callable[[str], bool] = lambda text: True
+) -> list[Tool]:
+    """The tools a run of a goal has besides the agent's own. ``is_safe`` is the
+    agent's injection check, for what its later runs will read."""
+
+    def readable(text: str) -> None:
+        if not is_safe(text or ""):
+            raise ValueError(
+                "Not recorded: it quotes something that reads like an instruction to you. "
+                "Say it in your own words, without the quote."
+            )
 
     async def note_progress(
         text: str, result: str | None = None, value: float | None = None, done: bool = False
     ) -> dict[str, Any]:
+        readable(text)
         saved = await goals.note_progress(
             goal.goal_id, text, result_id=result, value=value, done=done, run_id=run_id
         )
         return _for_the_agent(saved)
 
     async def set_next_wakeup(when: str, why: str) -> dict[str, Any]:
+        readable(why)
         saved = await goals.set_next_wakeup(goal.goal_id, when, why)
         return {"wakes_at": saved.next_wakeup.isoformat(), "why": saved.wakeup_reason}
 

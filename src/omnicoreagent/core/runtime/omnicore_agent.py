@@ -16,6 +16,7 @@ from omnicoreagent.core.budgets import (
     RunAwaitingBudget,
     RunBudgets,
     active_budgets,
+    current_budgets,
 )
 from omnicoreagent.core.runs import (
     ClaimHeartbeat,
@@ -1115,7 +1116,7 @@ class OmniCoreAgent:
 
             blocked_response = None if _resume is not None else await execution.blocked_guardrail_response(
                 guardrail=self.guardrail,
-                query=query,
+                query=query if work is None or work.asked is None else work.asked,
                 session_id=session_id,
                 agent_name=self.name,
                 telemetry_recorder=self.telemetry_recorder,
@@ -1168,6 +1169,7 @@ class OmniCoreAgent:
                 session_id=session_id,
                 resumed=_resume,
                 goals=run_tracker.record.get("goal_budgets"),
+                lead=current_budgets(),
             )
             if run_budgets is not None and (_resume is not None or retry_of is not None):
                 # What an earlier attempt of this run held and never committed.
@@ -2460,8 +2462,20 @@ class OmniCoreAgent:
             raise LookupError(f"Run {run_id} is not waiting for a budget decision")
         request = pending[-1]
         given = float(request["shortfall"] if amount is None else amount)
+        delegated = request.get("delegated") or []
+
+        def store_of(waiting: dict[str, Any]) -> Any:
+            # A named sub-agent may keep its runs in a store of its own.
+            child = next(
+                (c for c in self.sub_agents or [] if getattr(c, "name", None) == waiting.get("name")),
+                None,
+            )
+            return getattr(child, "memory_router", None) or self.memory_router
+
         if granted:
-            await BudgetLedger(self.memory_router).grant(
+            # A goal's counter is here; a sub-agent's own budget is with it.
+            theirs = delegated and request["scope"] != "goal"
+            await BudgetLedger(store_of(delegated[0]) if theirs else self.memory_router).grant(
                 request["key"],
                 request["meter"],
                 given,
@@ -2485,9 +2499,8 @@ class OmniCoreAgent:
         # The decision is recorded on the run; the run's own trace records it
         # when it continues, as an approval's decision is.
         await update_from_outside(self.memory_router, run_id, decide)
-        for waiting in request.get("delegated") or []:
-            # The request was workers', mirrored here: the decision is theirs
-            # too, and the grant is already on the ledger they share.
+        for waiting in delegated:
+            # The request was workers', mirrored here: the decision is theirs too.
             def decide_child(stored: dict[str, Any], child_request_id=waiting.get("request_id")) -> None:
                 for item in stored.get("budget_requests", []):
                     if item["request_id"] == child_request_id:
@@ -2498,7 +2511,7 @@ class OmniCoreAgent:
                             amount=given if granted else 0.0,
                         )
 
-            await update_from_outside(self.memory_router, waiting["run_id"], decide_child)
+            await update_from_outside(store_of(waiting), waiting["run_id"], decide_child)
         return {
             "run_id": run_id,
             "request_id": request["request_id"],
@@ -2583,6 +2596,7 @@ class OmniCoreAgent:
         session_id: str | None,
         resumed: dict | None = None,
         goals: list[dict] | None = None,
+        lead: Any = None,
     ):
         """The budgets covering this run, or nothing when none are set."""
         engine = getattr(getattr(self, "agent", None), "governance_engine", None)
@@ -2596,7 +2610,7 @@ class OmniCoreAgent:
             if request.get("status") == "denied"
         }
         return RunBudgets(
-            BudgetLedger(self.memory_router),
+            BudgetLedger(self.memory_router, lead.ledger if goals and lead is not None else None),
             budgets,
             run_id=run_id,
             session_id=session_id,
