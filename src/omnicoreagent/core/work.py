@@ -36,6 +36,8 @@ class WorkContext:
     # Messages sent to this work, taken at each step boundary: ``take()`` gives
     # them, and ``arrived(ids)`` says that the run's record has them.
     messages: Any = None
+    # Who the work is for, when that is a person: the one a goal answers to.
+    user_id: str | None = None
 
 
 _handed_over: ContextVar[WorkContext | None] = ContextVar(

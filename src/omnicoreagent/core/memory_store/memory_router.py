@@ -173,6 +173,18 @@ class MemoryRouter:
     ) -> list[dict]:
         return await self.memory_store.list_run_states(session_id, status, limit)
 
+    async def claim_session(self, session_id: str, user_id: str) -> str:
+        return await self.memory_store.claim_session(session_id, user_id)
+
+    async def get_session(self, session_id: str) -> dict | None:
+        return await self.memory_store.get_session(session_id)
+
+    async def list_sessions(self, user_id: str, limit: int = 100) -> list[dict]:
+        return await self.memory_store.list_sessions(user_id, limit)
+
+    async def delete_session(self, session_id: str) -> None:
+        await self.memory_store.delete_session(session_id)
+
     async def delete_finished_run_states(self, *, before: str, statuses: tuple[str, ...]) -> int:
         return await self.memory_store.delete_finished_run_states(before=before, statuses=statuses)
 

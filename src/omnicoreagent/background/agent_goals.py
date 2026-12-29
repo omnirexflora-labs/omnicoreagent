@@ -178,5 +178,8 @@ def _shown(goal: Goal) -> dict[str, Any]:
 
 def answers_to(above: Goal | None) -> str:
     """Who judges a goal the agent set. Never the agent: whoever judges the goal
-    it came from, or your code."""
-    return above.judge if above is not None else DEVELOPER
+    it came from, the user of the conversation, or your code."""
+    if above is not None:
+        return above.judge
+    run = current_run()
+    return (run.record.get("user_id") if run is not None else None) or DEVELOPER

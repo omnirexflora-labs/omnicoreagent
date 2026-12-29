@@ -78,7 +78,12 @@ would. It took 83 lines of code of its own to carry one small goal safely throug
    Otherwise an email that an agent forwards to itself could.
 23. **No message queue-jumps.** The design had runs started by a person go first. That needs a new
    column on every store's runs table, so `workers=` does the job instead.
-24. **Names are taken as given** until a request carries a verified user. The app checks.
+24. **A session belongs to the first user who uses it.** The runtime keeps the pair and nothing
+   else about the person (the maintainer, 2026-12-29: managing each user's memory would turn a
+   runtime into an application).
+25. **Tools read the user from the run** (`run_context()`), never from an argument the model
+   fills in.
+26. **Names are taken as given** in Python: there your own code is asking. The app checks.
 
 ## What a crash can leave, and what puts it right
 

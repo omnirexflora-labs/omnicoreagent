@@ -1,4 +1,4 @@
-"""One run at a time in a session: who has it, and what a second message is told."""
+"""Who a session belongs to, and one run at a time in it."""
 
 from __future__ import annotations
 
@@ -24,6 +24,22 @@ class SessionBusyError(RuntimeError):
             f"not saved. To give it to that run, call {steer}. To start a new run, "
             "wait for that one to end, or use another session_id."
         )
+
+
+class NotYourSessionError(PermissionError):
+    """A user asked for a session that belongs to somebody else. Nothing ran and
+    nothing was saved. It doesn't say whose it is."""
+
+    def __init__(self, session_id: str, user_id: str):
+        self.session_id = session_id
+        self.user_id = user_id
+        super().__init__(f"Session {session_id} does not belong to {user_id}")
+
+
+def check_user_id(user_id: str) -> str:
+    if not isinstance(user_id, str) or not user_id.strip():
+        raise ValueError("user_id must be a non-empty string")
+    return user_id
 
 
 class SessionsInUse:

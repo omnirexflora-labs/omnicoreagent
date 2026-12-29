@@ -78,10 +78,15 @@ class MongoDb(AbstractMemoryStore):
             ]
             await self.collection.create_indexes(message_indexes)
             self.run_states = self.db[f"{collection_name}_run_states"]
+            self.session_owners = self.db[f"{collection_name}_session_owners"]
             self.budget_states = self.db[f"{collection_name}_budget_states"]
             self.budgets = self.db[f"{collection_name}_budgets"]
             await self.run_states.create_indexes(
                 [IndexModel([("session_id", 1)]), IndexModel([("status", 1)])]
+            )
+
+            await self.session_owners.create_indexes(
+                [IndexModel([("user_id", 1), ("last_active_at", -1)])]
             )
 
             self._initialized = True
@@ -330,6 +335,39 @@ class MongoDb(AbstractMemoryStore):
             document.pop("_id", None)
             records.append(document)
         return records
+
+    async def claim_session(self, session_id: str, user_id: str) -> str:
+        await self._ensure_connected()
+        now = utc_now_str()
+        try:
+            # An owner's own session matches and is updated; a free one is
+            # inserted; anyone else's has the _id already, and is refused.
+            await self.session_owners.update_one(
+                {"_id": session_id, "user_id": user_id},
+                {"$set": {"last_active_at": now}, "$setOnInsert": {"created_at": now}},
+                upsert=True,
+            )
+            return user_id
+        except errors.DuplicateKeyError:
+            return (await self.session_owners.find_one({"_id": session_id}))["user_id"]
+
+    async def get_session(self, session_id: str) -> dict | None:
+        await self._ensure_connected()
+        document = await self.session_owners.find_one({"_id": session_id})
+        return {"session_id": document.pop("_id"), **document} if document else None
+
+    async def list_sessions(self, user_id: str, limit: int = 100) -> list[dict]:
+        await self._ensure_connected()
+        found = self.session_owners.find({"user_id": user_id}).sort("last_active_at", -1).limit(limit)
+        return [{"session_id": document.pop("_id"), **document} async for document in found]
+
+    async def delete_session(self, session_id: str) -> None:
+        await self._ensure_connected()
+        await self.collection.delete_many({"session_id": session_id})
+        await self.run_states.delete_many({"session_id": session_id})
+        # Its owner goes last: a session that is half deleted must not be free
+        # for somebody else to claim.
+        await self.session_owners.delete_one({"_id": session_id})
 
     async def delete_finished_run_states(self, *, before: str, statuses: tuple[str, ...]) -> int:
         await self._ensure_connected()

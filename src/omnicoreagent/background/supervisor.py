@@ -32,6 +32,7 @@ from omnicoreagent.background.models import (
 from omnicoreagent.background.recovery import BackgroundRunRecovery
 from omnicoreagent.background.between_runs import BetweenRuns, remembers
 from omnicoreagent.background.failures import PAUSE_KEY, failed_in_a_row, why_paused
+from omnicoreagent.background.goal_models import DEVELOPER
 from omnicoreagent.background.goals import GOAL_KEY, HISTORY_MESSAGES, goal_brief
 from omnicoreagent.background.run_helpers import (
     build_run_context,
@@ -725,6 +726,7 @@ class BackgroundSupervisor:
         work.tools = self.goals._tools_for_run(running.run, goal)
         work.budgets = await self.goals.budgets_of(goal)
         work.history_messages = HISTORY_MESSAGES
+        work.user_id = goal.judge if goal.judge != DEVELOPER else None
         return work, f"{note}\n\n{goal_brief(goal)}"
 
     async def close_goal_run(self, run_id: str) -> None:

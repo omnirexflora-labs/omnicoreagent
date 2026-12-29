@@ -11,6 +11,7 @@ from omnicoreagent.core.budgets import (
 )
 from omnicoreagent.core.memory_store.base import AbstractMemoryStore
 from omnicoreagent.core.logging import logger
+from omnicoreagent.core.memory_store.utils import utc_now_str
 from omnicoreagent.core.summarizer.summarizer_engine import (
     apply_summarization_logic,
 )
@@ -565,6 +566,46 @@ class RedisMemoryStore(AbstractMemoryStore):
             if record is not None and (status is None or record.get("status") == status):
                 records.append(record)
         return sorted(records, key=lambda r: r.get("created_at") or "")[:limit]
+
+    async def claim_session(self, session_id: str, user_id: str) -> str:
+        client = await self._get_client()
+        key, now = f"omnicoreagent_session:{session_id}", utc_now_str()
+        # HSETNX decides: of two users who come at once, one gets it.
+        if await client.hsetnx(key, "user_id", user_id):
+            await client.hset(key, "created_at", now)
+        owner = await client.hget(key, "user_id")
+        if owner == user_id:
+            await client.hset(key, "last_active_at", now)
+            await client.zadd(
+                f"omnicoreagent_sessions:user:{user_id}",
+                {session_id: datetime.fromisoformat(now).timestamp()},
+            )
+        return owner
+
+    async def get_session(self, session_id: str) -> dict | None:
+        client = await self._get_client()
+        found = await client.hgetall(f"omnicoreagent_session:{session_id}")
+        return {"session_id": session_id, **found} if found else None
+
+    async def list_sessions(self, user_id: str, limit: int = 100) -> list[dict]:
+        client = await self._get_client()
+        ids = await client.zrevrange(f"omnicoreagent_sessions:user:{user_id}", 0, limit - 1)
+        found = [await self.get_session(session_id) for session_id in ids]
+        return [session for session in found if session is not None]
+
+    async def delete_session(self, session_id: str) -> None:
+        client = await self._get_client()
+        runs = f"omnicoreagent_runs:session:{session_id}"
+        for run_id in await client.smembers(runs):
+            await client.delete(f"omnicoreagent_run:{run_id}")
+            await client.srem("omnicoreagent_runs:all", run_id)
+        await client.delete(f"omnicoreagent_memory:{session_id}", runs)
+        # Its owner goes last: a session that is half deleted must not be free
+        # for somebody else to claim.
+        session = await self.get_session(session_id)
+        if session is not None:
+            await client.zrem(f"omnicoreagent_sessions:user:{session['user_id']}", session_id)
+            await client.delete(f"omnicoreagent_session:{session_id}")
 
     async def delete_finished_run_states(self, *, before: str, statuses: tuple[str, ...]) -> int:
         client = await self._get_client()

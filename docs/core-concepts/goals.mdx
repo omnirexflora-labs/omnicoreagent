@@ -281,7 +281,9 @@ while it works on another goal. It only sees and stops the goals it set in that 
 Nobody typed these goals in, so they have limits:
 
 - **It never judges its own goal.** A goal set while working on another one answers to
-  whoever judges that one. A goal set in a conversation answers to your code.
+  whoever judges that one. A goal set in a conversation answers to the
+  [user](/docs/core-concepts/memory#whose-conversation-it-is) of that conversation, or to your
+  code when it has none.
 - **It always has an end date**, never later than that of the goal it came from.
 - **It spends the budget of the goal it came from**, as well as its own.
 - **Only a few can be open**: five from one conversation or one task, or under one goal.

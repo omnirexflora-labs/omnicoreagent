@@ -80,6 +80,14 @@ Each run is claimed with the record's own version check: the claim writes a new 
 
 Orphans were added after the support desk chaos run (2026-10-07), where runs whose process died stayed `running` until someone called `resume`. Decided runs were added after the ramp at 100 users the same day, where 119 approved runs waited for a resume that the admission limit had answered 503.
 
+### `claim_session`
+
+```python
+async def claim_session(session_id: str, user_id: str) -> None: ...
+```
+
+Give a session to a user, if it belongs to nobody yet. `run` does it for a session's first run with a `user_id`. Call it yourself to hand over the sessions your app already had. Raises `NotYourSessionError` for a session of somebody else.
+
 ### `cleanup`
 
 ```python
@@ -111,6 +119,22 @@ async def connect_mcp_servers(): ...
 ```
 
 Connect to MCP servers if MCP tools are configured
+
+### `delete_session`
+
+```python
+async def delete_session(session_id: str) -> None: ...
+```
+
+Delete a session for good: its conversation, its run records and whose it is. Refused while a run is in progress in it. What stays is what is kept elsewhere: telemetry traces until their retention, and whatever tools saved.
+
+### `delete_sessions`
+
+```python
+async def delete_sessions(user_id: str) -> int: ...
+```
+
+Delete every session of a user, for somebody who leaves or asks to be forgotten. Returns how many.
 
 ### `deny_budget`
 
@@ -195,6 +219,14 @@ async def get_run_trajectory(run_id: str) -> Dict[str, Any] | None: ...
 One durable run as a single story across its trace segments (each pause, resume, recovery, or new attempt is a segment), with totals summed over the segments. The run's saved conversation is not included.
 
 A segment whose trace is no longer stored (traces are pruned after `telemetry_config["retention_days"]`, run records after `run_retention_days`) has `trace_kept: False`; `traces_missing` counts them, and totals cover only the traces still kept, so they are empty rather than zero when none is. The record's `usage` remains.
+
+### `get_session`
+
+```python
+async def get_session(session_id: str) -> Dict[str, Any] | None: ...
+```
+
+Whose a session is: `user_id`, `created_at`, `last_active_at`. None when it belongs to nobody.
 
 ### `get_session_history`
 
@@ -304,6 +336,14 @@ async def list_runs(session_id: Optional[str] = None, status: Optional[str] = No
 
 Run records, oldest first, optionally for one session or status.
 
+### `list_sessions`
+
+```python
+async def list_sessions(user_id: str, limit: int = 100) -> List[Dict[str, Any]]: ...
+```
+
+A user's sessions, the latest used first.
+
 ### `list_telemetry_traces`
 
 ```python
@@ -407,7 +447,7 @@ Continue a run `claim_orphaned_runs` returned, with the same durable rules as `r
 ### `run`
 
 ```python
-async def run(query: str, session_id: Optional[str] = None, run_id: Optional[str] = None, on_event: Any = None, *, tags: Optional[List[str]] = None, provenance: Optional[Dict[str, Any]] = None) -> Dict[str, Any]: ...
+async def run(query: str, session_id: Optional[str] = None, run_id: Optional[str] = None, on_event: Any = None, *, user_id: Optional[str] = None, tags: Optional[List[str]] = None, provenance: Optional[Dict[str, Any]] = None) -> Dict[str, Any]: ...
 ```
 
 Run the agent with a query and optional session ID.
@@ -425,7 +465,7 @@ The message is user input: it is checked with the injection guardrail first, and
 ### `stream`
 
 ```python
-def stream(query: str, session_id: str | None = None, run_id: str | None = None): ...
+def stream(query: str, session_id: str | None = None, run_id: str | None = None, *, user_id: str | None = None): ...
 ```
 
 Stream live intermediate text and one terminal result from the same run loop.

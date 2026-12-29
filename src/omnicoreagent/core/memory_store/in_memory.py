@@ -32,6 +32,7 @@ class InMemoryStore(AbstractMemoryStore):
         self.summarize_fn: Callable | None = None
         self._lock = threading.RLock()
         self.run_states: dict[str, dict[str, Any]] = {}
+        self.sessions: dict[str, dict[str, Any]] = {}
         # 0.5.x counters (one document per key), moved into ``budgets`` on
         # first touch; and the current shape: counters, holds and grants per key.
         self.budget_states: dict[str, dict[str, Any]] = {}
@@ -259,6 +260,36 @@ class InMemoryStore(AbstractMemoryStore):
                 and (status is None or r.get("status") == status)
             ]
         return sorted(records, key=lambda r: r.get("created_at") or "")[:limit]
+
+    async def claim_session(self, session_id: str, user_id: str) -> str:
+        with self._lock:
+            now = utc_now_str()
+            session = self.sessions.setdefault(
+                session_id,
+                {"session_id": session_id, "user_id": user_id, "created_at": now, "last_active_at": now},
+            )
+            if session["user_id"] == user_id:
+                session["last_active_at"] = now
+            return session["user_id"]
+
+    async def get_session(self, session_id: str) -> dict | None:
+        with self._lock:
+            session = self.sessions.get(session_id)
+            return dict(session) if session is not None else None
+
+    async def list_sessions(self, user_id: str, limit: int = 100) -> list[dict]:
+        with self._lock:
+            mine = [dict(item) for item in self.sessions.values() if item["user_id"] == user_id]
+        return sorted(mine, key=lambda item: item["last_active_at"], reverse=True)[:limit]
+
+    async def delete_session(self, session_id: str) -> None:
+        with self._lock:
+            self.sessions_history.pop(session_id, None)
+            self.run_states = {
+                run_id: record for run_id, record in self.run_states.items()
+                if record.get("session_id") != session_id
+            }
+            self.sessions.pop(session_id, None)
 
     async def delete_finished_run_states(self, *, before: str, statuses: tuple[str, ...]) -> int:
         with self._lock:
