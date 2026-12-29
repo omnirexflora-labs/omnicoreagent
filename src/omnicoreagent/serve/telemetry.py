@@ -29,8 +29,14 @@ def accepts_keyword(run_signature: Signature, name: str) -> bool:
     )
 
 
-def build_run_kwargs(agent: Any, *, session_id: str, run_id: str) -> dict[str, Any]:
+def build_run_kwargs(
+    agent: Any, *, session_id: str, run_id: str, user_id: str | None = None
+) -> dict[str, Any]:
     kwargs: dict[str, Any] = {"session_id": session_id}
+    if user_id is not None:
+        # Whatever run() takes: an agent that can't say whose a run is must
+        # fail, not run it for nobody.
+        kwargs["user_id"] = user_id
     try:
         run_signature = signature(agent.run)
         if accepts_keyword(run_signature, "run_id"):

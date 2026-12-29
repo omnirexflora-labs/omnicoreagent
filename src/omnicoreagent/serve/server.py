@@ -15,6 +15,7 @@ from omnicoreagent.core.logging import logger
 
 from .app_factory import create_omniserve_app
 from .config import OmniServeConfig, validate_server_bind_config
+from .identity import Identify
 from .malloc import limit_malloc_arenas
 from .state import get_agent_name
 
@@ -65,6 +66,7 @@ class OmniServe:
         background_manager: Any | None = None,
         routers: Sequence[Any] | None = None,
         public_paths: Sequence[str] | None = None,
+        identify: Identify | None = None,
     ):
         """
         Initialize OmniServe.
@@ -75,6 +77,13 @@ class OmniServe:
             title: Optional API title (defaults to agent name)
             description: Optional API description
             background_manager: Optional durable background manager to serve
+            routers: Your own routes, served beside the agent's
+            public_paths: Paths served without the bearer token
+            identify: A function of yours, sync or async, that takes the request
+                and says who sent it: a user ID, an ``Identity``, or None for
+                nobody (401). A person then reaches their own sessions, runs
+                and goals only, and every name that is recorded is theirs.
+                Without it, names in a request are taken as given
         """
         # Before the first threads exist: see serve/malloc.py.
         limit_malloc_arenas()
@@ -85,6 +94,7 @@ class OmniServe:
             f"OmniServe API for {get_agent_name(agent)}. Powered by OmniCoreAgent."
         )
         self.background_manager = background_manager
+        self.identify = identify
         # The application's own routes and the paths it serves without a token.
         self.routers = list(routers or [])
         if public_paths:
@@ -105,6 +115,7 @@ class OmniServe:
             description=self.description,
             background_manager=self.background_manager,
             routers=self.routers,
+            identify=self.identify,
         )
 
     def start(

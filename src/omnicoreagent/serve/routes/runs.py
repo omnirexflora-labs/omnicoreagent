@@ -17,11 +17,13 @@ from omnicoreagent.core.runs import RunStateConflict
 from omnicoreagent.core.sessions import SessionBusyError
 
 from ..admission import admit, run_slot
+from ..identity import asker, claim_for, name_of
 from ..models import (
     ApprovalDecisionRequest,
     BudgetDecisionRequest,
     OutcomeRequest,
     ErrorResponse,
+    HttpErrorResponse,
     RunRequest,
     RunResponse,
     SteerRequest,
@@ -51,6 +53,7 @@ def create_runs_router() -> APIRouter:
         description="Run the agent with a query and stream SSE events.",
         responses={
             200: {"description": "SSE stream of agent events"},
+            403: {"model": HttpErrorResponse},
             409: {"model": ErrorResponse},
             500: {"model": ErrorResponse},
         },
@@ -65,6 +68,7 @@ def create_runs_router() -> APIRouter:
             f"query_length={len(body.query)}"
         )
 
+        await claim_for(request, session_id)
         # Before streaming starts, so a busy session can still answer 409 and
         # a busy server 503. A session taken between here and the run's start
         # is refused in the stream, as an `error` event.
@@ -81,6 +85,7 @@ def create_runs_router() -> APIRouter:
                     session_id,
                     timeout_seconds=config.request_timeout,
                     is_disconnected=request.is_disconnected,
+                    user_id=name_of(request, None),
                 )
             ),
             background=BackgroundTask(slot.release),
@@ -98,6 +103,7 @@ def create_runs_router() -> APIRouter:
         summary="Run agent (synchronous)",
         description="Run the agent with a query and return a JSON response.",
         responses={
+            403: {"model": HttpErrorResponse},
             409: {"model": ErrorResponse},
             500: {"model": ErrorResponse},
             503: {"model": ErrorResponse},
@@ -114,6 +120,7 @@ def create_runs_router() -> APIRouter:
             f"query_length={len(body.query)}"
         )
 
+        await claim_for(request, session_id)
         serve_trace = None
         try:
             run_id = f"run_{uuid4().hex}"
@@ -128,7 +135,9 @@ def create_runs_router() -> APIRouter:
             )
             run_coro = agent.run(
                 body.query,
-                **build_run_kwargs(agent, session_id=session_id, run_id=run_id),
+                **build_run_kwargs(
+                    agent, session_id=session_id, run_id=run_id, user_id=name_of(request, None)
+                ),
             )
             # A deadline marks the agent trace as timed out, not cancelled.
             result = await run_with_timeout(run_coro, config.request_timeout)
@@ -226,6 +235,13 @@ def create_runs_router() -> APIRouter:
                 detail=f"Unknown status {status!r}; one of: {', '.join(RUN_STATUSES)}",
             )
         agent = get_agent(request)
+        identity = asker(request)
+        if identity is not None and not identity.staff:
+            session = await agent.get_session(session_id) if session_id else None
+            if session is None or session["user_id"] != identity.user_id:
+                raise HTTPException(
+                    status_code=403, detail="Name a session_id of yours: see GET /sessions"
+                )
         records = await agent.list_runs(session_id=session_id, status=status, limit=limit)
         return {"runs": [_public_run(agent, record) for record in records]}
 
@@ -279,7 +295,7 @@ def create_runs_router() -> APIRouter:
                 run_id,
                 approval_id,
                 decision=body.decision,
-                approver=body.approver,
+                approver=_approver(request, body.approver),
                 note=body.note,
                 arguments=body.arguments,
             )
@@ -340,11 +356,14 @@ def create_runs_router() -> APIRouter:
         try:
             if body.decision == "grant":
                 decided = await agent.grant_budget(
-                    run_id, amount=body.amount, approver=body.approver, note=body.note
+                    run_id,
+                    amount=body.amount,
+                    approver=_approver(request, body.approver),
+                    note=body.note,
                 )
             else:
                 decided = await agent.deny_budget(
-                    run_id, approver=body.approver, note=body.note
+                    run_id, approver=_approver(request, body.approver), note=body.note
                 )
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from None
@@ -390,7 +409,7 @@ def create_runs_router() -> APIRouter:
     async def steer_run(request: Request, run_id: str, body: SteerRequest) -> dict:
         agent = get_agent(request)
         try:
-            result = await agent.steer(run_id, body.message, sender=body.sender)
+            result = await agent.steer(run_id, body.message, sender=name_of(request, body.sender))
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from None
         except ValueError as exc:
@@ -450,6 +469,13 @@ def create_runs_router() -> APIRouter:
     return router
 
 
+def _approver(request: Request, given: str | None) -> str:
+    approver = name_of(request, given)
+    if approver is None:
+        raise HTTPException(status_code=422, detail="approver is required: who decided")
+    return approver
+
+
 def _refuse_if_busy(agent, session_id: str) -> None:
     """409 for a session with a run in progress, where the agent can say so."""
     active_run_id = getattr(agent, "active_run_id", None)
@@ -485,7 +511,7 @@ def _public_run(agent, record: dict) -> dict:
     view = {
         key: record.get(key)
         for key in (
-            "run_id", "session_id", "agent_name", "agent_version", "status", "step",
+            "run_id", "session_id", "user_id", "agent_name", "agent_version", "status", "step",
             "trace_ids", "tool_calls", "usage", "error", "created_at", "updated_at",
             # Whether a `running` run is alive, and which try this is: what
             # Durable runs reads from get_run, over HTTP too (the 0.5.0rc2 gate).

@@ -181,7 +181,8 @@ Leave it out and your own code is asking, which may do anything.
 
 <Warning>
 The name in `created_by` and `by` is taken as you give it. The runtime doesn't log
-people in: your app has to know who is calling before it passes a name on.
+people in: your app has to know who is calling before it passes a name on. A server with
+[`identify=`](/docs/how-to-guides/omniserve#who-is-asking) does it for you.
 </Warning>
 
 Ada can also [write to the agent](/docs/core-concepts/background-agents#send-the-agent-a-message)

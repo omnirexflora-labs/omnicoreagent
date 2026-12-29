@@ -46,10 +46,17 @@
         "description": "A person's decision on an approval a run is waiting for.",
         "properties": {
           "approver": {
-            "description": "Who decided",
-            "minLength": 1,
-            "title": "Approver",
-            "type": "string"
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who decided. Required, unless the server knows who is asking (`identify=`)",
+            "title": "Approver"
           },
           "arguments": {
             "anyOf": [
@@ -86,8 +93,7 @@
           }
         },
         "required": [
-          "decision",
-          "approver"
+          "decision"
         ],
         "title": "ApprovalDecisionRequest",
         "type": "object"
@@ -1314,10 +1320,17 @@
             "title": "Amount"
           },
           "approver": {
-            "description": "Who decided",
-            "minLength": 1,
-            "title": "Approver",
-            "type": "string"
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who decided. Required, unless the server knows who is asking (`identify=`)",
+            "title": "Approver"
           },
           "decision": {
             "enum": [
@@ -1341,8 +1354,7 @@
           }
         },
         "required": [
-          "decision",
-          "approver"
+          "decision"
         ],
         "title": "BudgetDecisionRequest",
         "type": "object"
@@ -1588,7 +1600,7 @@
                 "type": "null"
               }
             ],
-            "description": "Who set it, and accepts or rejects what no check decides. Taken as given: your app has to know who is calling",
+            "description": "Who set it, and accepts or rejects what no check decides. Taken as given, unless the server knows who is asking (`identify=`)",
             "title": "Created By"
           },
           "ends_at": {
@@ -2226,7 +2238,7 @@
                 "type": "null"
               }
             ],
-            "description": "Who says it. Shown to the agent, and taken as given",
+            "description": "Who says it, shown to the agent. With `identify=`, who is asking",
             "title": "Sender"
           },
           "text": {
@@ -2850,6 +2862,37 @@
         "title": "SessionPolicy",
         "type": "object"
       },
+      "SessionsResponse": {
+        "description": "A user's sessions.",
+        "properties": {
+          "count": {
+            "description": "Number of sessions returned",
+            "title": "Count",
+            "type": "integer"
+          },
+          "sessions": {
+            "description": "Each with session_id, user_id, created_at and last_active_at",
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Sessions",
+            "type": "array"
+          },
+          "user_id": {
+            "description": "Whose they are",
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "sessions",
+          "count"
+        ],
+        "title": "SessionsResponse",
+        "type": "object"
+      },
       "SteerRequest": {
         "description": "A message for a run, delivered at its next step boundary.",
         "properties": {
@@ -2868,7 +2911,7 @@
                 "type": "null"
               }
             ],
-            "description": "Who sent it (recorded)",
+            "description": "Who sent it (recorded). With `identify=`, who is asking",
             "title": "Sender"
           }
         },
@@ -5854,6 +5897,16 @@
             },
             "description": "SSE stream of agent events"
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
           "409": {
             "content": {
               "application/json": {
@@ -5915,6 +5968,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
           },
           "409": {
             "content": {
@@ -6653,9 +6716,143 @@
         ]
       }
     },
+    "/sessions": {
+      "delete": {
+        "description": "Their conversations and run records, for good.",
+        "operationId": "delete_sessions_sessions_delete",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "user_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "User Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Delete Sessions Sessions Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "Delete all of a user's sessions",
+        "tags": [
+          "Sessions"
+        ]
+      },
+      "get": {
+        "description": "The latest used first. With `identify=`, those of who is asking.",
+        "operationId": "list_sessions_sessions_get",
+        "parameters": [
+          {
+            "description": "Whose. With `identify=`, only staff may name somebody else.",
+            "in": "query",
+            "name": "user_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Whose. With `identify=`, only staff may name somebody else.",
+              "title": "User Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "summary": "List a user's sessions",
+        "tags": [
+          "Sessions"
+        ]
+      }
+    },
     "/sessions/{session_id}": {
       "delete": {
-        "description": "Clear message history for a specific session.",
+        "description": "Clear message history for a specific session. With `everything=true`, delete its run records and whose it is as well.",
         "operationId": "clear_session_sessions__session_id__delete",
         "parameters": [
           {
@@ -6665,6 +6862,16 @@
             "schema": {
               "title": "Session Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "everything",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Everything",
+              "type": "boolean"
             }
           }
         ],

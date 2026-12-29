@@ -11,11 +11,12 @@ from fastapi.responses import JSONResponse
 from omnicoreagent.governance.errors import GovernanceError
 
 from omnicoreagent.core.logging import logger
-from omnicoreagent.core.sessions import SessionBusyError
+from omnicoreagent.core.sessions import NotYourSessionError, SessionBusyError
 from omnicoreagent.core.runtime import construction
 
 from .admission import RunAdmission, ServerBusyError, default_max_concurrent_runs
 from .config import OmniServeConfig
+from .identity import Identify
 from .lifespan import agent_lifespan
 from .metrics import setup_metrics
 from .middleware import setup_all_middleware
@@ -36,12 +37,15 @@ def create_omniserve_app(
     description: str,
     background_manager: Any | None = None,
     routers: Sequence[Any] | None = None,
+    identify: Identify | None = None,
 ) -> FastAPI:
     """Create and configure the FastAPI application for one agent.
 
     ``routers`` are the application's own (its pages, its own endpoints),
     mounted beside the agent's API on the same origin, behind the same
     middleware; paths named in ``config.public_paths`` need no token.
+
+    ``identify`` says who sent a request to the agent's API (see identity.py).
     """
     app = FastAPI(
         title=title,
@@ -54,6 +58,7 @@ def create_omniserve_app(
 
     app.state.agent = agent
     app.state.config = config
+    app.state.identify = identify
     app.state.start_time = time.time()
     app.state.omniserve_startup_complete = False
     app.state.background_manager = _build_background_manager(
@@ -110,6 +115,12 @@ def create_omniserve_app(
                 "session_id": exc.session_id,
                 "run_id": exc.run_id,
             },
+        )
+
+    @app.exception_handler(NotYourSessionError)
+    async def not_your_session(request, exc: NotYourSessionError):
+        return JSONResponse(
+            status_code=403, content={"error": "NotYourSession", "detail": str(exc)}
         )
 
     @app.exception_handler(GovernanceError)

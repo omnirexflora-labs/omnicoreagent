@@ -29,12 +29,13 @@ def _package_version() -> str:
 @dataclass
 class LoadedAgentFile:
     """What an agent file defines: the agent, and optionally its own routes
-    (``router`` or ``routers``) and the paths they serve without a token
-    (``public_paths``)."""
+    (``router`` or ``routers``), the paths they serve without a token
+    (``public_paths``), and who is asking (``identify(request)``)."""
 
     agent: Any
     routers: list[Any] = field(default_factory=list)
     public_paths: list[str] = field(default_factory=list)
+    identify: Any = None
 
 
 def load_agent_file(path: str) -> LoadedAgentFile:
@@ -51,7 +52,12 @@ def load_agent_file(path: str) -> LoadedAgentFile:
     if getattr(module, "router", None) is not None:
         routers.insert(0, module.router)
     public_paths = [str(path) for path in (getattr(module, "public_paths", None) or [])]
-    return LoadedAgentFile(agent=agent, routers=routers, public_paths=public_paths)
+    return LoadedAgentFile(
+        agent=agent,
+        routers=routers,
+        public_paths=public_paths,
+        identify=getattr(module, "identify", None),
+    )
 
 
 def _load_agent_from_file(path: str):
@@ -218,7 +224,11 @@ def run(
     click.echo("")
 
     server = OmniServe(
-        loaded_agent, config=config, routers=loaded.routers, public_paths=loaded.public_paths
+        loaded_agent,
+        config=config,
+        routers=loaded.routers,
+        public_paths=loaded.public_paths,
+        identify=loaded.identify,
     )
     server.start(sock=held)
 

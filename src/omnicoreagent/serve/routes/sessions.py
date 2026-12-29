@@ -3,10 +3,17 @@
 from inspect import isawaitable
 from typing import Any
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
-from ..models import EventsResponse, SessionHistoryResponse, TraceResponse
+from ..identity import asker
+from ..models import (
+    EventsResponse,
+    HttpErrorResponse,
+    SessionHistoryResponse,
+    SessionsResponse,
+    TraceResponse,
+)
 from ..serialization import normalize_events
 from ..sse import stream_session_events
 from ..state import get_agent
@@ -64,6 +71,18 @@ async def _get_session_trace(
     if isawaitable(result):
         result = await result
     return result or {}
+
+
+def _whose(request: Request, user_id: str | None) -> str:
+    identity = asker(request)
+    if identity is not None:
+        if user_id is None or user_id == identity.user_id:
+            return identity.user_id
+        if not identity.staff:
+            raise HTTPException(status_code=403, detail="Only staff may name another user")
+    if not user_id:
+        raise HTTPException(status_code=422, detail="user_id is required: whose sessions")
+    return user_id
 
 
 def create_sessions_router() -> APIRouter:
@@ -169,6 +188,38 @@ def create_sessions_router() -> APIRouter:
         )
 
     @router.get(
+        "/sessions",
+        response_model=SessionsResponse,
+        summary="List a user's sessions",
+        description="The latest used first. With `identify=`, those of who is asking.",
+        responses={403: {"model": HttpErrorResponse}, 422: {"model": HttpErrorResponse}},
+    )
+    async def list_sessions(
+        request: Request,
+        user_id: str | None = Query(
+            default=None, description="Whose. With `identify=`, only staff may name somebody else."
+        ),
+        limit: int = Query(100, ge=1, le=500),
+    ) -> SessionsResponse:
+        whose = _whose(request, user_id)
+        sessions = await get_agent(request).list_sessions(whose, limit)
+        return SessionsResponse(user_id=whose, sessions=sessions, count=len(sessions))
+
+    @router.delete(
+        "/sessions",
+        summary="Delete all of a user's sessions",
+        description="Their conversations and run records, for good.",
+        responses={403: {"model": HttpErrorResponse}, 422: {"model": HttpErrorResponse}},
+    )
+    async def delete_sessions(request: Request, user_id: str | None = None) -> dict:
+        whose = _whose(request, user_id)
+        return {
+            "status": "deleted",
+            "user_id": whose,
+            "count": await get_agent(request).delete_sessions(whose),
+        }
+
+    @router.get(
         "/sessions/{session_id}/history",
         response_model=SessionHistoryResponse,
         summary="Get session history",
@@ -193,10 +244,18 @@ def create_sessions_router() -> APIRouter:
     @router.delete(
         "/sessions/{session_id}",
         summary="Clear session history",
-        description="Clear message history for a specific session.",
+        description=(
+            "Clear message history for a specific session. With `everything=true`, "
+            "delete its run records and whose it is as well."
+        ),
     )
-    async def clear_session(request: Request, session_id: str):
+    async def clear_session(
+        request: Request, session_id: str, everything: bool = Query(default=False)
+    ):
         agent = get_agent(request)
+        if everything:
+            await agent.delete_session(session_id)
+            return {"status": "deleted", "session_id": session_id}
         clear_method = getattr(agent, "clear_session_history", None)
         if callable(clear_method):
             await _maybe_await(clear_method(session_id))

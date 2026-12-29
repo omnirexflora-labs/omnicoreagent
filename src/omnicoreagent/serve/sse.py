@@ -264,8 +264,9 @@ async def _run_agent_with_timeout(
     timeout_seconds: int | None,
     run_id: str,
     on_event: Any = None,
+    user_id: str | None = None,
 ) -> Any:
-    kwargs = build_run_kwargs(agent, session_id=session_id, run_id=run_id)
+    kwargs = build_run_kwargs(agent, session_id=session_id, run_id=run_id, user_id=user_id)
     if on_event is not None and accepts_keyword(signature(agent.run), "on_event"):
         kwargs["on_event"] = on_event
     # A deadline marks the agent trace as timed out, not cancelled.
@@ -300,6 +301,7 @@ async def run_agent_stream(
     *,
     timeout_seconds: int | None = None,
     is_disconnected: Callable[[], Awaitable[bool]] | None = None,
+    user_id: str | None = None,
 ) -> AsyncGenerator[str, None]:
     """
     Run the agent and stream live telemetry events plus the final result via SSE.
@@ -308,6 +310,7 @@ async def run_agent_stream(
         agent: The OmniCoreAgent instance to run
         query: The user query
         session_id: Session ID for the conversation
+        user_id: Who the run is for, when the server knows
         is_disconnected: The request's check; when the client has gone, the
             run is cancelled. Waiting for the server to close this generator
             left an abandoned run going, forever with no request timeout (the
@@ -345,7 +348,7 @@ async def run_agent_stream(
         )
         run_task = asyncio.create_task(
             _run_agent_with_timeout(
-                agent, query, session_id, timeout_seconds, run_id, event_queue.put
+                agent, query, session_id, timeout_seconds, run_id, event_queue.put, user_id
             )
         )
 

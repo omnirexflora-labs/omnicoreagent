@@ -83,7 +83,14 @@ would. It took 83 lines of code of its own to carry one small goal safely throug
    runtime into an application).
 25. **Tools read the user from the run** (`run_context()`), never from an argument the model
    fills in.
-26. **Names are taken as given** in Python: there your own code is asking. The app checks.
+26. **Over HTTP the app says who is asking**, with one function (`OmniServe(identify=)`).
+    What a person reaches is one table, and a route missing from it is for staff, so a route
+    added later is closed until somebody decides whose it is.
+27. **Approving and setting goals are asked for** (`can_approve`, `can_set_goals`). The person
+    a customer agent talks to is rarely who should approve its refunds, and a goal spends for
+    weeks.
+28. **Names are taken as given** in Python, where your own code is asking, and on a server
+    without `identify=`.
 
 ## What a crash can leave, and what puts it right
 

@@ -58,6 +58,7 @@ __all__ = [
     # OmniServe
     "OmniServe",
     "OmniServeConfig",
+    "Identity",
     "TelemetryConfig",
     "TelemetryRecorder",
     "TelemetryStream",
@@ -485,6 +486,7 @@ _OPTIONAL_EXPORTS = {
     "DatabaseMessageStore": ("omnicoreagent.core.memory_store", "postgres"),
     "OmniServe": ("omnicoreagent.serve", "serve"),
     "OmniServeConfig": ("omnicoreagent.serve", "serve"),
+    "Identity": ("omnicoreagent.serve", "serve"),
 }
 
 
