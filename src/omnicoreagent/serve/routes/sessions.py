@@ -73,6 +73,14 @@ async def _get_session_trace(
     return result or {}
 
 
+# Described here: left out, the text is Python's own name for the status, and 3.13
+# renamed 422, so the reference page differed by version.
+_WHOSE_ERRORS = {
+    403: {"model": HttpErrorResponse, "description": "Only staff may name another user"},
+    422: {"model": HttpErrorResponse, "description": "No user_id, or a parameter that isn't valid"},
+}
+
+
 def _whose(request: Request, user_id: str | None) -> str:
     identity = asker(request)
     if identity is not None:
@@ -192,7 +200,7 @@ def create_sessions_router() -> APIRouter:
         response_model=SessionsResponse,
         summary="List a user's sessions",
         description="The latest used first. With `identify=`, those of who is asking.",
-        responses={403: {"model": HttpErrorResponse}, 422: {"model": HttpErrorResponse}},
+        responses=_WHOSE_ERRORS,
     )
     async def list_sessions(
         request: Request,
@@ -209,7 +217,7 @@ def create_sessions_router() -> APIRouter:
         "/sessions",
         summary="Delete all of a user's sessions",
         description="Their conversations and run records, for good.",
-        responses={403: {"model": HttpErrorResponse}, 422: {"model": HttpErrorResponse}},
+        responses=_WHOSE_ERRORS,
     )
     async def delete_sessions(request: Request, user_id: str | None = None) -> dict:
         whose = _whose(request, user_id)

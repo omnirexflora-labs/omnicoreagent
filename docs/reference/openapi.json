@@ -6759,7 +6759,7 @@
                 }
               }
             },
-            "description": "Forbidden"
+            "description": "Only staff may name another user"
           },
           "422": {
             "content": {
@@ -6769,7 +6769,7 @@
                 }
               }
             },
-            "description": "Unprocessable Entity"
+            "description": "No user_id, or a parameter that isn't valid"
           }
         },
         "summary": "Delete all of a user's sessions",
@@ -6831,7 +6831,7 @@
                 }
               }
             },
-            "description": "Forbidden"
+            "description": "Only staff may name another user"
           },
           "422": {
             "content": {
@@ -6841,7 +6841,7 @@
                 }
               }
             },
-            "description": "Unprocessable Entity"
+            "description": "No user_id, or a parameter that isn't valid"
           }
         },
         "summary": "List a user's sessions",
