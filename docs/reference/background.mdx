@@ -21,7 +21,8 @@ The guide is [Background agents](/docs/core-concepts/background-agents).
 
 A run is `queued`, then `claimed` by a worker, `running`, and `retrying` between
 attempts. It **ends** in a terminal status, or **pauses** in a waiting one until
-`resume_run`; `run_now(wait=True)` and `wait_for_run` return at either.
+its question is decided or expires; `run_now(wait=True)` and `wait_for_run`
+return at either.
 
 | Status | |
 |---|---|
@@ -237,7 +238,7 @@ Create a task: which agent runs which query, on what schedule (manual, once, int
 async def resume_run(run_id: str) -> BackgroundRun: ...
 ```
 
-Queue a run that was waiting for an approval or a budget, once that is decided (`agent.resolve_approval`, `agent.grant_budget` or `agent.deny_budget`). Its next attempt continues the same durable run instead of starting over.
+Queue a run that was waiting for an approval or a budget, once that is decided (`agent.resolve_approval`, `agent.grant_budget` or `agent.deny_budget`). Its next attempt continues the same durable run instead of starting over. A started manager does this by itself a few seconds after the decision, and when an approval expires; a run that went on that way is returned as it is.
 
 ### `resume_task`
 

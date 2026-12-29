@@ -452,7 +452,9 @@ PolicyRule(rule_id="ask_before_refunds", effect=PolicyEffect.ASK,
 The window is how long a person has to decide. A decision made in time
 stands, however late the run resumes. An approval nobody decides in time is a
 no: `resume(run_id)` refuses the call, tells the model the approval expired,
-and the run goes on to finish. (In 0.4.1 an expired approval left its run
+and the run goes on to finish. A [background run](/docs/core-concepts/background-agents#a-run-that-waits-for-a-person)
+needs no `resume`: its manager, once started, continues it when the approval
+is decided or expires. (In 0.4.1 an expired approval left its run
 unable to resume; `abandon_run` is the way out there.)
 
 ## Over HTTP, with OmniServe

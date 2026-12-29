@@ -42,6 +42,11 @@ from omnicoreagent.background.scheduler import BackgroundScheduleDispatcher
 from omnicoreagent.background.store.base import AbstractTaskStore
 from omnicoreagent.background.store.router import TaskStoreRouter
 from omnicoreagent.background.supervisor import BackgroundSupervisor
+from omnicoreagent.background.waiting import (
+    RESUMED_AFTER_KEY,
+    WaitingRuns,
+    went_on_without_the_client,
+)
 from omnicoreagent.background.workspace_io import BackgroundWorkspaceIO
 from omnicoreagent.core.runtime import construction
 from omnicoreagent.core.telemetry import TelemetryStream
@@ -137,6 +142,11 @@ class BackgroundAgentManager:
             event_log=self._event_log,
             emit_run=self._emit_run,
         )
+        # A started manager ends the waits that are over: a run whose approval or
+        # budget is decided, or whose approval expired, is queued again. Set to
+        # False, every waiting run is left to ``resume_run``.
+        self.resume_decided_runs = True
+        self._waiting = WaitingRuns(self)
         self._inline_execution_tasks = self._supervisor.inline_execution_tasks
         self._active_agent_tasks = self._supervisor.active_agent_tasks
         self._events = self._event_log.local_events
@@ -861,16 +871,27 @@ class BackgroundAgentManager:
         """Queue a run that was waiting for an approval or a budget, once that is
         decided (``agent.resolve_approval``, ``agent.grant_budget`` or
         ``agent.deny_budget``). Its next attempt continues the
-        same durable run instead of starting over."""
+        same durable run instead of starting over. A started manager does this by
+        itself a few seconds after the decision, and when an approval expires;
+        a run that went on that way is returned as it is."""
         self._sync_services_config()
         run = await self.task_store.get_run(run_id)
         if run is None:
             raise RunNotFoundError(f"Run not found: {run_id}")
+        if went_on_without_the_client(run):
+            return run
         if run.status not in WAITING_RUN_STATUSES:
             raise ValueError(
                 f"Run {run_id} is {run.status.value}; only a run in awaiting_approval "
                 "or awaiting_budget can be resumed"
             )
+        return await self._requeue_waiting(run)
+
+    async def _requeue_waiting(
+        self, run: BackgroundRun, *, resumed_after: str | None = None
+    ) -> BackgroundRun:
+        """Queue a waiting run. ``resumed_after`` is the decision a worker found
+        (approved, denied, granted, expired or mixed); None is a client's call."""
         if self.governance_engine is not None:
             require_current_policy_snapshot(
                 run.metadata,
@@ -881,10 +902,12 @@ class BackgroundAgentManager:
             await self.governance_engine.authorize(
                 background_run_authority_request(action="start", run=run)
             )
+        noted = {} if resumed_after is None else {RESUMED_AFTER_KEY: resumed_after}
+        patch = {"metadata": {**run.metadata, **noted}} if noted else {}
         queued = await self.task_store.transition_run(
-            run_id, set(WAITING_RUN_STATUSES), RunStatus.QUEUED, {}, None, None
+            run.run_id, set(WAITING_RUN_STATUSES), RunStatus.QUEUED, patch, None, None
         )
-        await self._emit_run("background_run_queued", queued)
+        await self._emit_run("background_run_queued", queued, **noted)
         return queued
 
     async def recover_expired_runs(self) -> None:
@@ -1008,6 +1031,8 @@ class BackgroundAgentManager:
         while not self._stop_event.is_set():
             try:
                 await self.recover_expired_runs()
+                if self.resume_decided_runs:
+                    await self._waiting.look()
                 dispatched = await self._dispatch_due_schedules()
                 did_work = await self._execute_one()
                 await self._clean_up_when_due()

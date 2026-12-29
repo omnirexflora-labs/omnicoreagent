@@ -344,12 +344,12 @@ def create_background_router() -> APIRouter:
     ) -> BackgroundStatusResponse:
         manager = _require_background_manager(request)
         try:
-            await manager.resume_run(run_id)
+            run = await manager.resume_run(run_id)
         except RunNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
-        return BackgroundStatusResponse(status="queued")
+        return BackgroundStatusResponse(status=run.status.value)
 
     @router.get(
         "/runs",

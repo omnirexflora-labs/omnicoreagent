@@ -1,0 +1,108 @@
+"""Runs that wait for a person, queued again once the wait is over."""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+from omnicoreagent.background.errors import (
+    AgentNotFoundError,
+    RunNotFoundError,
+    TaskStoreError,
+)
+from omnicoreagent.background.models import WAITING_RUN_STATUSES, BackgroundRun
+from omnicoreagent.core.logging import logger
+from omnicoreagent.core.runs import decided_waiting
+
+# How often a worker looks. A wait lasts minutes to days, and each look reads
+# the agent's record of every run it checks.
+CHECK_EVERY_SECONDS = 2.0
+# How long a decision is left to the client that made it, which may be about to
+# call ``resume_run`` itself, as every caller had to before 2026-12-29.
+GRACE_SECONDS = 5.0
+# Runs read in one look; with more waiting, the next look carries on from there.
+CHECK_AT_ONCE = 100
+# A run whose resume was refused (its policy changed, its record cannot be
+# read) is tried again this much later, not on every look.
+REFUSED_AGAIN_SECONDS = 300.0
+
+# What a run's metadata says once a worker, not a client, queued it again.
+RESUMED_AFTER_KEY = "resumed_after"
+
+
+class WaitingRuns:
+    """Finds the waiting runs whose question is answered or expired.
+
+    Before this, only ``resume_run`` ended a wait. A persistent agent built on
+    0.8.2 (2026-12-29) asked one question that nobody answered: the approval
+    expired, the run kept its task's slot, and no later wake-up ever ran.
+    """
+
+    def __init__(self, manager: Any) -> None:
+        self.manager = manager
+        self._next_look = 0.0
+        self._start_at = 0
+        self._refused: dict[str, float] = {}
+
+    async def look(self) -> bool:
+        """One turn of the worker loop: a look when one is due."""
+        now = time.monotonic()
+        if now < self._next_look:
+            return False
+        self._next_look = now + CHECK_EVERY_SECONDS
+        return await self.resume_decided() > 0
+
+    async def resume_decided(self) -> int:
+        """Queue every waiting run that is decided; returns how many this
+        worker queued. One run that cannot be queued never stops the others."""
+        waiting = await self.manager.task_store.list_waiting_runs()
+        now = time.monotonic()
+        still_waiting = {run.run_id for run in waiting}
+        self._refused = {
+            run_id: until
+            for run_id, until in self._refused.items()
+            if run_id in still_waiting and until > now
+        }
+        queued = 0
+        for run in self._this_look(waiting):
+            if run.run_id in self._refused:
+                continue
+            try:
+                if await self._resume_if_decided(run):
+                    queued += 1
+            except AgentNotFoundError:
+                continue  # another worker's agent: that worker looks after it
+            except (TaskStoreError, RunNotFoundError):
+                continue  # a client, another worker or a cancel got there first
+            except Exception as exc:
+                self._refused[run.run_id] = now + REFUSED_AGAIN_SECONDS
+                logger.warning(
+                    f"Run {run.run_id} has its answer but could not be queued again "
+                    f"({type(exc).__name__}: {exc}); it stays {run.status.value}"
+                )
+        return queued
+
+    def _this_look(self, waiting: list[BackgroundRun]) -> list[BackgroundRun]:
+        if len(waiting) <= CHECK_AT_ONCE:
+            self._start_at = 0
+            return waiting
+        start = self._start_at % len(waiting)
+        self._start_at = start + CHECK_AT_ONCE
+        return (waiting[start:] + waiting[:start])[:CHECK_AT_ONCE]
+
+    async def _resume_if_decided(self, run: BackgroundRun) -> bool:
+        record = await self.manager._supervisor.checkpoint_of(run)
+        if record is None:
+            return False
+        # An expired approval is a no, and the run is told so when it goes on.
+        # A budget request never expires.
+        decided = decided_waiting(record, grace_seconds=GRACE_SECONDS, include_expired=True)
+        if decided is None:
+            return False
+        await self.manager._requeue_waiting(run, resumed_after=decided["decision"])
+        return True
+
+
+def went_on_without_the_client(run: BackgroundRun) -> bool:
+    """Whether a worker already queued this run after its wait."""
+    return RESUMED_AFTER_KEY in run.metadata and run.status not in WAITING_RUN_STATUSES
