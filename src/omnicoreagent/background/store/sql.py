@@ -109,8 +109,21 @@ _ALLOWED_TRANSITIONS: dict[RunStatus, set[RunStatus]] = {
         RunStatus.CANCELLED,
     },
     RunStatus.RETRYING: {RunStatus.QUEUED, RunStatus.CANCELLED},
-    RunStatus.AWAITING_APPROVAL: {RunStatus.QUEUED, RunStatus.CANCELLED},
-    RunStatus.AWAITING_BUDGET: {RunStatus.QUEUED, RunStatus.CANCELLED},
+    # It ends without going back in the queue when a client's own agent.resume ended it.
+    RunStatus.AWAITING_APPROVAL: {
+        RunStatus.QUEUED,
+        RunStatus.COMPLETED,
+        RunStatus.FAILED,
+        RunStatus.TIMEOUT,
+        RunStatus.CANCELLED,
+    },
+    RunStatus.AWAITING_BUDGET: {
+        RunStatus.QUEUED,
+        RunStatus.COMPLETED,
+        RunStatus.FAILED,
+        RunStatus.TIMEOUT,
+        RunStatus.CANCELLED,
+    },
     RunStatus.COMPLETED: set(),
     RunStatus.FAILED: set(),
     RunStatus.CANCELLED: set(),

@@ -7,6 +7,7 @@ from typing import Any
 
 from omnicoreagent.background.attention import Attendant
 from omnicoreagent.background.event_log import BackgroundEventLog
+from omnicoreagent.background.goal_models import GOAL_KEY
 from omnicoreagent.background.models import (
     BackgroundRun,
     RunStatus,
@@ -117,7 +118,10 @@ class BackgroundScheduleDispatcher:
                         # How to go on, not only why (the 0.5.0rc5 gate:
                         # the only way out seemed to be deleting the task).
                         reason += (
-                            " Register the task again with replace=True to bind it "
+                            f" goals.resume({task.metadata[GOAL_KEY]!r}) has it go on under "
+                            "the current policy."
+                            if GOAL_KEY in task.metadata
+                            else " Register the task again with replace=True to bind it "
                             "to the current policy."
                         )
                     await self.attendant.about_pause(task.agent_id, task.task_id, reason)

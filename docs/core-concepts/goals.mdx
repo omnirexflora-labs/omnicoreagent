@@ -147,7 +147,8 @@ or the goal, and can be `async`:
 The worker runs the checks before each of the goal's runs and after it, so an agent isn't
 woken for a goal that is already met. `await manager.goals.check_now(goal_id)` runs them now.
 A check is code, and code isn't saved: register it each time your program starts, in
-every process that runs the manager. A worker without it leaves the goal alone.
+every process that runs the manager. A worker without it leaves the goal, and its runs, to one
+that has it.
 
 ### A person decides
 
@@ -357,7 +358,7 @@ no tool to resume one. To stop everything an agent does at once, see
 
 | Status | |
 |---|---|
-| `active` | The agent wakes on its schedule and works on what is left |
+| `active` | The agent wakes on its schedule and works on what is left. When something holds it, `goal.reason` says what: a question that nobody has answered, a stopped agent, a paused schedule |
 | `waiting` | The agent claims everything that is left. The person who set it accepts or rejects |
 | `met` | Every result is met |
 | `expired` | The end date passed first. `goal.reason` says how much was met |
@@ -406,6 +407,11 @@ To use checks over HTTP, build the server in Python and give it your manager:
 - The record keeps the latest 50 notes and shows a run the latest 10. What has to last
   longer belongs in a [workspace file](/docs/core-concepts/workspace-files).
 - Set `timeout_seconds` for an agent whose tools can hang.
+- `pause_after_failures` counts runs that failed. A run in which a tool returned an error,
+  and the agent said so, completed.
+- With a [policy](/docs/core-concepts/policies) on the manager, a goal set under an older one
+  doesn't run under the new one until somebody says so: `goals.resume` or `goals.change` has
+  it go on, and your app is told that it is paused.
 
 ## Next
 

@@ -457,8 +457,8 @@ manager = BackgroundAgentManager(task_store="sql", on_attention=tell_me)
 | `approval` | A run asks to make a tool call. `item.approvals` has each `approval_id`, `tool_name` and `arguments`, and a `warning` when an earlier call may already have done it | [`agent.resolve_approval`](#a-run-that-waits-for-a-person) |
 | `budget` | A run needs more than its budget has left | [`agent.grant_budget`](/docs/core-concepts/budgets) or `deny_budget` |
 | `accept` | The agent claims that a [goal](/docs/core-concepts/goals) is done | `manager.goals.accept` or `reject` |
-| `goal_over` | A goal is met, ran out of time, or stopped because its runs failed | |
-| `paused` | A schedule stopped by itself, after failures or because the policy changed | `manager.resume_task` |
+| `goal_over` | A goal is met, or ran out of time | |
+| `paused` | A schedule or a goal stopped by itself, after failures or because the policy changed | `manager.resume_task`, or `manager.goals.resume` when the item has a `goal_id` |
 
 `item.question` is text to show a person:
 
@@ -533,6 +533,9 @@ both use the same memory store. An approval that expires ends the wait too: it
 counts as a no, the model is told, and the run goes on to finish, so one
 unanswered question cannot stop a schedule. A budget request has no expiry and
 waits until someone answers it.
+
+`agent.resume(run_id)`, or `POST /runs/{run_id}/resume`, works too. The run then goes on
+where you called it, with its goal's tools, and a stop still reaches it.
 
 To queue the run at once, or when the manager is not started, call
 `resume_run`:

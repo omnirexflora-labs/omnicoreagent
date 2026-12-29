@@ -12,7 +12,7 @@ from omnicoreagent.background.errors import (
 )
 from omnicoreagent.background.models import WAITING_RUN_STATUSES, BackgroundRun
 from omnicoreagent.core.logging import logger
-from omnicoreagent.core.runs import decided_waiting
+from omnicoreagent.core.runs import decided_waiting, not_resumable
 
 # How often a worker looks. A wait lasts minutes to days, and each look reads
 # the agent's record of every run it checks.
@@ -97,10 +97,14 @@ class WaitingRuns:
         # An expired approval is a no, and the run is told so when it goes on.
         # A budget request never expires.
         decided = decided_waiting(record, grace_seconds=GRACE_SECONDS, include_expired=True)
-        if decided is None:
-            return False
-        await self.manager._requeue_waiting(run, resumed_after=decided["decision"])
-        return True
+        if decided is not None:
+            await self.manager._requeue_waiting(run, resumed_after=decided["decision"])
+            return True
+        if record["status"] in {"running", "interrupted"} and not_resumable(record, run.run_id) is None:
+            # A client went on with it (``agent.resume``), and its process died.
+            await self.manager._requeue_waiting(run, resumed_after="interrupted")
+            return True
+        return await self.manager._supervisor.end_as_its_record(run, record)
 
 
 def went_on_without_the_client(run: BackgroundRun) -> bool:

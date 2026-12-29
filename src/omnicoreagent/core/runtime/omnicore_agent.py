@@ -227,6 +227,9 @@ class OmniCoreAgent:
         # Tools of a run that a person started, given its session id: a manager
         # puts them here when the agent may set goals.
         self._conversation_tools: Callable[[str], list[Any]] | None = None
+        # Set by a background manager. A run that waits there for a person goes
+        # on through it when a client resumes it, with its goal's tools and stop.
+        self._resume_in_background: Callable[..., Any] | None = None
         self.telemetry_store = telemetry_store
         self.telemetry_recorder = telemetry_recorder
         self.telemetry_stream = telemetry_stream
@@ -1651,7 +1654,8 @@ class OmniCoreAgent:
         # timed-out run had made). `run(run_id=)` still starts a new attempt.
         if problem is not None and record["status"] != "timeout":
             raise ValueError(problem)
-        try:
+
+        async def go_on() -> Dict[str, Any]:
             return await self.run(
                 None,
                 session_id=record["session_id"],
@@ -1662,6 +1666,11 @@ class OmniCoreAgent:
                     None if trigger == "explicit" else {"trigger": trigger, **resume_cause(record)}
                 ),
             )
+
+        try:
+            if trigger == "explicit" and self._resume_in_background is not None:
+                return await self._resume_in_background(run_id, go_on)
+            return await go_on()
         except RunStateConflict:
             # The version check lost: the orphan sweep (or another client)
             # claimed the run between our read and our first save. The run is
