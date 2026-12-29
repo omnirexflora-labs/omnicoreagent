@@ -304,20 +304,25 @@ class MongoDbTaskStore(AbstractTaskStore):
     async def save_notice(self, notice: Notice) -> None:
         notices = await self._ready("notices")
         await notices.update_one(
-            {"_id": notice.key}, {"$setOnInsert": self._document(notice)}, upsert=True
+            {"_id": notice.key}, {"$setOnInsert": self._notice_document(notice)}, upsert=True
         )
+
+    def _notice_document(self, notice: Notice) -> dict[str, Any]:
+        # What a claim asks for stands beside the data: inside it, no query
+        # can see it.
+        return self._document(notice, due_at=_naive(notice.due_at), tries=notice.tries)
 
     async def claim_notice(self) -> Notice | None:
         notices = await self._ready("notices")
         while True:
             now = _now()
-            document = await notices.find_one({"due_at": {"$lte": now}}, sort=[("due_at", 1)])
+            document = await notices.find_one({"due_at": {"$lte": _naive(now)}}, sort=[("due_at", 1)])
             if document is None:
                 return None
             before = self._model(document, Notice)
             notice = claimed(before, now)
             won = await notices.update_one(
-                {"_id": notice.key, "tries": before.tries}, {"$set": self._document(notice)}
+                {"_id": notice.key, "tries": before.tries}, {"$set": self._notice_document(notice)}
             )
             if won.modified_count:
                 return notice
