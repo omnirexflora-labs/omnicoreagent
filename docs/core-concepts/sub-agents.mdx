@@ -133,7 +133,8 @@ What happened:
   `call["subagent"]["child_trajectory"]`.
 
 <Tip>
-Independent tool calls in the same step execute concurrently. If one child
+Independent tool calls in the same step execute concurrently. Two calls to the
+same sub-agent take turns, since they share its session. If one child
 depends on another's output, state that ordering explicitly in the lead's
 `system_instruction`.
 </Tip>

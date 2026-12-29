@@ -48,6 +48,14 @@ Close a run this agent did not finish itself.
 
 For whoever ended it from outside: a background run cancelled while it waited, or failed because its worker died. The record says `status` (`cancelled`, `failed` or `timeout`) and why, and the request's own budget counters are released, keeping what it spent on the record. A run that already ended is left as it is. Found on the steward's server: such runs stayed "running" or "awaiting_budget" for good, each with its counter still in the ledger.
 
+### `active_run_id`
+
+```python
+def active_run_id(session_id: str) -> Optional[str]: ...
+```
+
+The run this agent has in progress in a session, or None when the session is free. A message for a busy session goes to `steer`.
+
 ### `budget_status`
 
 ```python

@@ -29,6 +29,7 @@ __all__ = [
     "logger",
     # Agents
     "OmniCoreAgent",
+    "SessionBusyError",
     "BackgroundAgentManager",
     "BackgroundAgentSpec",
     "BackgroundTaskSpec",
@@ -207,6 +208,7 @@ _EXPORTS = {
         "omnicoreagent.core.runtime.omnicore_agent",
         "OmniCoreAgent",
     ),
+    "SessionBusyError": ("omnicoreagent.core.sessions", "SessionBusyError"),
     "MCPClient": ("omnicoreagent.mcp_clients_connection", "MCPClient"),
     "BackgroundAgentManager": ("omnicoreagent.background", "BackgroundAgentManager"),
     "BackgroundAgentSpec": ("omnicoreagent.background", "BackgroundAgentSpec"),

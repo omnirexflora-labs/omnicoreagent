@@ -14,6 +14,7 @@ from omnicoreagent.core.runtime.deadline import (
 )
 from omnicoreagent.core.telemetry import TraceStatus
 from omnicoreagent.core.runs import RunStateConflict
+from omnicoreagent.core.sessions import SessionBusyError
 
 from ..admission import admit, run_slot
 from ..models import (
@@ -50,6 +51,7 @@ def create_runs_router() -> APIRouter:
         description="Run the agent with a query and stream SSE events.",
         responses={
             200: {"description": "SSE stream of agent events"},
+            409: {"model": ErrorResponse},
             500: {"model": ErrorResponse},
         },
     )
@@ -63,7 +65,10 @@ def create_runs_router() -> APIRouter:
             f"query_length={len(body.query)}"
         )
 
-        # Before streaming starts, so a busy server can still answer 503.
+        # Before streaming starts, so a busy session can still answer 409 and
+        # a busy server 503. A session taken between here and the run's start
+        # is refused in the stream, as an `error` event.
+        _refuse_if_busy(agent, session_id)
         slot = await admit(request)
         return StreamingResponse(
             # The slot is held while the stream is sent. The background
@@ -92,7 +97,11 @@ def create_runs_router() -> APIRouter:
         response_model=RunResponse,
         summary="Run agent (synchronous)",
         description="Run the agent with a query and return a JSON response.",
-        responses={500: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
+        responses={
+            409: {"model": ErrorResponse},
+            500: {"model": ErrorResponse},
+            503: {"model": ErrorResponse},
+        },
         dependencies=[Depends(run_slot)],
     )
     async def run_agent_sync(request: Request, body: RunRequest) -> RunResponse:
@@ -174,6 +183,13 @@ def create_runs_router() -> APIRouter:
                     **({"side_effects": found} if found else {}),
                 },
             )
+        except SessionBusyError as exc:
+            await finish_serve_trace(
+                serve_trace,
+                status=TraceStatus.FAILED,
+                error={"type": "SessionBusyError", "message": str(exc)},
+            )
+            raise  # the app answers 409, naming the run in progress
         except Exception as exc:
             logger.error(f"OmniServe: Run error - {_public_error(agent, exc)}")
             await finish_serve_trace(
@@ -432,6 +448,14 @@ def create_runs_router() -> APIRouter:
         return RunResponse(session_id=result.get("session_id"), **normalized)
 
     return router
+
+
+def _refuse_if_busy(agent, session_id: str) -> None:
+    """409 for a session with a run in progress, where the agent can say so."""
+    active_run_id = getattr(agent, "active_run_id", None)
+    run_id = active_run_id(session_id) if callable(active_run_id) else None
+    if isinstance(run_id, str):
+        raise SessionBusyError(session_id, run_id)
 
 
 _PUBLIC_APPROVAL_KEYS = (
