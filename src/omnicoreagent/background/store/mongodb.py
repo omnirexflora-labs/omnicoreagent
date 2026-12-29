@@ -272,7 +272,17 @@ class MongoDbTaskStore(AbstractTaskStore):
     async def save_message(self, message: Message) -> bool:
         messages = await self._ready("messages")
         saved = await messages.update_one(
-            {"_id": message.message_id}, {"$setOnInsert": self._document(message)}, upsert=True
+            {"_id": message.message_id},
+            {
+                "$setOnInsert": self._document(
+                    message,
+                    task_id=message.task_id,
+                    sent_at=_naive(message.sent_at),
+                    taken_by=message.taken_by,
+                    read_at=_naive(message.read_at),
+                )
+            },
+            upsert=True,
         )
         return saved.upserted_id is not None
 
@@ -280,7 +290,7 @@ class MongoDbTaskStore(AbstractTaskStore):
         messages = await self._ready("messages")
         wanted = {"read_at": None, **({"task_id": task_id} if task_id is not None else {})}
         return [
-            self._model(document, Message)
+            self._model(document, Message).model_copy(update={"taken_by": document["taken_by"]})
             async for document in messages.find(wanted).sort("sent_at", 1)
         ]
 
@@ -293,31 +303,36 @@ class MongoDbTaskStore(AbstractTaskStore):
 
     async def mark_message_read(self, message_id: str) -> None:
         messages = await self._ready("messages")
-        await messages.update_one({"_id": message_id}, {"$set": {"read_at": _now()}})
+        await messages.update_one({"_id": message_id}, {"$set": {"read_at": _naive(_now())}})
 
     async def delete_read_messages(self, before: datetime) -> None:
         messages = await self._ready("messages")
-        await messages.delete_many({"read_at": {"$ne": None, "$lt": before}})
+        await messages.delete_many({"read_at": {"$ne": None, "$lt": _naive(before)}})
 
     # --- notices ----------------------------------------------------------
 
     async def save_notice(self, notice: Notice) -> None:
         notices = await self._ready("notices")
         await notices.update_one(
-            {"_id": notice.key}, {"$setOnInsert": self._document(notice)}, upsert=True
+            {"_id": notice.key}, {"$setOnInsert": self._notice_document(notice)}, upsert=True
         )
+
+    def _notice_document(self, notice: Notice) -> dict[str, Any]:
+        # What a claim asks for stands beside the data: inside it, no query
+        # can see it.
+        return self._document(notice, due_at=_naive(notice.due_at), tries=notice.tries)
 
     async def claim_notice(self) -> Notice | None:
         notices = await self._ready("notices")
         while True:
             now = _now()
-            document = await notices.find_one({"due_at": {"$lte": now}}, sort=[("due_at", 1)])
+            document = await notices.find_one({"due_at": {"$lte": _naive(now)}}, sort=[("due_at", 1)])
             if document is None:
                 return None
             before = self._model(document, Notice)
             notice = claimed(before, now)
             won = await notices.update_one(
-                {"_id": notice.key, "tries": before.tries}, {"$set": self._document(notice)}
+                {"_id": notice.key, "tries": before.tries}, {"$set": self._notice_document(notice)}
             )
             if won.modified_count:
                 return notice
