@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import time
+from datetime import timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -56,6 +58,7 @@ from omnicoreagent.governance.snapshots import (
 
 _EVENT_REPLAY_TIMEOUT_SECONDS = 2.0
 _EVENT_APPEND_TIMEOUT_SECONDS = 2.0
+_CLEAN_UP_EVERY_SECONDS = 24 * 60 * 60.0
 
 
 class BackgroundAgentManager:
@@ -71,7 +74,18 @@ class BackgroundAgentManager:
         governance_engine: Any = None,
         worker_id: str | None = None,
         lease_seconds: int = 30,
+        run_history_days: int | None = None,
     ) -> None:
+        if run_history_days is not None and (
+            isinstance(run_history_days, bool)
+            or not isinstance(run_history_days, int)
+            or run_history_days < 1
+        ):
+            raise ValueError("run_history_days must be a whole number of days (1 or more), or None")
+        # How long the runs that ended are kept. None, the default, keeps them
+        # all: until this existed, nothing removed them.
+        self.run_history_days = run_history_days
+        self._next_clean_up = 0.0
         self.task_store = TaskStoreRouter.create(task_store)
         self.memory_router = memory_router
         # With no store supplied the manager uses the same durable default as
@@ -883,6 +897,32 @@ class BackgroundAgentManager:
         self._sync_services_config()
         await self._supervisor.recover_expired_run(run)
 
+    async def prune_runs(self, days: int | None = None) -> int:
+        """Remove the runs that ended more than ``days`` days ago
+        (``run_history_days`` when not given), with their attempts, and return
+        how many. A run that is queued, running or waiting is never removed,
+        and nor are the files a run wrote. A started manager does this once a
+        day when ``run_history_days`` is set."""
+        days = self.run_history_days if days is None else days
+        if days is None:
+            return 0
+        return await self.task_store.delete_finished_runs(utc_now() - timedelta(days=days))
+
+    async def _clean_up_when_due(self) -> None:
+        """``prune_runs``, from the worker loop, once a day. It never stops the
+        loop: a clean-up that fails is said, and tried again the next day."""
+        now = time.monotonic()
+        if self.run_history_days is None or now < self._next_clean_up:
+            return
+        self._next_clean_up = now + _CLEAN_UP_EVERY_SECONDS
+        try:
+            removed = await self.prune_runs()
+        except Exception as exc:
+            logger.warning(f"Could not remove old background runs: {type(exc).__name__}: {exc}")
+            return
+        if removed:
+            logger.info(f"Removed {removed} background run(s) older than {self.run_history_days} days")
+
     async def get_run(self, run_id: str) -> BackgroundRun | None:
         """The run: its status, attempts count, timings, result preview and error."""
         return await self.task_store.get_run(run_id)
@@ -970,6 +1010,7 @@ class BackgroundAgentManager:
                 await self.recover_expired_runs()
                 dispatched = await self._dispatch_due_schedules()
                 did_work = await self._execute_one()
+                await self._clean_up_when_due()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

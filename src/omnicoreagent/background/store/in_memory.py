@@ -29,7 +29,7 @@ from omnicoreagent.background.models import (
     initial_schedule_due,
     utc_now,
 )
-from omnicoreagent.background.store.base import AbstractTaskStore
+from omnicoreagent.background.store.base import AbstractTaskStore, ended_before
 
 
 _ALLOWED_TRANSITIONS: dict[RunStatus, set[RunStatus]] = {
@@ -143,6 +143,19 @@ class InMemoryTaskStore(AbstractTaskStore):
                 for attempt_id, attempt in self._attempts.items()
                 if attempt.run_id not in set(run_ids)
             }
+
+    async def delete_finished_runs(self, before: datetime) -> int:
+        async with self._lock:
+            ended = {run_id for run_id, run in self._runs.items() if ended_before(run, before)}
+            for run_id in ended:
+                self._runs.pop(run_id, None)
+                self._cancel_requested.discard(run_id)
+            self._attempts = {
+                attempt_id: attempt
+                for attempt_id, attempt in self._attempts.items()
+                if attempt.run_id not in ended
+            }
+            return len(ended)
 
     async def list_tasks(
         self, agent_id: str | None = None, enabled: bool | None = None

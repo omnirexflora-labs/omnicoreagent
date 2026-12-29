@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from abc import abstractmethod
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from typing import Any, TypeVar
 
 from omnicoreagent.background.models import (
@@ -53,6 +54,11 @@ class SerializedTaskStore(InMemoryTaskStore):
     async def delete_runs_for_task(self, task_id: str) -> None:
         await self._mutate(
             lambda: InMemoryTaskStore.delete_runs_for_task(self, task_id)
+        )
+
+    async def delete_finished_runs(self, before: datetime) -> int:
+        return await self._mutate(
+            lambda: InMemoryTaskStore.delete_finished_runs(self, before)
         )
 
     async def list_tasks(

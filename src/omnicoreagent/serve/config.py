@@ -37,6 +37,7 @@ Environment Variables (OVERRIDE code values):
     OMNICOREAGENT_BACKGROUND_TASK_STORE_PREFIX: Redis task-store key prefix
     OMNICOREAGENT_BACKGROUND_TASK_STORE_COLLECTION_PREFIX: MongoDB collection prefix
     OMNICOREAGENT_BACKGROUND_TASK_STORE_CONNECT_TIMEOUT: Backend connect timeout
+    OMNICOREAGENT_BACKGROUND_RUN_HISTORY_DAYS: Remove background runs this many days after they ended (default: keep all)
     OMNICOREAGENT_BACKGROUND_START_WORKER: Start scheduler/worker loop (default: true)
 
 Priority: Environment variables ALWAYS override code values.
@@ -238,6 +239,11 @@ class OmniServeConfig(BaseModel):
     background_task_store_connect_timeout: float | None = Field(
         default=None, description="Task store backend connect timeout"
     )
+    background_run_history_days: int | None = Field(
+        default=None,
+        ge=1,
+        description="Days a finished background run is kept; None keeps them all",
+    )
     background_start_worker: bool = Field(
         default=True,
         description="Start the background scheduler/worker during OmniServe lifespan",
@@ -367,6 +373,8 @@ class OmniServeConfig(BaseModel):
             self.background_task_store_collection_prefix = val
         if (val := _get_env_float(background_prefix, "TASK_STORE_CONNECT_TIMEOUT")) is not None:
             self.background_task_store_connect_timeout = val
+        if (val := _get_env_int(background_prefix, "RUN_HISTORY_DAYS")) is not None:
+            self.background_run_history_days = val
         if (val := _get_env_bool(background_prefix, "START_WORKER")) is not None:
             self.background_start_worker = val
 

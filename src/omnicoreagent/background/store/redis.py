@@ -60,13 +60,15 @@ from omnicoreagent.background.models import (
     build_occurrence_id,
     initial_schedule_due,
 )
-from omnicoreagent.background.store.base import AbstractTaskStore
+from omnicoreagent.background.store.base import AbstractTaskStore, ended_before
 
 T = TypeVar("T")
 
 # How many queued runs a claim looks at before leaving the rest to the next
 # poll, and how many times an optimistic transaction is retried.
 _CLAIM_CANDIDATES = 50
+# Old runs read, or removed, at once by a clean-up.
+_CLEANUP_PAGE = 500
 _RETRIES = 50
 
 _UNFINISHED = {
@@ -323,6 +325,27 @@ class RedisTaskStore(AbstractTaskStore):
             pipe.delete(self.key("task_runs", task_id))
             pipe.delete(self.key("open", task_id))
             await pipe.execute()
+
+    async def delete_finished_runs(self, before: datetime) -> int:
+        client = await self._connection()
+        removed = 0
+        async for run_id in client.sscan_iter(self.key("runs"), count=_CLEANUP_PAGE):
+            run = await self._run(run_id)
+            if run is None or not ended_before(run, before):
+                continue
+            attempts = await client.zrange(self.key("run_attempts", run_id), 0, -1)
+            async with client.pipeline(transaction=True) as pipe:
+                for attempt_id in attempts:
+                    pipe.delete(self.key("attempt", attempt_id))
+                pipe.delete(self.key("run_attempts", run_id))
+                pipe.delete(self.key("run", run_id))
+                pipe.srem(self.key("runs"), run_id)
+                pipe.srem(self.key("task_runs", run.task_id), run_id)
+                if run.occurrence_id:
+                    pipe.delete(self.key("occurrence", run.task_id, run.occurrence_id))
+                await pipe.execute()
+            removed += 1
+        return removed
 
     async def list_tasks(
         self, agent_id: str | None = None, enabled: bool | None = None

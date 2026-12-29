@@ -312,6 +312,15 @@ and its retry is scheduled for later: the run comes back `queued`, with its
 `queued_at`, and runs only once you `start()` the manager.
 </Note>
 
+## How long runs are kept
+
+Every run stays in the task store until you say otherwise. A task that runs
+every few minutes makes thousands of runs a month, so give the manager a
+window: `BackgroundAgentManager(run_history_days=30)`. A started manager then
+removes the runs that ended longer ago than that, with their attempts, when it
+starts and once a day. Queued, running and waiting runs are never removed.
+`await manager.prune_runs(days=30)` does it now and returns how many went.
+
 ## A run that waits for a person
 
 A background agent under [governance](/docs/core-concepts/policies) can pause

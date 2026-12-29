@@ -615,6 +615,62 @@ async def test_task_store_contract_overlap_queue_and_expired_lease(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("store_kind", SHARED_CONTRACT_BACKENDS)
+async def test_task_store_contract_removes_only_old_runs_that_ended(store_kind, tmp_path):
+    store = await create_store(store_kind, tmp_path)
+    now = datetime.now(timezone.utc)
+    old = now - timedelta(days=40)
+    try:
+        await store.save_agent(agent_spec())
+        await store.save_task(task_spec("done"))
+        await store.save_task(task_spec("open"))
+
+        async def run_of(task_id, *, finished_at=None, occurrence_id=None):
+            run = background_run(task_id, queued_at=old, occurrence_id=occurrence_id)
+            await store.create_run_with_overlap_guard(run, OverlapPolicy.ALLOW_PARALLEL)
+            claimed = await store.claim_next_run("worker", 30)
+            assert claimed.run_id == run.run_id
+            attempt = BackgroundAttempt(
+                run_id=run.run_id, attempt_number=1, worker_id="worker", lease_token=claimed.lease_token
+            )
+            await store.create_attempt(attempt)
+            running = await store.transition_run(
+                run.run_id, {RunStatus.CLAIMED}, RunStatus.RUNNING, {}, "worker", claimed.lease_token
+            )
+            if finished_at is not None:
+                await store.transition_run(
+                    run.run_id, {RunStatus.RUNNING}, RunStatus.COMPLETED,
+                    {"finished_at": finished_at}, "worker", running.lease_token,
+                )
+            else:
+                await store.transition_run(
+                    run.run_id, {RunStatus.RUNNING}, RunStatus.AWAITING_APPROVAL,
+                    {"lease_owner": None, "lease_token": None, "lease_expires_at": None},
+                    "worker", running.lease_token,
+                )
+            return run.run_id
+
+        ended_long_ago = await run_of("done", finished_at=old, occurrence_id="occ-1")
+        # Queued as long ago, but it ended yesterday.
+        ended_yesterday = await run_of("done", finished_at=now - timedelta(days=1))
+        still_waiting = await run_of("open")
+        queued = background_run("open", queued_at=old)
+        await store.create_run_with_overlap_guard(queued, OverlapPolicy.ALLOW_PARALLEL)
+
+        assert await store.delete_finished_runs(now - timedelta(days=30)) == 1
+
+        assert await store.get_run(ended_long_ago) is None
+        assert await store.list_attempts(ended_long_ago) == []
+        kept = {run.run_id for run in await store.list_runs()}
+        assert kept == {ended_yesterday, still_waiting, queued.run_id}
+        assert {run.run_id for run in await store.list_runs(task_id="done")} == {ended_yesterday}
+        assert len(await store.list_attempts(ended_yesterday)) == 1
+        assert await store.delete_finished_runs(now - timedelta(days=30)) == 0
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
 async def test_sql_task_store_contract_persists_across_reconnect(tmp_path):
     url = f"sqlite:///{tmp_path / 'background.db'}"
     first = SqlTaskStore(url=url)

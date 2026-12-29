@@ -54,13 +54,15 @@ from omnicoreagent.background.models import (
     build_occurrence_id,
     initial_schedule_due,
 )
-from omnicoreagent.background.store.base import AbstractTaskStore
+from omnicoreagent.background.store.base import AbstractTaskStore, ended_before
 
 T = TypeVar("T")
 
 # How many queued runs a claim looks at before leaving the rest to the next
 # poll, and how many times a contended write is tried again.
 _CLAIM_CANDIDATES = 50
+# Old runs read, or removed, at once by a clean-up.
+_CLEANUP_PAGE = 500
 _RETRIES = 50
 
 _UNFINISHED = {
@@ -302,6 +304,31 @@ class MongoDbTaskStore(AbstractTaskStore):
         if run_ids:
             await attempts.delete_many({"run_id": {"$in": run_ids}})
         await runs.delete_many({"task_id": task_id})
+
+    async def delete_finished_runs(self, before: datetime) -> int:
+        runs = await self._ready("runs")
+        attempts = await self._ready("attempts")
+        removed, ended = 0, []
+
+        async def remove() -> int:
+            await attempts.delete_many({"run_id": {"$in": ended}})
+            return (await runs.delete_many({"_id": {"$in": ended}})).deleted_count
+
+        # Ended before the cutoff, so queued before it too (or never queued).
+        old = {
+            "status": {"$in": [status.value for status in TERMINAL_RUN_STATUSES]},
+            "$or": [{"queued_at": {"$lt": _naive(before)}}, {"queued_at": None}],
+        }
+        async for document in runs.find(old):
+            run = self._model(document, BackgroundRun)
+            if run is not None and ended_before(run, before):
+                ended.append(run.run_id)
+            if len(ended) >= _CLEANUP_PAGE:
+                removed += await remove()
+                ended = []
+        if ended:
+            removed += await remove()
+        return removed
 
     async def list_tasks(
         self, agent_id: str | None = None, enabled: bool | None = None
