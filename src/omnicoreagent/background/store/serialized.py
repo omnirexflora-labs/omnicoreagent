@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any, TypeVar
 
+from omnicoreagent.background.goal_models import Goal, GoalStatus
 from omnicoreagent.background.models import (
     BackgroundAgentSpec,
     BackgroundAttempt,
@@ -41,6 +42,24 @@ class SerializedTaskStore(InMemoryTaskStore):
 
     async def list_agents(self) -> list[BackgroundAgentSpec]:
         return await self._read(lambda: InMemoryTaskStore.list_agents(self))
+
+    async def save_goal(self, goal: Goal, expected_version: int | None) -> Goal:
+        return await self._mutate(
+            lambda: InMemoryTaskStore.save_goal(self, goal, expected_version)
+        )
+
+    async def get_goal(self, goal_id: str) -> Goal | None:
+        return await self._read(lambda: InMemoryTaskStore.get_goal(self, goal_id))
+
+    async def list_goals(
+        self,
+        agent_id: str | None = None,
+        statuses: set[GoalStatus] | None = None,
+        parent_goal_id: str | None = None,
+    ) -> list[Goal]:
+        return await self._read(
+            lambda: InMemoryTaskStore.list_goals(self, agent_id, statuses, parent_goal_id)
+        )
 
     async def save_task(self, spec: BackgroundTaskSpec) -> None:
         await self._mutate(lambda: InMemoryTaskStore.save_task(self, spec))
@@ -293,6 +312,10 @@ class SerializedTaskStore(InMemoryTaskStore):
                 key: BackgroundAttempt.model_validate(value)
                 for key, value in snapshot.get("attempts", {}).items()
             }
+            self._goals = {
+                key: Goal.model_validate(value)
+                for key, value in snapshot.get("goals", {}).items()
+            }
             self._cancel_requested = set(snapshot.get("cancel_requested", []))
 
     async def _snapshot(self) -> dict[str, Any]:
@@ -309,6 +332,10 @@ class SerializedTaskStore(InMemoryTaskStore):
                 "schedule_states": {
                     key: value.model_dump(mode="json")
                     for key, value in self._schedule_states.items()
+                },
+                "goals": {
+                    key: value.model_dump(mode="json")
+                    for key, value in self._goals.items()
                 },
                 "runs": {
                     key: value.model_dump(mode="json")

@@ -21,6 +21,14 @@ class WorkContext:
     # Calls of earlier runs whose outcome was lost and that nothing has settled
     # since (core/tools/uncertain_repeat.py, ``unsettled_calls``).
     carried: list[dict[str, Any]] = field(default_factory=list)
+    # Tools this run has besides the agent's own (note_progress, for a goal).
+    tools: list[Any] = field(default_factory=list)
+    # Limits this run spends against besides the policy's:
+    # ``{"goal_id": ..., "limits": [...]}``, one for each goal it is part of.
+    budgets: list[dict[str, Any]] = field(default_factory=list)
+    # How many messages of the session's history the run starts from. None is
+    # all of what the memory settings give.
+    history_messages: int | None = None
 
 
 _handed_over: ContextVar[WorkContext | None] = ContextVar(

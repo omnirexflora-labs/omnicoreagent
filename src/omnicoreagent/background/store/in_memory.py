@@ -14,6 +14,7 @@ from omnicoreagent.background.errors import (
     TaskNotFoundError,
     TaskStoreError,
 )
+from omnicoreagent.background.goal_models import Goal, GoalStatus
 from omnicoreagent.background.models import (
     ACTIVE_RUN_STATUSES,
     TERMINAL_RUN_STATUSES,
@@ -29,7 +30,12 @@ from omnicoreagent.background.models import (
     initial_schedule_due,
     utc_now,
 )
-from omnicoreagent.background.store.base import AbstractTaskStore, ended_before
+from omnicoreagent.background.store.base import (
+    AbstractTaskStore,
+    ended_before,
+    goal_conflict,
+    goal_to_save,
+)
 
 
 _ALLOWED_TRANSITIONS: dict[RunStatus, set[RunStatus]] = {
@@ -79,6 +85,7 @@ class InMemoryTaskStore(AbstractTaskStore):
         self._runs: dict[str, BackgroundRun] = {}
         self._attempts: dict[str, BackgroundAttempt] = {}
         self._cancel_requested: set[str] = set()
+        self._goals: dict[str, Goal] = {}
         self._closed = False
 
     async def initialize(self) -> None:
@@ -103,6 +110,35 @@ class InMemoryTaskStore(AbstractTaskStore):
     async def list_agents(self) -> list[BackgroundAgentSpec]:
         async with self._lock:
             return [_copy_model(agent) for agent in self._sorted(self._agents.values())]
+
+    async def save_goal(self, goal: Goal, expected_version: int | None) -> Goal:
+        async with self._lock:
+            current = self._goals.get(goal.goal_id)
+            if (current.version if current else None) != expected_version:
+                raise goal_conflict(goal, expected_version)
+            saved = goal_to_save(goal, expected_version)
+            self._goals[goal.goal_id] = saved
+            return _copy_model(saved)
+
+    async def get_goal(self, goal_id: str) -> Goal | None:
+        async with self._lock:
+            goal = self._goals.get(goal_id)
+            return _copy_model(goal) if goal else None
+
+    async def list_goals(
+        self,
+        agent_id: str | None = None,
+        statuses: set[GoalStatus] | None = None,
+        parent_goal_id: str | None = None,
+    ) -> list[Goal]:
+        async with self._lock:
+            return [
+                _copy_model(goal)
+                for goal in self._sorted(self._goals.values())
+                if (agent_id is None or goal.agent_id == agent_id)
+                and (statuses is None or goal.status in statuses)
+                and (parent_goal_id is None or goal.parent_goal_id == parent_goal_id)
+            ]
 
     async def save_task(self, spec: BackgroundTaskSpec) -> None:
         async with self._lock:

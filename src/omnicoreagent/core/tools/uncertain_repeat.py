@@ -52,7 +52,7 @@ MODES = ("ask", "skip", "off")
 # outside it; a program's calls are each checked on their own; and an agent
 # that works in a shell has to be able to run its tests again after a crash
 # (the policy's own rules on commands still hold).
-_NEVER_ASKED = frozenset({"workspace", "artifact", "discovery", "code", "sandbox"})
+_NEVER_ASKED = frozenset({"workspace", "artifact", "discovery", "code", "sandbox", "goal"})
 
 _LOST = frozenset({"unknown", "cancelled", "timeout"})
 
@@ -269,14 +269,21 @@ def exact_arguments(record: dict[str, Any], call: dict[str, Any]) -> dict[str, A
     return None
 
 
-async def unsettled_calls(record: dict[str, Any], store: Any) -> list[dict[str, Any]]:
+async def unsettled_calls(
+    record: dict[str, Any], store: Any, *, keep_refusals: bool = False
+) -> list[dict[str, Any]]:
     """What a run that is over leaves to the next run of the same work: its lost
-    calls that nobody settled, and the ones it was handed and did not settle."""
-    left = [
-        {key: value for key, value in call.items() if key != "repeat_answer"}
-        for call in record.get("carried") or []
-        if _open(record, call)
-    ]
+    calls that nobody settled, and the ones it was handed and did not settle.
+
+    ``keep_refusals`` also passes on the ones answered with a no, with that
+    answer. One goal is one piece of work, so "don't invite Ada again" holds
+    for all of it; a nightly job's next night is new work.
+    """
+    left = []
+    for call in record.get("carried") or []:
+        kept = _to_pass_on(record, call, keep_refusals)
+        if kept is not None:
+            left.append({**{k: v for k, v in call.items() if k != "repeat_answer"}, **kept})
     calls = record.get("tool_calls") or []
     for call in calls:
         if (
@@ -284,8 +291,10 @@ async def unsettled_calls(record: dict[str, Any], store: Any) -> list[dict[str, 
             or call.get("provider") in _NEVER_ASKED
             # The run is over, so a call that still reads "started" was cut off.
             or not (call.get("outcome") in _LOST or call.get("state") == "started")
-            or not _open(record, call)
         ):
+            continue
+        kept = _to_pass_on(record, call, keep_refusals)
+        if kept is None:
             continue
         if _is_delegation(call) and not await _workers_may_have_acted(
             store, record, call["tool_call_id"]
@@ -304,6 +313,7 @@ async def unsettled_calls(record: dict[str, Any], store: Any) -> list[dict[str, 
                 "tool_call_id": f"{record['run_id']}/{call['tool_call_id']}",
                 "from_run": record["run_id"],
                 "arguments": exact_arguments(record, call),
+                **kept,
             }
         )
     if len(left) > CARRY_AT_MOST:
@@ -314,10 +324,21 @@ async def unsettled_calls(record: dict[str, Any], store: Any) -> list[dict[str, 
     return left[-CARRY_AT_MOST:]
 
 
-def _open(record: dict[str, Any], call: dict[str, Any]) -> bool:
+def _to_pass_on(record: dict, call: dict, keep_refusals: bool) -> dict[str, Any] | None:
+    """What the next run is told of the answer about a lost call, or None when
+    the call is settled and needs no passing on."""
     answer = _answer_for(record, call)
     # A question the run ended on was not answered: ask again.
-    return answer is None or answer["decision"] == "pending"
+    if answer is None or answer["decision"] == "pending":
+        return {}
+    if not keep_refusals or answer["decision"] != "deny":
+        return None
+    by = answer["by"] if answer["by"] == BY_CHECK else f"{record['run_id']}/{answer['by']}"
+    return {
+        "repeat_answer": {
+            "decision": "deny", "by": by, "digest": answer["digest"], "earlier_run": True,
+        }
+    }
 
 
 def _call(record: dict[str, Any], tool_call_id: str | None) -> dict[str, Any] | None:

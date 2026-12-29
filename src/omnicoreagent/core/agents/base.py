@@ -504,6 +504,7 @@ class BaseReactAgent:
         on_event: Any = None,
         telemetry_run_header: dict[str, Any] | None = None,
         resume: dict[str, Any] | None = None,
+        run_tools: list[Any] | None = None,
     ) -> Any:
         """Run native model turns, correlated tool results and final text.
 
@@ -521,7 +522,7 @@ class BaseReactAgent:
         run_usage = Usage()
 
         runtime_local_tools = await self.tool_runtime_registry.prepare_tools(
-            local_tools=local_tools
+            local_tools=local_tools, **({"run_tools": run_tools} if run_tools else {})
         )
         catalog = NativeToolCatalog(
             local_tools=runtime_local_tools,

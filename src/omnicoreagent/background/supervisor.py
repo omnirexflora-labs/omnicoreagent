@@ -17,6 +17,7 @@ from omnicoreagent.core.runs import side_effects
 from omnicoreagent.background.event_log import BackgroundEventLog
 from omnicoreagent.background.models import (
     SETTLED_RUN_STATUSES,
+    TERMINAL_RUN_STATUSES,
     AttemptReason,
     AttemptStatus,
     BackgroundAttempt,
@@ -28,6 +29,7 @@ from omnicoreagent.background.models import (
 )
 from omnicoreagent.background.recovery import BackgroundRunRecovery
 from omnicoreagent.background.between_runs import BetweenRuns, remembers
+from omnicoreagent.background.goals import GOAL_KEY, HISTORY_MESSAGES, goal_brief, goal_tools
 from omnicoreagent.background.run_helpers import (
     build_run_context,
     is_run_due,
@@ -39,6 +41,7 @@ from omnicoreagent.background.run_helpers import (
     run_until_terminal_sleep_seconds,
 )
 from omnicoreagent.background.store.base import AbstractTaskStore
+from omnicoreagent.core.tools.uncertain_repeat import unsettled_calls
 from omnicoreagent.core.work import WorkContext, working_on
 from omnicoreagent.core.telemetry import (
     TelemetryContext,
@@ -111,6 +114,8 @@ class BackgroundSupervisor:
             checkpoint=self.checkpoint_of,
         )
         self.between_runs = BetweenRuns(task_store=self.task_store, checkpoint=self.checkpoint_of)
+        # The manager's goals, set by it: some tasks work toward one.
+        self.goals: Any = None
         self.inline_execution_tasks: dict[str, asyncio.Task] = {}
         self.active_agent_tasks: dict[str, asyncio.Task] = {}
         # Runs this worker stopped because it lost their lease.
@@ -469,6 +474,11 @@ class BackgroundSupervisor:
         if await self.task_store.is_cancel_requested(claimed.run_id):
             await self.mark_terminal(claimed, RunStatus.CANCELLED, "cancelled")
             return
+        if GOAL_KEY in claimed.metadata:
+            over = await self.goals.why_not_run(claimed)
+            if over is not None:
+                await self.mark_terminal(claimed, RunStatus.CANCELLED, f"Not run: {over}")
+                return
         try:
             require_current_policy_snapshot(
                 claimed.metadata,
@@ -590,7 +600,9 @@ class BackgroundSupervisor:
             await self.mark_terminal(running.run, RunStatus.CANCELLED, "cancelled")
             return _ATTEMPT_ALREADY_TERMINAL
         work, note = None, None
-        if remembers(running.task):
+        if GOAL_KEY in running.run.metadata:
+            work, note = await self.prepare_goal_run(running)
+        elif remembers(running.task):
             work, note = await self.between_runs.prepare(running.run, running.agent)
         query = build_run_context(running.run, note)
         agent_task = asyncio.create_task(
@@ -613,6 +625,34 @@ class BackgroundSupervisor:
                 self.fenced_runs.discard(running.run.run_id)
                 raise RunLeaseError(f"Lost the lease of run {running.run.run_id}")
             raise
+
+    async def prepare_goal_run(self, running: _RunningAttempt) -> tuple[WorkContext, str]:
+        goal = await self.goals.get(running.run.metadata[GOAL_KEY])
+        work, note = await self.between_runs.prepare(
+            running.run, running.agent, keep_refusals=True, last_known=goal.lost
+        )
+        work.tools = goal_tools(self.goals, goal, running.run.run_id)
+        work.budgets = await self.goals.budgets_of(goal)
+        work.history_messages = HISTORY_MESSAGES
+        return work, f"{note}\n\n{goal_brief(goal)}"
+
+    async def close_goal_run(self, running: _RunningAttempt) -> None:
+        """A goal's run ended for good: its goal is brought up to date. If the
+        process dies before this, the goal's next run finds the same."""
+        run = await self.task_store.get_run(running.run.run_id)
+        if run is None or run.status not in TERMINAL_RUN_STATUSES:
+            return
+        try:
+            record = await self.checkpoint_of(run)
+            store = getattr(running.agent, "memory_router", None)
+            await self.goals.after_run(
+                run,
+                None
+                if record is None
+                else await unsettled_calls(record, store, keep_refusals=True),
+            )
+        except Exception as exc:  # noqa: BLE001 - the run has ended regardless.
+            logger.warning(f"The goal of run {run.run_id} was not updated: {type(exc).__name__}: {exc}")
 
     async def complete_successful_attempt(
         self, running: _RunningAttempt, result: Any
@@ -751,6 +791,8 @@ class BackgroundSupervisor:
         self.active_agent_tasks.pop(running.run.run_id, None)
         running.heartbeat_task.cancel()
         await self.drain_cancelled_task(running.heartbeat_task)
+        if GOAL_KEY in running.run.metadata:
+            await self.close_goal_run(running)
 
     def track_active_agent_task(self, run_id: str, task: asyncio.Task) -> None:
         self.active_agent_tasks[run_id] = task
@@ -825,12 +867,12 @@ class BackgroundSupervisor:
             async def invoke():
                 if getattr(agent, "mcp_tools", None):
                     await agent.connect_mcp_servers()
-                if await _timed_out_run(agent, run.run_id):
-                    # A retry after a deadline continues the same run. A new
-                    # attempt would wipe its tool calls, and a refund the first
-                    # attempt issued would be issued again.
-                    return await agent.resume(run.run_id, trigger="background_retry")
                 with working_on(work):
+                    if await _timed_out_run(agent, run.run_id):
+                        # A retry after a deadline continues the same run. A new
+                        # attempt would wipe its tool calls, and a refund the first
+                        # attempt issued would be issued again.
+                        return await agent.resume(run.run_id, trigger="background_retry")
                     return await agent.run(**kwargs)
 
             # A deadline marks the run as timed out, not cancelled, in its trace.

@@ -49,6 +49,7 @@ CAPABILITIES: dict[str, str] = {
     "workspace.artifacts.call": "Any other artifact tool.",
     "skill.files.read": "Read a skill's instructions and files.",
     "skill.script.run": "Run a skill's script (run_skill_script): code runs.",
+    "goal.progress": "Use a goal's own tools: note_progress and goal_status. They write only the goal's record, and only in a run of that goal.",
     "code.run": "Run a program with run_code (code mode). Each tool it calls is decided on its own.",
     "sandbox.execute": "Call the execute tool. Each command it runs is then decided as process.exec.",
     "process.exec": "Run a command: in the sandbox (execution surface sandbox), or on the host with the local provider (surface host). Target: resource (the command's name).",
@@ -260,6 +261,8 @@ def tool_capability_name(*, tool_name: str, tool_provider: str) -> str:
     if tool_provider == "code":
         # Running a program in Monty; each tool it calls is authorized on its own.
         return "code.run"
+    if tool_provider == "goal":
+        return "goal.progress"
     return "tool.local.call"
 
 

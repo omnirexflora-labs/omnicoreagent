@@ -36,6 +36,7 @@ from omnicoreagent.background.models import (
 )
 from omnicoreagent.background.between_runs import REMEMBER_KEY, check_can_remember
 from omnicoreagent.background.event_log import BackgroundEventLog
+from omnicoreagent.background.goals import Goals
 from omnicoreagent.background.run_helpers import (
     build_run,
 )
@@ -148,6 +149,9 @@ class BackgroundAgentManager:
         # False, every waiting run is left to ``resume_run``.
         self.resume_decided_runs = True
         self._waiting = WaitingRuns(self)
+        # Work that lasts longer than one run: set, read and settle goals here.
+        self.goals = Goals(self)
+        self._supervisor.goals = self.goals
         self._inline_execution_tasks = self._supervisor.inline_execution_tasks
         self._active_agent_tasks = self._supervisor.active_agent_tasks
         self._events = self._event_log.local_events
@@ -1047,6 +1051,7 @@ class BackgroundAgentManager:
                 await self.recover_expired_runs()
                 if self.resume_decided_runs:
                     await self._waiting.look()
+                await self.goals.look()
                 dispatched = await self._dispatch_due_schedules()
                 did_work = await self._execute_one()
                 await self._clean_up_when_due()

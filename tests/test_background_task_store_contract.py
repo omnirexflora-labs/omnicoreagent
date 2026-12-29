@@ -12,6 +12,9 @@ from omnicoreagent.background import (
     BackgroundAttempt,
     BackgroundRun,
     BackgroundTaskSpec,
+    Goal,
+    GoalConflictError,
+    GoalStatus,
     InMemoryTaskStore,
     MongoDbTaskStore,
     OverlapPolicy,
@@ -702,6 +705,53 @@ async def test_task_store_contract_removes_only_old_runs_that_ended(store_kind, 
         assert await store.delete_finished_runs(now - timedelta(days=30)) == 0
     finally:
         await store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("store_kind", SHARED_CONTRACT_BACKENDS)
+async def test_task_store_contract_goals(store_kind, tmp_path):
+    """A goal is saved whole, only over the version that was read, and found
+    by agent, by status and by the goal above it."""
+    store = await create_store(store_kind, tmp_path)
+    try:
+        first = await store.save_goal(
+            Goal(goal_id="one", agent_id="agent", outcome="x", results=[{"text": "a"}]), None
+        )
+        await store.save_goal(
+            Goal(goal_id="two", agent_id="other", outcome="y", parent_goal_id="one"), None
+        )
+        assert first.version == 1
+        assert await store.get_goal("one") == first
+        assert await store.get_goal("none") is None
+        with pytest.raises(GoalConflictError, match="already exists"):
+            await store.save_goal(Goal(goal_id="one", agent_id="agent", outcome="z"), None)
+
+        met = first.model_copy(update={"status": GoalStatus.MET})
+        saved = await store.save_goal(met, 1)
+        assert (saved.version, saved.status) == (2, GoalStatus.MET)
+        with pytest.raises(GoalConflictError, match="changed since version 1"):
+            await store.save_goal(first, 1)
+
+        async def ids(**asked):
+            return [goal.goal_id for goal in await store.list_goals(**asked)]
+
+        assert await ids() == ["one", "two"]
+        assert await ids(agent_id="other") == ["two"]
+        assert await ids(parent_goal_id="one") == ["two"]
+        assert await ids(statuses={GoalStatus.MET}) == ["one"]
+        assert await ids(statuses={GoalStatus.ACTIVE, GoalStatus.WAITING}) == ["two"]
+
+        # Two workers from one version: one wins.
+        results = await asyncio.gather(
+            *(store.save_goal(saved, 2) for _ in range(5)), return_exceptions=True
+        )
+        assert sum(isinstance(item, Goal) for item in results) == 1
+        # A closed goal that opens again is looked after again.
+        again = (await store.get_goal("one")).model_copy(update={"status": GoalStatus.ACTIVE})
+        await store.save_goal(again, 3)
+        assert await ids(statuses={GoalStatus.ACTIVE}) == ["one", "two"]
+    finally:
+        await close_store(store)
 
 
 @pytest.mark.asyncio

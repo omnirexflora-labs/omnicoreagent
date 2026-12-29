@@ -46,6 +46,7 @@ from omnicoreagent.background.errors import (
     TaskNotFoundError,
     TaskStoreError,
 )
+from omnicoreagent.background.goal_models import Goal, GoalStatus
 from omnicoreagent.background.models import (
     ACTIVE_RUN_STATUSES,
     TERMINAL_RUN_STATUSES,
@@ -60,7 +61,12 @@ from omnicoreagent.background.models import (
     build_occurrence_id,
     initial_schedule_due,
 )
-from omnicoreagent.background.store.base import AbstractTaskStore, ended_before
+from omnicoreagent.background.store.base import (
+    AbstractTaskStore,
+    ended_before,
+    goal_conflict,
+    goal_to_save,
+)
 from omnicoreagent.core.sql_schema import create_tables
 
 T = TypeVar("T")
@@ -366,6 +372,71 @@ class SqlTaskStore(AbstractTaskStore):
         with self._connection() as connection:
             rows = connection.execute(agents.select().order_by(agents.c.created_at)).all()
         return [self._model(BackgroundAgentSpec, row) for row in rows]
+
+    # --- goals ------------------------------------------------------------
+
+    async def save_goal(self, goal: Goal, expected_version: int | None) -> Goal:
+        return await self._call(self._save_goal, goal, expected_version)
+
+    def _save_goal(self, goal: Goal, expected_version: int | None) -> Goal:
+        from sqlalchemy.exc import IntegrityError
+
+        goals = self._tables.goals
+        saved = goal_to_save(goal, expected_version)
+        row = {
+            "goal_id": saved.goal_id,
+            "agent_id": saved.agent_id,
+            "status": saved.status.value,
+            "parent_goal_id": saved.parent_goal_id,
+            "created_at": _naive(saved.created_at),
+            "version": saved.version,
+            "data": saved.model_dump_json(),
+        }
+        try:
+            with self._transaction() as connection:
+                if expected_version is None:
+                    connection.execute(goals.insert().values(**row))
+                    return saved
+                updated = connection.execute(
+                    goals.update()
+                    .where(goals.c.goal_id == goal.goal_id, goals.c.version == expected_version)
+                    .values(**row)
+                )
+        except IntegrityError:
+            raise goal_conflict(goal, expected_version) from None
+        if updated.rowcount == 0:
+            raise goal_conflict(goal, expected_version)
+        return saved
+
+    async def get_goal(self, goal_id: str) -> Goal | None:
+        return await self._call(self._get_goal, goal_id)
+
+    def _get_goal(self, goal_id: str) -> Goal | None:
+        goals = self._tables.goals
+        with self._connection() as connection:
+            row = connection.execute(goals.select().where(goals.c.goal_id == goal_id)).first()
+        return self._model(Goal, row) if row else None
+
+    async def list_goals(
+        self,
+        agent_id: str | None = None,
+        statuses: set[GoalStatus] | None = None,
+        parent_goal_id: str | None = None,
+    ) -> list[Goal]:
+        return await self._call(self._list_goals, agent_id, statuses, parent_goal_id)
+
+    def _list_goals(self, agent_id, statuses, parent_goal_id) -> list[Goal]:
+        goals = self._tables.goals
+        statement = goals.select().order_by(goals.c.created_at)
+        if agent_id is not None:
+            statement = statement.where(goals.c.agent_id == agent_id)
+        if statuses is not None:
+            statement = statement.where(goals.c.status.in_([item.value for item in statuses]))
+        if parent_goal_id is not None:
+            statement = statement.where(goals.c.parent_goal_id == parent_goal_id)
+        with self._connection() as connection:
+            rows = connection.execute(statement).all()
+        return [self._model(Goal, row) for row in rows]
 
     # --- tasks ------------------------------------------------------------
 

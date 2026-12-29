@@ -46,6 +46,7 @@ from omnicoreagent.background.errors import (
     TaskNotFoundError,
     TaskStoreError,
 )
+from omnicoreagent.background.goal_models import OPEN_GOAL_STATUSES, Goal, GoalStatus
 from omnicoreagent.background.models import (
     ACTIVE_RUN_STATUSES,
     TERMINAL_RUN_STATUSES,
@@ -61,7 +62,12 @@ from omnicoreagent.background.models import (
     build_occurrence_id,
     initial_schedule_due,
 )
-from omnicoreagent.background.store.base import AbstractTaskStore, ended_before
+from omnicoreagent.background.store.base import (
+    AbstractTaskStore,
+    ended_before,
+    goal_conflict,
+    goal_to_save,
+)
 
 T = TypeVar("T")
 
@@ -260,6 +266,53 @@ class RedisTaskStore(AbstractTaskStore):
             if found is not None:
                 agents.append(found)
         return self._sorted(agents)
+
+    # --- goals ------------------------------------------------------------
+
+    async def save_goal(self, goal: Goal, expected_version: int | None) -> Goal:
+        key = self.key("goal", goal.goal_id)
+
+        async def work(pipe):
+            data = await pipe.hget(key, "data")
+            current = Goal.model_validate_json(data) if data else None
+            if (current.version if current else None) != expected_version:
+                raise goal_conflict(goal, expected_version)
+            saved = goal_to_save(goal, expected_version)
+            pipe.multi()
+            self._write(pipe, key, saved)
+            pipe.sadd(self.key("goals"), saved.goal_id)
+            # The ones a worker looks after, read every few seconds: finished
+            # goals stay in the store and out of that read.
+            if saved.is_open:
+                pipe.sadd(self.key("open_goals"), saved.goal_id)
+            else:
+                pipe.srem(self.key("open_goals"), saved.goal_id)
+            return saved
+
+        return await self._transaction([key], work)
+
+    async def get_goal(self, goal_id: str) -> Goal | None:
+        return await self._load(self.key("goal", goal_id), Goal)
+
+    async def list_goals(
+        self,
+        agent_id: str | None = None,
+        statuses: set[GoalStatus] | None = None,
+        parent_goal_id: str | None = None,
+    ) -> list[Goal]:
+        client = await self._connection()
+        only_open = statuses is not None and statuses <= OPEN_GOAL_STATUSES
+        found = []
+        for goal_id in await client.smembers(self.key("open_goals" if only_open else "goals")):
+            goal = await self.get_goal(goal_id)
+            if (
+                goal is not None
+                and (agent_id is None or goal.agent_id == agent_id)
+                and (statuses is None or goal.status in statuses)
+                and (parent_goal_id is None or goal.parent_goal_id == parent_goal_id)
+            ):
+                found.append(goal)
+        return self._sorted(found)
 
     # --- tasks ------------------------------------------------------------
 

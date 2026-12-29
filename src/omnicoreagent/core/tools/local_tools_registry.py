@@ -9,7 +9,7 @@ from omnicoreagent.core.tools.call_start import current_start_box, note_may_have
 
 
 # Built-in tool families governance classifies by their own capabilities.
-INTERNAL_TOOL_PROVIDERS = frozenset({"workspace", "artifact", "skill", "sandbox", "code"})
+INTERNAL_TOOL_PROVIDERS = frozenset({"workspace", "artifact", "skill", "sandbox", "code", "goal"})
 
 
 def _valid_check(name: str, check: Callable | None, function: Callable) -> Callable | None:

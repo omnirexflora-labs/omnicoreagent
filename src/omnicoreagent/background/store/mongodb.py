@@ -40,6 +40,7 @@ from omnicoreagent.background.errors import (
     TaskNotFoundError,
     TaskStoreError,
 )
+from omnicoreagent.background.goal_models import Goal, GoalStatus
 from omnicoreagent.background.models import (
     ACTIVE_RUN_STATUSES,
     TERMINAL_RUN_STATUSES,
@@ -54,7 +55,12 @@ from omnicoreagent.background.models import (
     build_occurrence_id,
     initial_schedule_due,
 )
-from omnicoreagent.background.store.base import AbstractTaskStore, ended_before
+from omnicoreagent.background.store.base import (
+    AbstractTaskStore,
+    ended_before,
+    goal_conflict,
+    goal_to_save,
+)
 
 T = TypeVar("T")
 
@@ -206,6 +212,8 @@ class MongoDbTaskStore(AbstractTaskStore):
         await runs.create_index([("task_id", 1), ("occurrence_id", 1)])
         await runs.create_index([("lease_expires_at", 1)])
         await self._collection("tasks").create_index([("agent_id", 1)])
+        await self._collection("goals").create_index([("status", 1)])
+        await self._collection("goals").create_index([("parent_goal_id", 1)])
         await self._collection("attempts").create_index(
             [("run_id", 1), ("attempt_number", 1)]
         )
@@ -252,6 +260,57 @@ class MongoDbTaskStore(AbstractTaskStore):
             async for document in agents.find().sort("created_at", 1)
         ]
         return self._sorted([agent for agent in found if agent is not None])
+
+    # --- goals ------------------------------------------------------------
+
+    async def save_goal(self, goal: Goal, expected_version: int | None) -> Goal:
+        from pymongo.errors import DuplicateKeyError
+
+        goals = await self._ready("goals")
+        saved = goal_to_save(goal, expected_version)
+        document = self._document(
+            saved,
+            agent_id=saved.agent_id,
+            status=saved.status.value,
+            parent_goal_id=saved.parent_goal_id,
+            created_at=_naive(saved.created_at),
+            version=saved.version,
+        )
+        if expected_version is None:
+            try:
+                await goals.insert_one({"_id": saved.goal_id, **document})
+            except DuplicateKeyError:
+                raise goal_conflict(goal, expected_version) from None
+            return saved
+        result = await goals.update_one(
+            {"_id": goal.goal_id, "version": expected_version}, {"$set": document}
+        )
+        if result.matched_count == 0:
+            raise goal_conflict(goal, expected_version)
+        return saved
+
+    async def get_goal(self, goal_id: str) -> Goal | None:
+        goals = await self._ready("goals")
+        return self._model(await goals.find_one({"_id": goal_id}), Goal)
+
+    async def list_goals(
+        self,
+        agent_id: str | None = None,
+        statuses: set[GoalStatus] | None = None,
+        parent_goal_id: str | None = None,
+    ) -> list[Goal]:
+        goals = await self._ready("goals")
+        wanted: dict[str, Any] = {}
+        if agent_id is not None:
+            wanted["agent_id"] = agent_id
+        if statuses is not None:
+            wanted["status"] = {"$in": [item.value for item in statuses]}
+        if parent_goal_id is not None:
+            wanted["parent_goal_id"] = parent_goal_id
+        return [
+            self._model(document, Goal)
+            async for document in goals.find(wanted).sort("created_at", 1)
+        ]
 
     # --- tasks ------------------------------------------------------------
 

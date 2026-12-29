@@ -5,6 +5,8 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from datetime import datetime
 
+from omnicoreagent.background.errors import GoalConflictError
+from omnicoreagent.background.goal_models import Goal, GoalStatus
 from omnicoreagent.background.models import (
     BackgroundAgentSpec,
     BackgroundAttempt,
@@ -15,6 +17,7 @@ from omnicoreagent.background.models import (
     RunStatus,
     TERMINAL_RUN_STATUSES,
     ensure_utc,
+    utc_now,
 )
 
 
@@ -59,6 +62,27 @@ class AbstractTaskStore(ABC):
         raise NotImplementedError(
             f"{type(self).__name__} cannot remove old runs: it has no delete_finished_runs"
         )
+
+    # Goals. Not abstract: a store written before they existed still runs
+    # tasks, and only refuses a goal.
+
+    async def save_goal(self, goal: Goal, expected_version: int | None) -> Goal:
+        """Save a goal if it is still at ``expected_version`` (None: only if it
+        is new), and return it as saved. ``GoalConflictError`` otherwise: two
+        workers never overwrite each other's progress."""
+        raise NotImplementedError(f"{type(self).__name__} cannot keep goals")
+
+    async def get_goal(self, goal_id: str) -> Goal | None:
+        raise NotImplementedError(f"{type(self).__name__} cannot keep goals")
+
+    async def list_goals(
+        self,
+        agent_id: str | None = None,
+        statuses: set[GoalStatus] | None = None,
+        parent_goal_id: str | None = None,
+    ) -> list[Goal]:
+        """Goals, the oldest first."""
+        raise NotImplementedError(f"{type(self).__name__} cannot keep goals")
 
     @abstractmethod
     async def list_tasks(
@@ -203,6 +227,18 @@ class AbstractTaskStore(ABC):
 
     @abstractmethod
     async def is_cancel_requested(self, run_id: str) -> bool: ...
+
+
+def goal_conflict(goal: Goal, expected_version: int | None) -> GoalConflictError:
+    if expected_version is None:
+        return GoalConflictError(f"Goal {goal.goal_id} already exists")
+    return GoalConflictError(f"Goal {goal.goal_id} changed since version {expected_version}")
+
+
+def goal_to_save(goal: Goal, expected_version: int | None) -> Goal:
+    return goal.model_copy(
+        update={"version": (expected_version or 0) + 1, "updated_at": utc_now()}, deep=True
+    )
 
 
 def ended_before(run: BackgroundRun, before: datetime) -> bool:

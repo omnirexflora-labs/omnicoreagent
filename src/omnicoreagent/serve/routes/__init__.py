@@ -22,6 +22,8 @@ def create_agent_router(config: OmniServeConfig) -> APIRouter:
     router.include_router(create_metrics_router())
     if config.background_enabled:
         from .background import create_background_router
+        from .goals import create_goals_router
 
         router.include_router(create_background_router())
+        router.include_router(create_goals_router())
     return router

@@ -48,6 +48,16 @@ def _sandbox_ask_rules() -> list[PolicyRule]:
     ]
 
 
+def _goal_rule() -> PolicyRule:
+    """A goal's own tools write its record and nothing else, and only a goal
+    your code or a person set has them: allowed in every profile."""
+    return PolicyRule(
+        rule_id="allow_goal_progress",
+        effect=PolicyEffect.ALLOW,
+        capability="goal.progress",
+    )
+
+
 def _sandbox_allow_rules() -> list[PolicyRule]:
     """Contained execution, skill scripts, and code mode, allowed by the dev profiles."""
     return [
@@ -135,6 +145,7 @@ def _permissive_dev_policy() -> PolicyEnvelope:
             ask=_sandbox_ask_rules(),
             allow=[
                 *_sandbox_allow_rules(),
+                _goal_rule(),
                 PolicyRule(
                     rule_id="allow_local_dev_workspace",
                     effect=PolicyEffect.ALLOW,
@@ -268,6 +279,7 @@ def _interactive_dev_policy() -> PolicyEnvelope:
             ],
             allow=[
                 *_sandbox_allow_rules(),
+                _goal_rule(),
                 PolicyRule(
                     rule_id="allow_local_tools",
                     effect=PolicyEffect.ALLOW,
@@ -317,6 +329,7 @@ def _strict_production_policy() -> PolicyEnvelope:
                 ),
             ],
             allow=[
+                _goal_rule(),
                 PolicyRule(
                     rule_id="allow_governance_telemetry",
                     effect=PolicyEffect.ALLOW,

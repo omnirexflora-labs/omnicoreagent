@@ -112,7 +112,8 @@ class ToolRuntimeRegistry:
         self.tool_offloader.bind_workspace(self.workspace)
         return self.workspace
 
-    async def prepare_tools(self, local_tools: Any = None):
+    async def prepare_tools(self, local_tools: Any = None, *, run_tools: Any = None):
+        """The tools of one run. ``run_tools`` are the ones only this run has."""
         # This agent's tools (files, artifacts, skills, execute, run_code) are
         # bound to its own workspace: they go on its own copy of your
         # registry, never on the registry itself, which other agents may
@@ -127,10 +128,14 @@ class ToolRuntimeRegistry:
             or (self.enable_agent_skills and self.skill_manager)
             or self.sandbox_execution is not None
             or bool(getattr(self.code_mode, "enabled", False))
+            or bool(run_tools)
         )
 
         if registry is None and needs_internal_registry:
             registry = self.register_internal_tool
+            if run_tools:
+                # That one is the agent's: what one run adds stays with the run.
+                registry = registry.copy()
 
         if registry is None:
             return None
@@ -175,6 +180,15 @@ class ToolRuntimeRegistry:
                 if name not in self.only_tools:
                     registry.tools.pop(name)
                     registry._internal_tool_providers.pop(name, None)
+
+        for tool in run_tools or []:
+            if registry.get_tool(tool.name) is not None:
+                raise ValueError(
+                    f"The agent has a tool named {tool.name!r}, which a goal's runs need "
+                    "for their own. Rename yours"
+                )
+            registry.tools[tool.name.lower()] = tool
+            registry._internal_tool_providers[tool.name.lower()] = tool.provider
 
         if getattr(self.code_mode, "enabled", False) and (
             self.only_tools is None or "run_code" in self.only_tools

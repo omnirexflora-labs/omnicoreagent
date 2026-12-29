@@ -323,3 +323,113 @@ async def wait_for_run(run_id: str, timeout_seconds: float | None = None, poll_i
 ```
 
 Wait for one specific run to become terminal without executing work.
+
+## `manager.goals`
+
+The guide is [Goals](/docs/core-concepts/goals).
+
+### `accept`
+
+```python
+async def accept(goal_id: str, result_id: str | None = None, *, by: str | None = None) -> Goal: ...
+```
+
+Say that a result is met. Without `result_id`, everything the agent has claimed. The goal is met once every result is.
+
+### `after_run`
+
+```python
+async def after_run(run: BackgroundRun, lost: list[dict[str, Any]] | None) -> None: ...
+```
+
+A run of a goal ended: keep what it left open, and run the checks.
+
+### `budgets_of`
+
+```python
+async def budgets_of(goal: Goal) -> list[dict[str, Any]]: ...
+```
+
+The limits a run of this goal spends against: the goal's own, and those of every goal above it.
+
+### `change`
+
+```python
+async def change(goal_id: str, *, outcome: str = unchanged, results: list[GoalResult | dict[str, Any] | str] = unchanged, ends_at: datetime | str | None = unchanged, check_every: str | int | timedelta = unchanged, budget: list[dict[str, Any]] | None = unchanged, by: str | None = None) -> Goal: ...
+```
+
+Change a goal. What it was stays in `goal.changes`. A result whose text, target and check stay the same keeps its progress. The agent has no way to do this: stuck, it could lower the bar.
+
+### `check`
+
+```python
+def check(function: Callable | None = None, *, name: str | None = None) -> Callable: ...
+```
+
+Register a function that decides whether a result is met, under its own name or `name`. It takes nothing, or the goal, may be async, and returns True or False, a number for a result with a `target`, or None when it cannot tell. Functions are not saved: register it each time your program starts, in every process that runs the manager.
+
+### `check_now`
+
+```python
+async def check_now(goal_id: str) -> Goal: ...
+```
+
+Run the goal's checks now, and settle what they say. A worker does this before each of the goal's runs and after it.
+
+### `create`
+
+```python
+async def create(goal_id: str | None = None, *, outcome: str, results: list[GoalResult | dict[str, Any] | str] | None = None, agent_id: str | None = None, created_by: str | None = None, ends_at: datetime | str | None = None, check_every: str | int | timedelta = '1d', budget: list[dict[str, Any]] | None = None, timeout_seconds: int | None = None) -> Goal: ...
+```
+
+Set a goal, and wake the agent to start on it.
+
+`outcome` says what is true once the goal is met. `results` are the things that prove it, each a sentence or a `GoalResult`; without any, the outcome is the only one. `created_by` is the person who set it and judges what no check can; without it, your code does. `check_every` ("6h", "1d", or seconds) is how often the agent wakes. `budget` takes the limits of governance budgets, spent by all the goal's runs together.
+
+### `get`
+
+```python
+async def get(goal_id: str) -> Goal: ...
+```
+
+The goal as it stands: `status`, `done`, `left`, `notes`.
+
+### `list`
+
+```python
+async def list(*, agent_id: str | None = None, status: GoalStatus | str | None = None) -> list[Goal]: ...
+```
+
+Every goal, one agent's, or the ones with one status.
+
+### `look`
+
+```python
+async def look() -> None: ...
+```
+
+One turn of the worker loop: goals whose end date passed, that asked to be woken early, or whose task a crash kept from being made.
+
+### `note_progress`
+
+```python
+async def note_progress(goal_id: str, text: str, *, result_id: str | None = None, value: float | None = None, done: bool = False, run_id: str | None = None) -> Goal: ...
+```
+
+What the agent's `note_progress` tool does: keep a note, and claim a result when it says `done`. A claim settles nothing by itself.
+
+### `reject`
+
+```python
+async def reject(goal_id: str, result_id: str, note: str, *, by: str | None = None) -> Goal: ...
+```
+
+Send a result back with a `note` that says why, and wake the agent to go on.
+
+### `why_not_run`
+
+```python
+async def why_not_run(run: BackgroundRun) -> str | None: ...
+```
+
+Why a run of a goal should not start, or None. Its checks run first, so an agent is not woken for a goal that is already met.

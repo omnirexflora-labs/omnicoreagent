@@ -1,0 +1,763 @@
+"""Goals: work that lasts longer than one run, judged by its outcome.
+
+A background task is a question and a schedule, so every run starts from the
+same question and nothing says when the work is over. A goal is a record: the
+outcome, the results that prove it, the evidence so far, an end date and a
+budget. Each run is shown the record, works on what is left, and writes down
+what it found. By wake-up 240 of a test agent (2026-12-29) one that carried its
+conversation instead sent about 102,000 tokens with every model call; with a
+short window and a record, about 2,150.
+
+Everything goes through ``manager.goals``, whoever sets the goal: your code, a
+person (``created_by=``), or the agent. Who decides that a result is met is
+settled when the goal is set: the function its ``check`` names, or, without
+one, whoever set the goal. Never the agent that works on it: judging itself, it
+could call an easy version of the work done.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
+from dataclasses import asdict
+from datetime import datetime, time as time_of_day, timedelta, timezone
+import inspect
+import re
+import time
+from typing import Any
+
+from omnicoreagent.background.errors import (
+    AgentNotFoundError,
+    GoalAlreadyExistsError,
+    GoalClosedError,
+    GoalConflictError,
+    GoalNotFoundError,
+    NotYourGoalError,
+)
+from omnicoreagent.background.between_runs import REMEMBER_KEY
+from omnicoreagent.background.goal_models import (
+    CHANGES_KEPT,
+    DEVELOPER,
+    NOTES_KEPT,
+    OPEN_GOAL_STATUSES,
+    Goal,
+    GoalNote,
+    GoalResult,
+    GoalStatus,
+    ResultState,
+)
+from omnicoreagent.background.models import (
+    WAITING_RUN_STATUSES,
+    BackgroundRun,
+    BackgroundTaskSpec,
+    RunStatus,
+    ScheduleSpec,
+    ScheduleType,
+    ensure_utc,
+    utc_now,
+)
+from omnicoreagent.core.logging import logger
+from omnicoreagent.core.tools.local_tools_registry import Tool
+
+# Where a goal's background task says which goal it works on.
+GOAL_KEY = "goal_id"
+# How often a worker looks for goals whose end date passed, or to wake early.
+LOOK_EVERY_SECONDS = 5.0
+CHECK_SECONDS = 30.0
+# Messages of the goal's conversation that a run is shown. The record carries
+# what matters, so the conversation need not.
+HISTORY_MESSAGES = 12
+_NOTES_SHOWN = 10
+_SAVE_RETRIES = 20
+_EVERY = re.compile(r"^\s*(\d+)\s*([smhdw])\s*$")
+_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
+
+
+class _AsItIs:
+    def __repr__(self) -> str:
+        return "unchanged"
+
+
+_UNSET: Any = _AsItIs()
+
+
+class Goals:
+    """Set goals, see what is done and what is left, and settle results.
+
+    ``by`` names who is asking. Without it, your own code is, and it may do
+    anything. With it, that person has to be the one the goal answers to. The
+    name is taken as given: checking who a caller really is belongs to your app.
+    """
+
+    def __init__(self, manager: Any) -> None:
+        self._manager = manager
+        self._checks: dict[str, Callable] = {}
+        self._next_look = 0.0
+        self._store_keeps_goals = True
+
+    @property
+    def _store(self) -> Any:
+        return self._manager.task_store
+
+    # --- your code ---------------------------------------------------------
+
+    def check(self, function: Callable | None = None, *, name: str | None = None) -> Callable:
+        """Register a function that decides whether a result is met, under its
+        own name or ``name``. It takes nothing, or the goal, may be async, and
+        returns True or False, a number for a result with a ``target``, or None
+        when it cannot tell. Functions are not saved: register it each time
+        your program starts, in every process that runs the manager."""
+
+        def register(decided_by: Callable) -> Callable:
+            if not callable(decided_by):
+                raise TypeError("a goal's check must be a function")
+            self._checks[name or decided_by.__name__] = decided_by
+            return decided_by
+
+        return register if function is None else register(function)
+
+    async def create(
+        self,
+        goal_id: str | None = None,
+        *,
+        outcome: str,
+        results: list[GoalResult | dict[str, Any] | str] | None = None,
+        agent_id: str | None = None,
+        created_by: str | None = None,
+        ends_at: datetime | str | None = None,
+        check_every: str | int | timedelta = "1d",
+        budget: list[dict[str, Any]] | None = None,
+        timeout_seconds: int | None = None,
+    ) -> Goal:
+        """Set a goal, and wake the agent to start on it.
+
+        ``outcome`` says what is true once the goal is met. ``results`` are the
+        things that prove it, each a sentence or a ``GoalResult``; without any,
+        the outcome is the only one. ``created_by`` is the person who set it
+        and judges what no check can; without it, your code does.
+        ``check_every`` ("6h", "1d", or seconds) is how often the agent wakes.
+        ``budget`` takes the limits of governance budgets, spent by all the
+        goal's runs together."""
+        goal = Goal(
+            **({"goal_id": goal_id} if goal_id else {}),
+            agent_id=agent_id or await self._only_agent(),
+            outcome=outcome,
+            results=[_result(item) for item in results or []],
+            created_by=created_by or DEVELOPER,
+            created_by_type="person" if created_by and created_by != DEVELOPER else "developer",
+            ends_at=_end(ends_at),
+            check_every_seconds=_every(check_every),
+            budget=_limits(budget),
+        )
+        return await self._start(goal, timeout_seconds)
+
+    async def get(self, goal_id: str) -> Goal:
+        """The goal as it stands: ``status``, ``done``, ``left``, ``notes``."""
+        goal = await self._store.get_goal(goal_id)
+        if goal is None:
+            raise GoalNotFoundError(f"Goal not found: {goal_id}")
+        return goal
+
+    async def list(
+        self, *, agent_id: str | None = None, status: GoalStatus | str | None = None
+    ) -> list[Goal]:
+        """Every goal, one agent's, or the ones with one status."""
+        statuses = None if status is None else {GoalStatus(status)}
+        return await self._store.list_goals(agent_id=agent_id, statuses=statuses)
+
+    async def accept(
+        self, goal_id: str, result_id: str | None = None, *, by: str | None = None
+    ) -> Goal:
+        """Say that a result is met. Without ``result_id``, everything the
+        agent has claimed. The goal is met once every result is."""
+
+        def settle(goal: Goal) -> None:
+            _may_judge(goal, by)
+            chosen = (
+                [goal.result(result_id)]
+                if result_id is not None
+                else [item for item in goal.results if item.state == ResultState.CLAIMED]
+            )
+            if not chosen:
+                raise ValueError(f"Nothing to accept: the agent has claimed no result of {goal_id}")
+            for item in chosen:
+                _has_no_check(item)
+                item.state, item.met_by, item.sent_back = ResultState.MET, by or DEVELOPER, None
+
+        return await self._change(goal_id, settle)
+
+    async def reject(
+        self, goal_id: str, result_id: str, note: str, *, by: str | None = None
+    ) -> Goal:
+        """Send a result back with a ``note`` that says why, and wake the agent
+        to go on."""
+        if not note or not note.strip():
+            raise ValueError("say why in note: the agent works from it")
+
+        def send_back(goal: Goal) -> None:
+            _may_judge(goal, by)
+            item = goal.result(result_id)
+            _has_no_check(item)
+            item.state, item.met_by, item.sent_back = ResultState.OPEN, None, note.strip()
+            goal.wake_soon = True
+
+        return await self._change(goal_id, send_back)
+
+    async def change(
+        self,
+        goal_id: str,
+        *,
+        outcome: str = _UNSET,
+        results: list[GoalResult | dict[str, Any] | str] = _UNSET,
+        ends_at: datetime | str | None = _UNSET,
+        check_every: str | int | timedelta = _UNSET,
+        budget: list[dict[str, Any]] | None = _UNSET,
+        by: str | None = None,
+    ) -> Goal:
+        """Change a goal. What it was stays in ``goal.changes``. A result whose
+        text, target and check stay the same keeps its progress. The agent has
+        no way to do this: stuck, it could lower the bar."""
+
+        def edit(goal: Goal) -> None:
+            _may_judge(goal, by)
+            before = {
+                "at": utc_now().isoformat(),
+                "by": by or DEVELOPER,
+                "outcome": goal.outcome,
+                "results": [
+                    item.model_dump(mode="json", include={"id", "text", "target", "check"})
+                    for item in goal.results
+                ],
+                "ends_at": goal.ends_at.isoformat() if goal.ends_at else None,
+                "check_every_seconds": goal.check_every_seconds,
+                "budget": goal.budget,
+            }
+            if outcome is not _UNSET:
+                goal.outcome = outcome
+            if results is not _UNSET:
+                goal.results = _keep_progress(goal.results, [_result(item) for item in results])
+                self._know_the_checks(goal)
+            if ends_at is not _UNSET:
+                goal.ends_at = _end(ends_at)
+            if check_every is not _UNSET:
+                goal.check_every_seconds = _every(check_every)
+            if budget is not _UNSET:
+                goal.budget = _limits(budget)
+            Goal.model_validate(goal.model_dump())
+            goal.changes = [*goal.changes, before][-CHANGES_KEPT:]
+            goal.status, goal.wake_soon = GoalStatus.ACTIVE, True
+
+        goal = await self._change(goal_id, edit, when={*OPEN_GOAL_STATUSES, GoalStatus.EXPIRED})
+        if goal.status == GoalStatus.ACTIVE:
+            # A new schedule starts counting again, so the wake-up is asked for
+            # after it. A run under way asks for its own when it ends.
+            await self._manager.update_task(goal.task_id, {"schedule": _schedule(goal)})
+            if not await self._store.list_active_runs(goal.task_id):
+                await self._due(goal.task_id, utc_now())
+        return goal
+
+    async def check_now(self, goal_id: str) -> Goal:
+        """Run the goal's checks now, and settle what they say. A worker does
+        this before each of the goal's runs and after it."""
+        goal = await self.get(goal_id)
+        if not goal.is_open:
+            return goal
+        said = {
+            (item.id, item.check): await self._ask(item, goal)
+            for item in goal.results
+            if item.check
+        }
+
+        def settle(goal: Goal) -> None:
+            for item in goal.results:
+                met, value = said.get((item.id, item.check)) or (None, None)
+                if met is None:
+                    continue
+                item.value = value if value is not None else item.value
+                item.state = ResultState.MET if met else ResultState.OPEN
+                item.met_by = item.check if met else None
+
+        return await self._change(goal_id, settle)
+
+    # --- the agent ---------------------------------------------------------
+
+    async def note_progress(
+        self,
+        goal_id: str,
+        text: str,
+        *,
+        result_id: str | None = None,
+        value: float | None = None,
+        done: bool = False,
+        run_id: str | None = None,
+    ) -> Goal:
+        """What the agent's ``note_progress`` tool does: keep a note, and claim
+        a result when it says ``done``. A claim settles nothing by itself."""
+        if not text or not text.strip():
+            raise ValueError("say what was found or done")
+
+        def record(goal: Goal) -> None:
+            item = (
+                goal.result(result_id)
+                if result_id is not None
+                else goal.results[0]
+                if len(goal.results) == 1
+                else None
+            )
+            if item is None and (done or value is not None):
+                known = ", ".join(str(result.id) for result in goal.results)
+                raise ValueError(f"say which result this is about: {known}")
+            note = GoalNote(run_id=run_id, result_id=item.id if item else None, text=text.strip())
+            last = goal.notes[-1] if goal.notes else None
+            if last is None or (last.run_id, last.result_id, last.text) != (
+                note.run_id, note.result_id, note.text,
+            ):
+                goal.notes = [*goal.notes, note][-NOTES_KEPT:]
+            if item is None or item.met:
+                return
+            if value is not None and not item.check:
+                item.value = value
+            reached = item.target is not None and value is not None and value >= item.target
+            if done or reached:
+                item.evidence = note.text
+                if not item.check:
+                    item.state, item.sent_back = ResultState.CLAIMED, None
+
+        return await self._change(goal_id, record)
+
+    # --- the worker --------------------------------------------------------
+
+    async def why_not_run(self, run: BackgroundRun) -> str | None:
+        """Why a run of a goal should not start, or None. Its checks run first,
+        so an agent is not woken for a goal that is already met."""
+        goal = await self._store.get_goal(run.metadata[GOAL_KEY])
+        if goal is None:
+            return "its goal no longer exists"
+        if goal.status == GoalStatus.ACTIVE and run.attempt == 0:
+            goal = await self.check_now(goal.goal_id)
+        if goal.status == GoalStatus.ACTIVE:
+            return None
+        await self._rest(goal)
+        if goal.status == GoalStatus.WAITING:
+            return f"its goal waits for {goal.judge} to accept what the agent claims"
+        return f"its goal is {goal.status.value}"
+
+    async def after_run(self, run: BackgroundRun, lost: list[dict[str, Any]] | None) -> None:
+        """A run of a goal ended: keep what it left open, and run the checks."""
+        goal_id = run.metadata[GOAL_KEY]
+        if lost is not None:
+
+            def keep(goal: Goal) -> None:
+                goal.lost = lost
+
+            await self._change(goal_id, keep, when=set(GoalStatus))
+        goal = await self.check_now(goal_id)
+        if goal.status == GoalStatus.ACTIVE:
+            await self._wake_if_asked(goal)
+
+    async def budgets_of(self, goal: Goal) -> list[dict[str, Any]]:
+        """The limits a run of this goal spends against: the goal's own, and
+        those of every goal above it."""
+        limits, above = [], goal
+        for _ in range(20):
+            if above.budget:
+                limits.append({GOAL_KEY: above.goal_id, "limits": above.budget})
+            parent = above.parent_goal_id
+            above = await self._store.get_goal(parent) if parent else None
+            if above is None:
+                break
+        return limits
+
+    async def look(self) -> None:
+        """One turn of the worker loop: goals whose end date passed, that asked
+        to be woken early, or whose task a crash kept from being made."""
+        now = time.monotonic()
+        if not self._store_keeps_goals or now < self._next_look:
+            return
+        self._next_look = now + LOOK_EVERY_SECONDS
+        try:
+            open_goals = await self._store.list_goals(statuses=set(OPEN_GOAL_STATUSES))
+        except NotImplementedError:
+            self._store_keeps_goals = False  # a store from before goals
+            return
+        for goal in open_goals:
+            if goal.status != GoalStatus.ACTIVE or not self._can_check(goal):
+                continue
+            try:
+                await self._look_after(goal)
+            except Exception as exc:  # noqa: BLE001 - one goal never stops the others.
+                logger.warning(f"Goal {goal.goal_id}: {type(exc).__name__}: {exc}")
+
+    async def _look_after(self, goal: Goal) -> None:
+        if await self._store.get_task(goal.task_id) is None:
+            await self._make_task(goal, None)
+            return
+        if goal.ends_at is not None and goal.ends_at <= utc_now():
+            busy = await self._store.list_active_runs(goal.task_id)
+            if not any(run.status not in WAITING_RUN_STATUSES for run in busy):
+                await self.check_now(goal.goal_id)
+            return
+        await self._wake_if_asked(goal)
+
+    # --- inside ------------------------------------------------------------
+
+    async def _only_agent(self) -> str:
+        agents = await self._store.list_agents()
+        if len(agents) == 1:
+            return agents[0].agent_id
+        raise ValueError(
+            "agent_id is required: "
+            + (f"registered agents are {', '.join(a.agent_id for a in agents)}" if agents
+               else "no agent is registered")
+        )
+
+    def _know_the_checks(self, goal: Goal) -> None:
+        for item in goal.results:
+            if item.check and item.check not in self._checks:
+                known = ", ".join(sorted(self._checks)) or "none"
+                raise ValueError(
+                    f"no check named {item.check!r} is registered (registered: {known}). "
+                    "Register it with @manager.goals.check before setting the goal"
+                )
+
+    def _can_check(self, goal: Goal) -> bool:
+        """Whether this process has the goal's checks. One that has not leaves
+        the goal to the workers that have: it could only call it late."""
+        return all(item.check in self._checks for item in goal.results if item.check)
+
+    async def _start(self, goal: Goal, timeout_seconds: int | None) -> Goal:
+        self._know_the_checks(goal)
+        if goal.ends_at is not None and goal.ends_at <= utc_now():
+            raise ValueError(f"ends_at is in the past: {goal.ends_at.isoformat()}")
+        if not await self._store.get_agent(goal.agent_id):
+            raise AgentNotFoundError(f"Agent not found: {goal.agent_id}")
+        if await self._store.get_goal(goal.goal_id) is not None:
+            raise GoalAlreadyExistsError(f"Goal already exists: {goal.goal_id}")
+        # The task first: a policy that refuses it leaves no goal behind. A task
+        # whose goal is missing runs nothing, and a goal whose task is missing
+        # gets one from the next look.
+        await self._make_task(goal, timeout_seconds, wake=False)
+        try:
+            saved = await self._store.save_goal(goal, None)
+        except GoalConflictError:
+            raise GoalAlreadyExistsError(f"Goal already exists: {goal.goal_id}") from None
+        await self._due(goal.task_id, utc_now())
+        return saved
+
+    async def _make_task(self, goal: Goal, timeout_seconds: int | None, wake: bool = True) -> None:
+        await self._manager.register_task(
+            BackgroundTaskSpec(
+                task_id=goal.task_id,
+                agent_id=goal.agent_id,
+                query="Work toward the goal above. Do what you can now, and record what you find.",
+                schedule=_schedule(goal),
+                timeout_seconds=timeout_seconds,
+                session_policy={"mode": "fixed", "session_id": f"goal:{goal.goal_id}"},
+                metadata={GOAL_KEY: goal.goal_id, REMEMBER_KEY: True},
+            ),
+            replace=True,
+        )
+        if wake:
+            await self._due(goal.task_id, utc_now())
+
+    async def _change(
+        self, goal_id: str, edit: Callable[[Goal], None], *, when: Any = OPEN_GOAL_STATUSES
+    ) -> Goal:
+        """Read, edit, decide and save, again if someone else saved meanwhile.
+        ``when`` holds the statuses in which this edit may be made."""
+        for _ in range(_SAVE_RETRIES):
+            goal = await self.get(goal_id)
+            before = goal.model_copy(deep=True)
+            if goal.status not in when:
+                raise GoalClosedError(f"Goal {goal_id} is {goal.status.value}: set a new one")
+            edit(goal)
+            if goal.is_open:
+                _decide(goal)
+            if goal == before:
+                return goal
+            try:
+                saved = await self._store.save_goal(goal, before.version)
+            except GoalConflictError:
+                await asyncio.sleep(0.01)
+                continue
+            if saved.status != before.status:
+                logger.info(f"Goal {goal_id} is {saved.status.value}")
+                await (self._go_on(saved) if saved.status == GoalStatus.ACTIVE else self._rest(saved))
+            elif saved.wake_soon and saved.status == GoalStatus.ACTIVE:
+                await self._wake_if_asked(saved)
+            return saved
+        raise GoalConflictError(f"Goal {goal_id} keeps changing; try again")
+
+    async def _go_on(self, goal: Goal) -> None:
+        await self._store.set_schedule_paused(goal.task_id, False)
+        await self._wake_if_asked(goal)
+
+    async def _rest(self, goal: Goal) -> None:
+        """Nothing wakes the agent for this goal now. A run in progress ends by
+        itself; one that has not started, or that waits for a person, goes."""
+        state = await self._store.get_schedule_state(goal.task_id)
+        if state is not None and not state.paused:
+            reason = f"The goal is {goal.status.value}"
+            await self._store.set_schedule_paused(goal.task_id, True, reason=reason)
+        for run in await self._store.list_active_runs(goal.task_id):
+            if run.status in {RunStatus.QUEUED, *WAITING_RUN_STATUSES}:
+                await self._manager._supervisor.cancel_run(run.run_id)
+
+    async def _wake_if_asked(self, goal: Goal) -> None:
+        """Wake it now, unless a run is under way: that run's end asks again."""
+        if not goal.wake_soon or await self._store.list_active_runs(goal.task_id):
+            return
+        for _ in range(_SAVE_RETRIES):
+            current = await self.get(goal.goal_id)
+            if not current.wake_soon:
+                return
+            current.wake_soon = False
+            try:
+                await self._store.save_goal(current, current.version)
+            except GoalConflictError:
+                continue
+            await self._due(goal.task_id, utc_now())
+            return
+
+    async def _due(self, task_id: str, when: datetime) -> None:
+        state = await self._store.get_schedule_state(task_id)
+        if state is not None:
+            await self._store.save_schedule_state(state.model_copy(update={"next_due_at": when}))
+
+    async def _ask(self, item: GoalResult, goal: Goal) -> tuple[bool | None, float | None]:
+        """What a result's check says: (met, value). (None, None): it can't tell."""
+        function = self._checks.get(item.check or "")
+        if function is None:
+            logger.warning(
+                f"Goal {goal.goal_id}: no check named {item.check!r} is registered in this "
+                "process, so its result stays as it was"
+            )
+            return None, None
+        try:
+            given = (goal,) if inspect.signature(function).parameters else ()
+            answer = (
+                function(*given)
+                if inspect.iscoroutinefunction(function)
+                else asyncio.to_thread(function, *given)
+            )
+            said = await asyncio.wait_for(answer, CHECK_SECONDS)
+            if said is None:
+                return None, None
+            if isinstance(said, bool):
+                return said, None
+            if isinstance(said, (int, float)) and item.target is not None:
+                return said >= item.target, float(said)
+            raise TypeError(
+                f"it returned {said!r}: a check returns True, False or None"
+                + (", or a number" if item.target is not None else "; give the result a target to count")
+            )
+        except Exception as exc:  # noqa: BLE001 - a check that fails cannot tell.
+            logger.warning(f"Goal {goal.goal_id}: the check {item.check!r} failed: {type(exc).__name__}: {exc}")
+            return None, None
+
+
+# --- the rules ---------------------------------------------------------------
+
+
+def _decide(goal: Goal, now: datetime | None = None) -> None:
+    """The status that a goal's results and its end date give it."""
+    now = now or utc_now()
+    if not goal.left:
+        goal.status, goal.reason = GoalStatus.MET, None
+    elif all(item.state == ResultState.CLAIMED for item in goal.left):
+        # The work is done in time as far as the agent can tell, so the end
+        # date no longer runs against it.
+        goal.status = GoalStatus.WAITING
+        goal.reason = f"{goal.judge} has to accept {len(goal.left)} of {len(goal.results)} results"
+    elif goal.ends_at is not None and goal.ends_at <= now:
+        goal.status = GoalStatus.EXPIRED
+        goal.reason = f"Its end date passed with {len(goal.done)} of {len(goal.results)} results met"
+    else:
+        goal.status, goal.reason = GoalStatus.ACTIVE, None
+    goal.closed_at = None if goal.is_open else now
+
+
+def _may_judge(goal: Goal, by: str | None) -> None:
+    if by is None or by == goal.judge:
+        return
+    raise NotYourGoalError(f"Goal {goal.goal_id} answers to {goal.judge}, not to {by}")
+
+
+def _has_no_check(item: GoalResult) -> None:
+    if item.check:
+        raise ValueError(f"Result {item.id} is decided by its check {item.check!r}")
+
+
+def _keep_progress(before: list[GoalResult], after: list[GoalResult]) -> list[GoalResult]:
+    known = {(item.text, item.target, item.check): item for item in before}
+    kept = []
+    for item in after:
+        same = known.get((item.text, item.target, item.check))
+        kept.append(same.model_copy(update={"id": item.id or same.id}) if same else item)
+    # Let a new result be numbered after the ones that stay.
+    taken = {item.id for item in kept if item.id}
+    number = 0
+    for item in kept:
+        while item.id is None:
+            number += 1
+            if f"r{number}" not in taken:
+                item.id = f"r{number}"
+    return kept
+
+
+def _result(item: GoalResult | dict[str, Any] | str) -> GoalResult:
+    if isinstance(item, str):
+        return GoalResult(text=item)
+    if isinstance(item, dict):
+        item = GoalResult(**item)
+    # What it says and how it is decided; progress is never set from outside.
+    return GoalResult(text=item.text, id=item.id, target=item.target, check=item.check)
+
+
+def _limits(budget: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    from omnicoreagent.governance.models import BudgetLimit
+
+    return [
+        asdict(limit if isinstance(limit, BudgetLimit) else BudgetLimit(**limit))
+        for limit in budget or []
+    ]
+
+
+def _every(value: str | int | timedelta) -> int:
+    if isinstance(value, timedelta):
+        seconds = int(value.total_seconds())
+    elif isinstance(value, str):
+        found = _EVERY.match(value)
+        if not found:
+            raise ValueError(f"check_every must look like '30m', '6h' or '1d', not {value!r}")
+        seconds = int(found.group(1)) * _SECONDS[found.group(2)]
+    else:
+        seconds = int(value)
+    if seconds <= 0:
+        raise ValueError("check_every must be longer than zero")
+    return seconds
+
+
+def _end(value: datetime | str | None) -> datetime | None:
+    if value is None or isinstance(value, datetime):
+        return ensure_utc(value)
+    text = value.strip()
+    parsed = datetime.fromisoformat(text)
+    if len(text) == 10:
+        # "2027-01-29" means that day, not the midnight it starts at.
+        parsed = datetime.combine(parsed.date(), time_of_day(23, 59, 59), timezone.utc)
+    return ensure_utc(parsed)
+
+
+def _schedule(goal: Goal) -> ScheduleSpec:
+    return ScheduleSpec(type=ScheduleType.INTERVAL, seconds=goal.check_every_seconds)
+
+
+# --- what the agent sees -----------------------------------------------------
+
+
+def goal_brief(goal: Goal, now: datetime | None = None) -> str:
+    """The goal as each of its runs is shown it."""
+    now = now or utc_now()
+    lines = [f"Your goal: {goal.outcome}"]
+    if goal.ends_at is not None:
+        days = (goal.ends_at - now).days
+        left = f", in {days} day{'s' if days != 1 else ''}" if days > 0 else ", within a day"
+        lines.append(f"It ends at {goal.ends_at.strftime('%Y-%m-%d %H:%M UTC')}{left}.")
+    lines.append("What has to be true:")
+    lines += [f"- {_standing(item, goal)}" for item in goal.results]
+    if goal.notes:
+        lines.append("What you recorded before, the latest last:")
+        lines += [
+            f"- {note.at.strftime('%Y-%m-%d')}{f' ({note.result_id})' if note.result_id else ''}: {note.text}"
+            for note in goal.notes[-_NOTES_SHOWN:]
+        ]
+    lines.append(
+        "Use note_progress for what you find or do: the next run sees what you recorded and "
+        "little else. Say done=true only with evidence. You can't mark a result as met yourself."
+    )
+    return "\n".join(lines)
+
+
+def _standing(item: GoalResult, goal: Goal) -> str:
+    count = ""
+    if item.target is not None:
+        count = f" {item.value or 0:g} of {item.target:g} so far."
+    if item.met:
+        how = "MET."
+    elif item.state == ResultState.CLAIMED:
+        how = f"You said it is done. {goal.judge} has not answered yet."
+    elif item.check:
+        how = f"NOT MET YET.{count} A check decides it."
+    else:
+        how = f"NOT MET YET.{count} {goal.judge} decides it on your evidence."
+    text = item.text if item.text.endswith((".", "!", "?")) else f"{item.text}."
+    sent_back = f' Sent back: "{item.sent_back}"' if item.sent_back else ""
+    return f"{item.id}: {text} {how}{sent_back}"
+
+
+def goal_tools(goals: Goals, goal: Goal, run_id: str) -> list[Tool]:
+    """The tools a run of a goal has besides the agent's own."""
+
+    async def note_progress(
+        text: str, result: str | None = None, value: float | None = None, done: bool = False
+    ) -> dict[str, Any]:
+        saved = await goals.note_progress(
+            goal.goal_id, text, result_id=result, value=value, done=done, run_id=run_id
+        )
+        return _for_the_agent(saved)
+
+    async def goal_status() -> dict[str, Any]:
+        return _for_the_agent(await goals.get(goal.goal_id))
+
+    ids = [str(item.id) for item in goal.results]
+    return [
+        _tool(
+            "note_progress",
+            "Record what you found or did toward your goal, for your later runs and for the "
+            "person who set it. With done=true you claim that a result is met: put the evidence "
+            "in text (names, links, numbers). Someone else decides whether it is.",
+            {
+                "text": {"type": "string", "description": "What happened, with the evidence."},
+                "result": {
+                    "type": "string",
+                    "enum": ids,
+                    "description": "The result it is about. Leave it out for a general note.",
+                },
+                "value": {"type": "number", "description": "How many so far, for a counted result."},
+                "done": {"type": "boolean", "description": "You have evidence that it is met."},
+            },
+            ["text"],
+            note_progress,
+        ),
+        _tool(
+            "goal_status",
+            "Your goal as it stands: what is done and what is left.",
+            {},
+            [],
+            goal_status,
+        ),
+    ]
+
+
+def _tool(name: str, description: str, properties: dict, required: list, function: Callable) -> Tool:
+    schema = {
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": False,
+    }
+    tool = Tool(name, description, schema, function, idempotent=True)
+    tool.provider, tool.internal_provider = "goal", True
+    return tool
+
+
+def _for_the_agent(goal: Goal) -> dict[str, Any]:
+    return {
+        "status": goal.status.value,
+        "met": [item.id for item in goal.done],
+        "waiting_for_an_answer": [i.id for i in goal.left if i.state == ResultState.CLAIMED],
+        "left": [
+            f"{item.id}: {item.text}" for item in goal.left if item.state == ResultState.OPEN
+        ],
+    }

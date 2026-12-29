@@ -1,0 +1,137 @@
+"""Goals over HTTP: the same ``manager.goals`` your Python code uses."""
+
+from fastapi import APIRouter, HTTPException, Request
+
+from omnicoreagent.background import (
+    AgentNotFoundError,
+    Goal,
+    GoalAlreadyExistsError,
+    GoalClosedError,
+    GoalNotFoundError,
+    GoalStatus,
+    NotYourGoalError,
+)
+
+from ..models import (
+    GoalActRequest,
+    GoalChangeRequest,
+    GoalCreateRequest,
+    GoalRejectRequest,
+    GoalResponse,
+    GoalsResponse,
+    HttpErrorResponse,
+)
+from ..state import get_config
+from .background import _require_background_manager
+
+_HTTP_ERROR = {"model": HttpErrorResponse}
+_STATUS = (
+    (NotYourGoalError, 403),
+    (GoalNotFoundError, 404),
+    (AgentNotFoundError, 404),
+    (LookupError, 404),
+    (GoalAlreadyExistsError, 409),
+    (GoalClosedError, 409),
+    (ValueError, 422),
+)
+
+
+def create_goals_router() -> APIRouter:
+    """Create the goal endpoints."""
+    router = APIRouter(prefix="/goals", tags=["Goals"])
+
+    @router.post(
+        "",
+        response_model=GoalResponse,
+        summary="Set a goal",
+        responses={404: _HTTP_ERROR, 409: _HTTP_ERROR, 503: _HTTP_ERROR},
+    )
+    async def create_goal(request: Request, body: GoalCreateRequest) -> GoalResponse:
+        goals = _goals(request)
+        given = body.model_dump(exclude_none=True)
+        given.setdefault("agent_id", get_config(request).background_agent_id)
+        return await _answer(goals.create(given.pop("goal_id", None), **given))
+
+    @router.get("", response_model=GoalsResponse, summary="List goals")
+    async def list_goals(
+        request: Request, agent_id: str | None = None, status: GoalStatus | None = None
+    ) -> GoalsResponse:
+        found = await _goals(request).list(agent_id=agent_id, status=status)
+        return GoalsResponse(goals=[_response(goal) for goal in found], total=len(found))
+
+    @router.get(
+        "/{goal_id}",
+        response_model=GoalResponse,
+        summary="See what is done and what is left",
+        responses={404: _HTTP_ERROR, 503: _HTTP_ERROR},
+    )
+    async def get_goal(request: Request, goal_id: str) -> GoalResponse:
+        return await _answer(_goals(request).get(goal_id))
+
+    @router.patch(
+        "/{goal_id}",
+        response_model=GoalResponse,
+        summary="Change a goal",
+        responses={403: _HTTP_ERROR, 404: _HTTP_ERROR, 409: _HTTP_ERROR, 503: _HTTP_ERROR},
+    )
+    async def change_goal(request: Request, goal_id: str, body: GoalChangeRequest) -> GoalResponse:
+        # Only what was sent: "ends_at": null takes the end date away, and
+        # leaving it out keeps the one there is.
+        given = body.model_dump(exclude_unset=True)
+        return await _answer(_goals(request).change(goal_id, **given))
+
+    @router.post(
+        "/{goal_id}/accept",
+        response_model=GoalResponse,
+        summary="Accept every result the agent has claimed",
+        responses={403: _HTTP_ERROR, 404: _HTTP_ERROR, 409: _HTTP_ERROR, 503: _HTTP_ERROR},
+    )
+    async def accept_goal(
+        request: Request, goal_id: str, body: GoalActRequest | None = None
+    ) -> GoalResponse:
+        return await _answer(_goals(request).accept(goal_id, by=body.by if body else None))
+
+    @router.post(
+        "/{goal_id}/results/{result_id}/accept",
+        response_model=GoalResponse,
+        summary="Accept one result",
+        responses={403: _HTTP_ERROR, 404: _HTTP_ERROR, 409: _HTTP_ERROR, 503: _HTTP_ERROR},
+    )
+    async def accept_result(
+        request: Request, goal_id: str, result_id: str, body: GoalActRequest | None = None
+    ) -> GoalResponse:
+        by = body.by if body else None
+        return await _answer(_goals(request).accept(goal_id, result_id, by=by))
+
+    @router.post(
+        "/{goal_id}/results/{result_id}/reject",
+        response_model=GoalResponse,
+        summary="Send one result back, with the reason",
+        responses={403: _HTTP_ERROR, 404: _HTTP_ERROR, 409: _HTTP_ERROR, 503: _HTTP_ERROR},
+    )
+    async def reject_result(
+        request: Request, goal_id: str, result_id: str, body: GoalRejectRequest
+    ) -> GoalResponse:
+        return await _answer(_goals(request).reject(goal_id, result_id, body.note, by=body.by))
+
+    return router
+
+
+def _goals(request: Request):
+    return _require_background_manager(request).goals
+
+
+async def _answer(doing) -> GoalResponse:
+    try:
+        return _response(await doing)
+    except tuple(kind for kind, _ in _STATUS) as exc:
+        status = next(code for kind, code in _STATUS if isinstance(exc, kind))
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
+
+
+def _response(goal: Goal) -> GoalResponse:
+    return GoalResponse(
+        **goal.model_dump(exclude={"wake_soon"}),
+        done=[item.id for item in goal.done],
+        left=[item.id for item in goal.left],
+    )

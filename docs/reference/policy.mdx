@@ -176,6 +176,7 @@ and invisible characters shown; the approval is bound to that exact text.
 | `filesystem.delete` | Delete a file on the host, outside the workspace. Target: path. |
 | `filesystem.read` | Read a file on the host, outside the workspace. Target: path. |
 | `filesystem.write` | Write a file on the host, outside the workspace. Target: path. |
+| `goal.progress` | Use a goal's own tools: note_progress and goal_status. They write only the goal's record, and only in a run of that goal. |
 | `mcp.server.connect` | Connect to a remote (SSE or streamable HTTP) MCP server. Decided when the agent connects, like mcp.server.start. Target: mcp_server. |
 | `mcp.server.start` | Start a stdio MCP server process. Decided when the agent connects, outside any run: an ask cannot pause there, so it fails the connection. Target: mcp_server. |
 | `network.http.delete` | Make an HTTP DELETE request. Target: host. |
@@ -234,6 +235,7 @@ Mode `permissive`.
 | allow | `allow_sandbox_setup` | `sandbox.*` |  |  |
 | allow | `allow_skill_scripts` | `skill.*` |  |  |
 | allow | `allow_code_mode` | `code.*` |  |  |
+| allow | `allow_goal_progress` | `goal.progress` |  |  |
 | allow | `allow_local_dev_workspace` | `workspace.*` |  |  |
 | allow | `allow_local_tools` | `tool.local.call` |  |  |
 | allow | `allow_memory_and_telemetry` | `memory.*` |  |  |
@@ -266,6 +268,7 @@ Mode `interactive`.
 | allow | `allow_sandbox_setup` | `sandbox.*` |  |  |
 | allow | `allow_skill_scripts` | `skill.*` |  |  |
 | allow | `allow_code_mode` | `code.*` |  |  |
+| allow | `allow_goal_progress` | `goal.progress` |  |  |
 | allow | `allow_local_tools` | `tool.local.call` |  |  |
 | allow | `allow_workspace` | `workspace.*` |  |  |
 | allow | `allow_memory` | `memory.*` |  |  |
@@ -279,4 +282,5 @@ Mode `strict`.
 |---|---|---|---|---|
 | deny | `deny_credential_or_system_prompt_flow` | `*` |  | `{'data_classes': ['credential', 'system_prompt']}` |
 | deny | `deny_raw_secret_read` | `secret.read` |  |  |
+| allow | `allow_goal_progress` | `goal.progress` |  |  |
 | allow | `allow_governance_telemetry` | `telemetry.governance.*` |  |  |

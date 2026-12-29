@@ -21,6 +21,7 @@ class TaskStoreTables:
     schedules: Any
     runs: Any
     attempts: Any
+    goals: Any
 
 
 def build_tables(prefix: str = "") -> TaskStoreTables:
@@ -112,6 +113,22 @@ def build_tables(prefix: str = "") -> TaskStoreTables:
         Index(named("background_attempts_run"), "run_id", "attempt_number"),
     )
 
+    # Its status names the goals a worker looks after; its version is what a
+    # save must match, so two workers never overwrite each other's progress.
+    goals = Table(
+        named("background_goals"),
+        metadata,
+        key("goal_id", primary_key=True),
+        key("agent_id", nullable=False),
+        key("status", nullable=False),
+        key("parent_goal_id"),
+        Column("created_at", DateTime),
+        Column("version", Integer, nullable=False),
+        Column("data", Text, nullable=False),
+        Index(named("background_goals_status"), "status"),
+        Index(named("background_goals_parent"), "parent_goal_id"),
+    )
+
     return TaskStoreTables(
         metadata=metadata,
         agents=agents,
@@ -119,4 +136,5 @@ def build_tables(prefix: str = "") -> TaskStoreTables:
         schedules=schedules,
         runs=runs,
         attempts=attempts,
+        goals=goals,
     )
