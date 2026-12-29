@@ -35,7 +35,23 @@ def canonical_policy_payload(policy: PolicyEnvelope) -> dict[str, Any]:
     if budget is not None:
         budget.pop("used_requests", None)
         budget.pop("used_cost", None)
+    payload = _normalize(payload)
+    for effect, rules in (payload.get("rules") or {}).items():
+        payload["rules"][effect] = [rule for rule in rules if not _came_with_goals(rule)]
     return _normalize(payload)
+
+
+def _came_with_goals(rule: dict[str, Any]) -> bool:
+    """Whether a rule only says what a built-in profile says of the goal tools.
+
+    A saved task or run goes on only under the policy it was made under, which
+    is told by this hash. These rules decide nothing that existed on 0.8.2, so
+    they are left out: with them, upgrading paused every saved schedule of a
+    default OmniServe app and failed its queued runs (the 2026-12-29 review).
+    A rule that says anything else about goals counts, as every rule does."""
+    from omnicoreagent.governance.defaults import RULES_FOR_GOALS
+
+    return any(rule == _normalize(to_plain(known)) for known in RULES_FOR_GOALS)
 
 
 def policy_hash(policy: PolicyEnvelope) -> str:

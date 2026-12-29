@@ -40,6 +40,7 @@ from omnicoreagent.background.failures import PAUSE_KEY, check_pause_after
 from omnicoreagent.background.goal_models import (
     CHANGES_KEPT,
     DEVELOPER,
+    GOAL_KEY,
     NOTES_KEPT,
     OPEN_GOAL_STATUSES,
     Goal,
@@ -61,8 +62,6 @@ from omnicoreagent.background.models import (
 from omnicoreagent.core.logging import logger
 from omnicoreagent.core.tools.local_tools_registry import Tool
 
-# Where a goal's background task says which goal it works on.
-GOAL_KEY = "goal_id"
 # How often a worker looks for goals whose end date passed, or to wake early.
 LOOK_EVERY_SECONDS = 5.0
 CHECK_SECONDS = 30.0
@@ -576,7 +575,7 @@ class Goals:
         limits, above = [], goal
         for _ in range(20):
             if above.budget:
-                limits.append({GOAL_KEY: above.goal_id, "limits": above.budget})
+                limits.append({"goal_id": above.goal_id, "limits": above.budget})
             parent = above.parent_goal_id
             above = await self._store.get_goal(parent) if parent else None
             if above is None:

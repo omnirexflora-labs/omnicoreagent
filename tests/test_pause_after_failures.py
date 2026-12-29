@@ -119,9 +119,9 @@ async def test_the_count_and_the_pause_survive_a_restart(tmp_path):
     await _task(third, pause_after_failures=2)
     assert (await third.task_store.get_schedule_state("t")).paused
     await third.resume_task("t")
-    since = (await third.task_store.get_task("t")).metadata["failures_count_since"]
+    since = (await third.task_store.get_task("t")).metadata["omnicoreagent.failures_count_since"]
     await _task(third, pause_after_failures=2)
-    assert (await third.task_store.get_task("t")).metadata["failures_count_since"] == since
+    assert (await third.task_store.get_task("t")).metadata["omnicoreagent.failures_count_since"] == since
     await third.shutdown()
 
 
@@ -143,7 +143,7 @@ async def test_a_goal_whose_runs_keep_failing_is_stopped_until_it_is_resumed():
 
         await manager.goals.create("stubborn", outcome="x", pause_after_failures=None)
         task = await manager.task_store.get_task("goal.stubborn")
-        assert task.metadata["pause_after_failures"] is None
+        assert task.metadata["omnicoreagent.pause_after_failures"] is None
     finally:
         await manager.shutdown()
 
@@ -163,6 +163,6 @@ def test_it_is_set_over_http():
     with _client(agent) as client:
         made = client.post("/background/tasks", json={
             "task_id": "t", "query": "q", "schedule": {"type": "manual"}, "pause_after_failures": 5})
-        assert made.json()["metadata"]["pause_after_failures"] == 5
+        assert made.json()["metadata"]["omnicoreagent.pause_after_failures"] == 5
         assert client.post("/goals", json={"outcome": "x"}).json()["pause_after_failures"] == 3
         assert client.post("/goals", json={"outcome": "y", "pause_after_failures": None}).json()["pause_after_failures"] is None

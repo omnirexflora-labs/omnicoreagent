@@ -33,7 +33,7 @@ from omnicoreagent.core.tools.uncertain_repeat import BY_CHECK, run_check, unset
 from omnicoreagent.core.work import WorkContext
 
 # Where a task's own metadata says that its runs remember each other.
-REMEMBER_KEY = "remember_between_runs"
+REMEMBER_KEY = "omnicoreagent.remember_between_runs"
 # Earlier runs that left no agent record (cancelled in the queue, the agent
 # missing) are stepped over, this many at most.
 LOOK_BACK = 20
