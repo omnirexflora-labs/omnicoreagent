@@ -315,6 +315,38 @@ and its retry is scheduled for later: the run comes back `queued`, with its
 `queued_at`, and runs only once you `start()` the manager.
 </Note>
 
+## Pause a task that keeps failing
+
+A schedule doesn't look at how the last run went. If a tool sends an email and then hangs,
+every run fails at its deadline, and the next one sends the email again. Say when to stop:
+
+```python
+await manager.register_task(
+    task_id="digest",
+    agent_id="steward",
+    query="Send the weekly digest.",
+    schedule={"type": "interval", "seconds": 3600},
+    pause_after_failures=3,
+)
+```
+
+After three failed runs in a row, the schedule pauses and says why:
+
+```python
+status = await manager.get_task_status("digest")
+print(status["schedule_state"]["paused_reason"])
+```
+
+```text
+3 runs in a row failed. The last error: the mail server did not answer
+```
+
+- A run counts once its retries are used up, whether it failed or ran out of time. A run
+  that crashed and recovered doesn't count, nor does one that was cancelled.
+- `resume_task` starts the schedule again, and the count with it. A restart doesn't.
+- It is off for a task unless you set it. A [goal](/docs/core-concepts/goals) has it on, with 3.
+- It pauses the schedule only: `run_now` and events still start a run.
+
 ## How long runs are kept
 
 Every run stays in the task store until you say otherwise. A task that runs

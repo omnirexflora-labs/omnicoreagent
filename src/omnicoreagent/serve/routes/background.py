@@ -188,6 +188,7 @@ def create_background_router() -> APIRouter:
                 workspace_policy=body.workspace_policy.model_dump(mode="python"),
                 metadata=body.metadata,
                 remember_between_runs=body.remember_between_runs,
+                pause_after_failures=body.pause_after_failures,
                 replace=body.replace,
             )
         except TaskAlreadyRegisteredError as exc:

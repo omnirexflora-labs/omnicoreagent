@@ -76,6 +76,9 @@ class BackgroundTaskCreateRequest(BaseModel):
             "blindly a tool call that an earlier run lost"
         ),
     )
+    pause_after_failures: int | None = Field(
+        default=None, ge=1, description="Pause the schedule once this many runs in a row have failed"
+    )
     replace: bool = Field(default=False, description="Replace an existing task")
 
 
@@ -128,6 +131,9 @@ class GoalCreateRequest(BaseModel):
         default=None, description="Budget limits that all of the goal's runs spend together"
     )
     timeout_seconds: int | None = Field(default=None, description="Per-run timeout")
+    pause_after_failures: int | None = Field(
+        default=3, ge=1, description="Stop once this many runs in a row have failed; null never stops"
+    )
 
 
 class GoalChangeRequest(BaseModel):
@@ -185,6 +191,7 @@ class GoalResponse(BaseModel):
     ends_at: datetime | None
     check_every_seconds: int
     shortest_gap_seconds: int
+    pause_after_failures: int | None
     next_wakeup: datetime | None = Field(description="The wake-up that the agent asked for")
     wakeup_reason: str | None
     budget: list[dict[str, Any]]

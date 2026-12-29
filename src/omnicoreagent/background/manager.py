@@ -39,6 +39,7 @@ from omnicoreagent.background.models import (
 )
 from omnicoreagent.background.between_runs import REMEMBER_KEY, check_can_remember
 from omnicoreagent.background.event_log import BackgroundEventLog
+from omnicoreagent.background.failures import PAUSE_KEY, SINCE_KEY, check_pause_after
 from omnicoreagent.background.goals import Goals
 from omnicoreagent.background.run_helpers import (
     build_run,
@@ -458,6 +459,7 @@ class BackgroundAgentManager:
         workspace_policy: dict[str, Any] | None = None,
         metadata: dict[str, Any] | None = None,
         remember_between_runs: bool | None = None,
+        pause_after_failures: int | None = None,
         replace: bool = False,
     ) -> BackgroundTaskSpec:
         """Create a task: which agent runs which query, on what schedule (manual,
@@ -468,7 +470,11 @@ class BackgroundAgentManager:
         told why it woke, how late it is and how the last run ended; and a tool
         call that an earlier run lost (it was cut off, so nobody knows whether
         it happened) is not repeated blindly. Off by default: a task without it
-        runs as it always has."""
+        runs as it always has.
+
+        ``pause_after_failures=3`` pauses the schedule once 3 runs in a row have
+        failed, retries included, and says why in its ``paused_reason``. Off by
+        default. ``resume_task`` starts it again, and the count with it."""
         if spec is not None and any([task_id, agent_id, query, schedule]):
             raise ValueError("Pass either spec or task keyword fields, not both")
 
@@ -493,12 +499,21 @@ class BackgroundAgentManager:
             task = task.model_copy(
                 update={"metadata": {**task.metadata, REMEMBER_KEY: remember_between_runs}}
             )
+        if pause_after_failures is not None:
+            task = task.model_copy(
+                update={"metadata": {**task.metadata, PAUSE_KEY: pause_after_failures}}
+            )
+        check_pause_after(task.metadata.get(PAUSE_KEY))
         check_can_remember(task)
         if not await self.task_store.get_agent(task.agent_id):
             raise AgentNotFoundError(f"Agent not found: {task.agent_id}")
         existing = await self.task_store.get_task(task.task_id)
         if existing and not replace:
             raise TaskAlreadyRegisteredError(f"Task already registered: {task.task_id}")
+        if existing and SINCE_KEY in existing.metadata:
+            # Programs register their tasks again at each start.
+            since = existing.metadata[SINCE_KEY]
+            task = task.model_copy(update={"metadata": {SINCE_KEY: since, **task.metadata}})
         if self.governance_engine is not None:
             action = "update" if existing is not None else "create"
             # Replacing a task authorizes the new one under the current policy
@@ -655,7 +670,19 @@ class BackgroundAgentManager:
             await self.governance_engine.authorize(
                 background_task_authority_request(task=task, action="resume")
             )
+        await self._count_failures_from_now(task_id)
         await self.task_store.set_schedule_paused(task_id, False)
+
+    async def _count_failures_from_now(self, task_id: str) -> None:
+        """Somebody had the task go on: the runs that failed before don't count
+        against it any more."""
+        task = await self.task_store.get_task(task_id)
+        if task is None or not task.metadata.get(PAUSE_KEY):
+            return
+        since = {SINCE_KEY: utc_now().isoformat()}
+        await self.task_store.save_task(
+            task.model_copy(update={"metadata": {**task.metadata, **since}})
+        )
 
     async def stop_agent(
         self, agent_id: str, *, reason: str | None = None, wait_seconds: float = 10.0

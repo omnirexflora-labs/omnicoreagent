@@ -227,12 +227,14 @@ Register an agent from a spec (its model, tools and settings) that the store kee
 ### `register_task`
 
 ```python
-async def register_task(spec: BackgroundTaskSpec | dict[str, Any] | None = None, *, task_id: str | None = None, agent_id: str | None = None, query: str | None = None, schedule: ScheduleSpec | dict[str, Any] | None = None, enabled: bool = True, timeout_seconds: int | None = None, retry_policy: dict[str, Any] | None = None, overlap_policy: OverlapPolicy | str | None = None, session_policy: dict[str, Any] | None = None, workspace_policy: dict[str, Any] | None = None, metadata: dict[str, Any] | None = None, remember_between_runs: bool | None = None, replace: bool = False) -> BackgroundTaskSpec: ...
+async def register_task(spec: BackgroundTaskSpec | dict[str, Any] | None = None, *, task_id: str | None = None, agent_id: str | None = None, query: str | None = None, schedule: ScheduleSpec | dict[str, Any] | None = None, enabled: bool = True, timeout_seconds: int | None = None, retry_policy: dict[str, Any] | None = None, overlap_policy: OverlapPolicy | str | None = None, session_policy: dict[str, Any] | None = None, workspace_policy: dict[str, Any] | None = None, metadata: dict[str, Any] | None = None, remember_between_runs: bool | None = None, pause_after_failures: int | None = None, replace: bool = False) -> BackgroundTaskSpec: ...
 ```
 
 Create a task: which agent runs which query, on what schedule (manual, once, interval or cron), with its timeout, retries, overlap, session and workspace policies. `replace` overwrites an existing one.
 
 `remember_between_runs=True` joins one run to the next. Each run is told why it woke, how late it is and how the last run ended; and a tool call that an earlier run lost (it was cut off, so nobody knows whether it happened) is not repeated blindly. Off by default: a task without it runs as it always has.
+
+`pause_after_failures=3` pauses the schedule once 3 runs in a row have failed, retries included, and says why in its `paused_reason`. Off by default. `resume_task` starts it again, and the count with it.
 
 ### `resume_agent`
 
@@ -397,12 +399,12 @@ Run the goal's checks now, and settle what they say. A worker does this before e
 ### `create`
 
 ```python
-async def create(goal_id: str | None = None, *, outcome: str, results: list[GoalResult | dict[str, Any] | str] | None = None, agent_id: str | None = None, created_by: str | None = None, ends_at: datetime | str | None = None, check_every: str | int | timedelta = '1d', shortest_gap: str | int | timedelta = '5m', budget: list[dict[str, Any]] | None = None, timeout_seconds: int | None = None) -> Goal: ...
+async def create(goal_id: str | None = None, *, outcome: str, results: list[GoalResult | dict[str, Any] | str] | None = None, agent_id: str | None = None, created_by: str | None = None, ends_at: datetime | str | None = None, check_every: str | int | timedelta = '1d', shortest_gap: str | int | timedelta = '5m', budget: list[dict[str, Any]] | None = None, timeout_seconds: int | None = None, pause_after_failures: int | None = 3) -> Goal: ...
 ```
 
 Set a goal, and wake the agent to start on it.
 
-`outcome` says what is true once the goal is met. `results` are the things that prove it, each a sentence or a `GoalResult`; without any, the outcome is the only one. `created_by` is the person who set it and judges what no check can; without it, your code does. `check_every` ("6h", "1d", or seconds) is how often the agent wakes, and `shortest_gap` the soonest it can ask to be woken in between. `budget` takes the limits of governance budgets, spent by all the goal's runs together.
+`outcome` says what is true once the goal is met. `results` are the things that prove it, each a sentence or a `GoalResult`; without any, the outcome is the only one. `created_by` is the person who set it and judges what no check can; without it, your code does. `check_every` ("6h", "1d", or seconds) is how often the agent wakes, and `shortest_gap` the soonest it can ask to be woken in between. `budget` takes the limits of governance budgets, spent by all the goal's runs together. After `pause_after_failures` runs in a row failed, the goal is stopped and says why; None never stops it.
 
 ### `get`
 
@@ -469,6 +471,14 @@ async def stop(goal_id: str, *, by: str | None = None, reason: str | None = None
 Stop a goal, and every goal the agent set under it. The stop is saved first, so a restart starts nothing of it again, and only `resume` undoes it. The agent has no tool for that.
 
 A stop can't call back what already left: `goal.lost` lists the calls whose outcome nobody knows. It waits up to `wait_seconds` for a run in progress to end.
+
+### `stop_failing`
+
+```python
+async def stop_failing(goal_id: str, reason: str) -> None: ...
+```
+
+Its runs fail one after another. `resume` lets it go on.
 
 ### `why_not_run`
 

@@ -120,6 +120,8 @@ class Goal(StrictModel):
     check_every_seconds: int = 86400
     # The soonest that the agent can ask to be woken again.
     shortest_gap_seconds: int = 300
+    # Stop after this many runs in a row failed. None goes on whatever happens.
+    pause_after_failures: int | None = 3
     # The wake-up it asked for, besides its regular checks, and why; and why it
     # asked for the one that woke it now.
     next_wakeup: datetime | None = None

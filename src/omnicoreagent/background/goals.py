@@ -36,6 +36,7 @@ from omnicoreagent.background.errors import (
 )
 from omnicoreagent.background.agent_goals import AgentGoals, AgentGoalTools, answers_to
 from omnicoreagent.background.between_runs import REMEMBER_KEY
+from omnicoreagent.background.failures import PAUSE_KEY, check_pause_after
 from omnicoreagent.background.goal_models import (
     CHANGES_KEPT,
     DEVELOPER,
@@ -134,6 +135,7 @@ class Goals:
         shortest_gap: str | int | timedelta = "5m",
         budget: list[dict[str, Any]] | None = None,
         timeout_seconds: int | None = None,
+        pause_after_failures: int | None = 3,
     ) -> Goal:
         """Set a goal, and wake the agent to start on it.
 
@@ -144,7 +146,9 @@ class Goals:
         ``check_every`` ("6h", "1d", or seconds) is how often the agent wakes,
         and ``shortest_gap`` the soonest it can ask to be woken in between.
         ``budget`` takes the limits of governance budgets, spent by all the
-        goal's runs together."""
+        goal's runs together. After ``pause_after_failures`` runs in a row
+        failed, the goal is stopped and says why; None never stops it."""
+        check_pause_after(pause_after_failures)
         goal = Goal(
             **({"goal_id": goal_id} if goal_id else {}),
             agent_id=agent_id or await self._only_agent(),
@@ -156,6 +160,7 @@ class Goals:
             check_every_seconds=seconds_of(check_every, "check_every"),
             shortest_gap_seconds=seconds_of(shortest_gap, "shortest_gap"),
             budget=_limits(budget),
+            pause_after_failures=pause_after_failures,
         )
         return await self._start(goal, timeout_seconds)
 
@@ -283,17 +288,18 @@ class Goals:
         A stop can't call back what already left: ``goal.lost`` lists the calls
         whose outcome nobody knows. It waits up to ``wait_seconds`` for a run in
         progress to end."""
-        return await self._stop(goal_id, by, by or DEVELOPER, reason, wait_seconds)
+        why = f"Stopped by {by or DEVELOPER}" + (f": {reason}" if reason else "")
+        return await self._stop(goal_id, by, why, wait_seconds)
 
     async def _stop(
-        self, goal_id: str, by: str | None, who: str, reason: str | None, wait_seconds: float = 10.0
+        self, goal_id: str, by: str | None, why: str, wait_seconds: float = 10.0
     ) -> Goal:
         def end(goal: Goal) -> None:
             _may_judge(goal, by)
             if goal.status == GoalStatus.STOPPED and goal.stopped_with is None:
                 return  # stopped already: this finishes what a crash cut short
             goal.status, goal.stopped_with = GoalStatus.STOPPED, None
-            goal.reason = f"Stopped by {who}" + (f": {reason}" if reason else "")
+            goal.reason = why
             goal.closed_at = utc_now()
 
         await self._change(goal_id, end, when={*OPEN_GOAL_STATUSES, GoalStatus.STOPPED})
@@ -326,9 +332,11 @@ class Goals:
         def go_on_with_it(goal: Goal) -> None:
             goal.status, goal.stopped_with, goal.wake_soon = GoalStatus.ACTIVE, None, True
 
+        await self._manager._count_failures_from_now(f"goal.{goal_id}")
         goal = await self._change(goal_id, go_on, when={GoalStatus.STOPPED})
         for below in await self._store.list_goals(statuses={GoalStatus.STOPPED}):
             if below.stopped_with == goal_id:
+                await self._manager._count_failures_from_now(below.task_id)
                 await self._change(below.goal_id, go_on_with_it, when={GoalStatus.STOPPED})
         return goal
 
@@ -457,7 +465,7 @@ class Goals:
 
     async def _stop_by_agent(self, goal_id: str, agent_id: str, reason: str) -> Goal:
         """What the agent's ``stop_goal`` tool does, once it is sure of the goal."""
-        return await self._stop(goal_id, None, agent_id, reason)
+        return await self._stop(goal_id, None, f"Stopped by {agent_id}: {reason}")
 
     async def _create_by_agent(
         self,
@@ -564,6 +572,13 @@ class Goals:
             if above is None:
                 break
         return limits
+
+    async def stop_failing(self, goal_id: str, reason: str) -> None:
+        """Its runs fail one after another. ``resume`` lets it go on."""
+        try:
+            await self._stop(goal_id, None, reason, wait_seconds=0)
+        except GoalClosedError:
+            pass  # it is over already
 
     async def look(self) -> None:
         """One turn of the worker loop: goals whose end date passed, that asked
@@ -678,7 +693,11 @@ class Goals:
                 schedule=_schedule(goal),
                 timeout_seconds=timeout_seconds,
                 session_policy={"mode": "fixed", "session_id": f"goal:{goal.goal_id}"},
-                metadata={GOAL_KEY: goal.goal_id, REMEMBER_KEY: True},
+                metadata={
+                    GOAL_KEY: goal.goal_id,
+                    REMEMBER_KEY: True,
+                    PAUSE_KEY: goal.pause_after_failures,
+                },
             ),
             replace=True,
         )

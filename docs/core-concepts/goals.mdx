@@ -100,6 +100,7 @@ and one way to see what is done and what is left.
 | `shortest_gap` | `"5m"` | The soonest that [the agent can ask to be woken](#the-agent-chooses-when-it-wakes-next) in between |
 | `budget` | none | [Budget limits](/docs/core-concepts/budgets) that all its runs spend together |
 | `timeout_seconds` | none | The deadline of each run |
+| `pause_after_failures` | `3` | Stop the goal once this many runs in a row have failed. `None` never does |
 
 The agent starts on a new goal at once, then wakes on its schedule. It needs a started
 manager, as every schedule does.
@@ -333,7 +334,7 @@ no tool to resume one. To stop everything an agent does at once, see
 | `waiting` | The agent claims everything that is left. The person who set it accepts or rejects |
 | `met` | Every result is met |
 | `expired` | The end date passed first. `goal.reason` says how much was met |
-| `stopped` | Somebody stopped it, or the goal above it ended. Only `resume` brings it back |
+| `stopped` | Somebody stopped it, the goal above it ended, or three runs in a row failed. `goal.reason` says which. Only `resume` brings it back |
 
 - A claim made before the end date still counts: a waiting goal doesn't expire.
 - A run that is in progress when a goal ends finishes by itself. One that hasn't started,

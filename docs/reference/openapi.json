@@ -925,6 +925,19 @@
             "$ref": "#/components/schemas/OverlapPolicy",
             "default": "skip_if_running"
           },
+          "pause_after_failures": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Pause the schedule once this many runs in a row have failed",
+            "title": "Pause After Failures"
+          },
           "query": {
             "description": "Instruction executed for each run",
             "title": "Query",
@@ -1607,6 +1620,20 @@
             "title": "Outcome",
             "type": "string"
           },
+          "pause_after_failures": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": 3,
+            "description": "Stop once this many runs in a row have failed; null never stops",
+            "title": "Pause After Failures"
+          },
           "results": {
             "anyOf": [
               {
@@ -1870,6 +1897,17 @@
             ],
             "title": "Parent Goal Id"
           },
+          "pause_after_failures": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pause After Failures"
+          },
           "reason": {
             "anyOf": [
               {
@@ -1932,6 +1970,7 @@
           "ends_at",
           "check_every_seconds",
           "shortest_gap_seconds",
+          "pause_after_failures",
           "next_wakeup",
           "wakeup_reason",
           "budget",

@@ -30,6 +30,7 @@ from omnicoreagent.background.models import (
 )
 from omnicoreagent.background.recovery import BackgroundRunRecovery
 from omnicoreagent.background.between_runs import BetweenRuns, remembers
+from omnicoreagent.background.failures import PAUSE_KEY, failed_in_a_row, why_paused
 from omnicoreagent.background.goals import GOAL_KEY, HISTORY_MESSAGES, goal_brief
 from omnicoreagent.background.run_helpers import (
     build_run_context,
@@ -105,7 +106,7 @@ class BackgroundSupervisor:
             worker_id=lambda: self.worker_id,
             lease_seconds=lambda: self.lease_seconds,
             emit_run=self.emit_run,
-            on_terminal=self.close_agent_run,
+            on_terminal=self.on_terminal,
         )
         self.recovery = BackgroundRunRecovery(
             task_store=self.task_store,
@@ -325,6 +326,28 @@ class BackgroundSupervisor:
 
     async def recover_expired_runs(self) -> None:
         await self.recovery.recover_expired_runs()
+
+    async def on_terminal(self, run: BackgroundRun, status: RunStatus, error: str | None) -> None:
+        try:
+            await self.close_agent_run(run, status, error)
+        finally:
+            if status in {RunStatus.FAILED, RunStatus.TIMEOUT}:
+                await self.pause_if_failing(run)
+
+    async def pause_if_failing(self, run: BackgroundRun) -> None:
+        task = await self.task_store.get_task(run.task_id)
+        limit = task.metadata.get(PAUSE_KEY) if task is not None else None
+        if not limit:
+            return
+        failed = failed_in_a_row(task, await self.task_store.list_runs(task.task_id))
+        if len(failed) < limit:
+            return
+        reason = why_paused(failed)
+        logger.warning(f"Background task {task.task_id!r} is paused: {reason}")
+        if GOAL_KEY in task.metadata:
+            await self.goals.stop_failing(task.metadata[GOAL_KEY], reason)
+        else:
+            await self.task_store.set_schedule_paused(task.task_id, True, reason=reason)
 
     async def close_agent_run(self, run: BackgroundRun, status: RunStatus, error: str | None) -> None:
         """A run ended here that its agent did not finish: a cancel, a lost

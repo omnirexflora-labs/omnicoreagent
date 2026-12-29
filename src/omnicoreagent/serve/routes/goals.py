@@ -50,6 +50,8 @@ def create_goals_router() -> APIRouter:
     async def create_goal(request: Request, body: GoalCreateRequest) -> GoalResponse:
         goals = _goals(request)
         given = body.model_dump(exclude_none=True)
+        # Null means something here: never stop for failures.
+        given["pause_after_failures"] = body.pause_after_failures
         given.setdefault("agent_id", get_config(request).background_agent_id)
         return await _answer(goals.create(given.pop("goal_id", None), **given))
 

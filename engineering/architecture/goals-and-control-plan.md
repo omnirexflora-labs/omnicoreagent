@@ -63,7 +63,10 @@ would. It took 83 lines of code of its own to carry one small goal safely throug
    Otherwise an agent that stops one goal and sets another gets around the limit.
 17. **The capability is `goal.wakeup.set`, not `background.wakeup.set`** as first designed:
    existing policies ask about `background.*`, and would ask a person at every wake-up.
-18. **Names are taken as given** until a request carries a verified user. The app checks.
+18. **Failures are counted from the saved runs,** not in memory, so a restart doesn't start
+   the count again. A resume does. A goal that keeps failing is `stopped`, not a second kind
+   of pause, so there is one way to have it go on.
+19. **Names are taken as given** until a request carries a verified user. The app checks.
 
 ## What a crash can leave, and what puts it right
 
