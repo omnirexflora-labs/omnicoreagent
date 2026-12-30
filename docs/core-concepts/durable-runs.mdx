@@ -456,7 +456,7 @@ rule stays a no, and an ask rule asks every time, as before.
 |---|---|---|
 | **Yes** | Runs once | Run without a question |
 | **No** | Not run; the model hears why, with the person's note, and the run goes on | The same arguments are refused without a new question; other arguments run |
-| **No answer** before the approval expires (24 hours by default) | The same as a no, when the run is next resumed | The same as a no |
+| **No answer** before the approval expires (24 hours by default) | The same as a no, when the run is next resumed (a started background manager resumes it by itself) | The same as a no |
 
 If the approved call is cut off too, that is a new lost call, and a new question.
 
@@ -832,8 +832,9 @@ background processes were reset.
 
 A [background run](/docs/core-concepts/background-agents) paused on an approval
 or budget releases its worker lease while keeping its task slot. Resolve the
-ask, then requeue via `await manager.resume_run(run_id)` (or
-`POST /background/runs/{run_id}/resume`) to continue the same run.
+ask, and a started manager queues the same run again within seconds; it does
+the same when an approval expires. `await manager.resume_run(run_id)` (or
+`POST /background/runs/{run_id}/resume`) does it at once.
 
 A background task that **fails** and is retried
 starts a new attempt from step 1; one that **times out** resumes the same run (see

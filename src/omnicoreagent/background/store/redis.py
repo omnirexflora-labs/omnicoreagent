@@ -49,6 +49,7 @@ from omnicoreagent.background.errors import (
 from omnicoreagent.background.models import (
     ACTIVE_RUN_STATUSES,
     TERMINAL_RUN_STATUSES,
+    WAITING_RUN_STATUSES,
     BackgroundAgentSpec,
     BackgroundAttempt,
     BackgroundRun,
@@ -714,6 +715,17 @@ class RedisTaskStore(AbstractTaskStore):
             if run.status in ACTIVE_RUN_STATUSES
         ]
         return self._sorted(runs, "queued_at")
+
+    async def list_waiting_runs(self) -> list[BackgroundRun]:
+        # Through each task's unfinished runs: ``list_runs`` has no index by
+        # status here and would read every run ever made.
+        client = await self._connection()
+        waiting: list[BackgroundRun] = []
+        for task_id in await client.smembers(self.key("tasks")):
+            waiting += [
+                run for run in await self._open_runs(task_id) if run.status in WAITING_RUN_STATUSES
+            ]
+        return self._sorted(waiting, "queued_at")
 
     async def list_claimable_runs(self, limit: int) -> list[BackgroundRun]:
         return await self._claimable(limit)
