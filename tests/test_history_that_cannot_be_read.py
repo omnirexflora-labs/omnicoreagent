@@ -49,6 +49,7 @@ async def _break(kind, store, session):
         await client.set(key, "not a list of messages")
 
         async def mend():
+            await client.delete(key)
             await client.rename(f"{key}:away", key)
 
     else:
@@ -161,4 +162,13 @@ async def test_one_damaged_entry_does_not_cost_a_session_its_history(tmp_path):
     await store.store_message("user", "my order is 77", {"agent_name": "desk"}, session)
     client = await store._get_client()
     await client.zadd(f"omnicoreagent_memory:{session}", {'"no message"': 1.0})
-    assert [m["content"] for m in await store.get_messages(session, "desk")] == ["my order is 77"]
+    (message,) = await store.get_messages(session, "desk")
+    assert message["content"] == "my order is 77"
+    # Nor any other session its summaries: marking walks through all of them.
+    broken = f"omnicoreagent_memory:broken_{session}"
+    await client.set(broken, "not a list of messages")
+    try:
+        await store.mark_messages_summarized([message["id"]], summary_id="s", retention_policy="keep")
+        assert await store.get_messages(session, "desk") == []
+    finally:
+        await client.delete(broken)

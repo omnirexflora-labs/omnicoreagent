@@ -21,6 +21,17 @@ from datetime import datetime, timezone
 
 
 
+def _message(entry: str) -> dict[str, Any]:
+    """A stored entry as the message it is. One that is damaged raises as one that
+    is no JSON does, and costs the session nothing but itself."""
+    message = json.loads(entry)
+    if not isinstance(message, dict):
+        raise json.JSONDecodeError("not a message", str(entry), 0)
+    if not isinstance(message.get("msg_metadata"), dict):
+        message["msg_metadata"] = {}
+    return message
+
+
 class RedisConnectionManager:
     """
     Redis connection manager for efficient connection pooling and reuse.
@@ -235,21 +246,17 @@ class RedisMemoryStore(AbstractMemoryStore):
             result = []
             for msg_json in raw_messages:
                 try:
-                    msg = json.loads(msg_json)
-                    if not isinstance(msg, dict):
-                        # One damaged entry doesn't cost the session its history.
-                        logger.warning(f"Passed over an entry of session {session_id} that is no message")
-                        continue
+                    msg = _message(msg_json)
                     if msg.get("status", "active") != "active":
                         continue
                     if (
                         agent_name
-                        and (msg.get("msg_metadata") or {}).get("agent_name") != agent_name
+                        and msg.get("msg_metadata", {}).get("agent_name") != agent_name
                     ):
                         continue
                     result.append(msg)
                 except json.JSONDecodeError:
-                    logger.warning(f"Failed to parse message JSON: {msg_json}")
+                    logger.warning(f"Passed over an entry of session {session_id} that is no message")
                     continue
         except Exception as e:
             logger.error(f"Failed to get messages: {e}")
@@ -355,6 +362,16 @@ class RedisMemoryStore(AbstractMemoryStore):
             if self._connection_manager and client:
                 self._connection_manager.release_client()
 
+    @staticmethod
+    async def _entries(client: redis.Redis, key: str, **options: Any) -> list:
+        """One session's entries, for a walk over all of them. A damaged session is
+        passed over: no summary was marked in any session after it (2026-12-30)."""
+        try:
+            return await client.zrange(key, 0, -1, **options)
+        except redis.ResponseError as exc:
+            logger.warning(f"Passed over {key}: {exc}")
+            return []
+
     async def _clear_agent_from_session(
         self, client: redis.Redis, session_id: str, agent_name: str
     ) -> None:
@@ -369,7 +386,7 @@ class RedisMemoryStore(AbstractMemoryStore):
         to_remove = []
         for msg_json in messages:
             try:
-                msg_data = json.loads(msg_json)
+                msg_data = _message(msg_json)
                 if msg_data.get("msg_metadata", {}).get("agent_name") == agent_name:
                     to_remove.append(msg_json)
             except json.JSONDecodeError:
@@ -403,14 +420,14 @@ class RedisMemoryStore(AbstractMemoryStore):
         total_removed = 0
 
         for key in keys:
-            messages = await client.zrange(key, 0, -1)
+            messages = await self._entries(client, key)
             if not messages:
                 continue
 
             to_remove = []
             for msg_json in messages:
                 try:
-                    msg_data = json.loads(msg_json)
+                    msg_data = _message(msg_json)
                     if msg_data.get("msg_metadata", {}).get("agent_name") == agent_name:
                         to_remove.append(msg_json)
                 except json.JSONDecodeError:
@@ -475,7 +492,7 @@ class RedisMemoryStore(AbstractMemoryStore):
             keys = await self._scan_keys(client, pattern)
 
             for key in keys:
-                raw_messages = await client.zrange(key, 0, -1, withscores=True)
+                raw_messages = await self._entries(client, key, withscores=True)
                 if not raw_messages:
                     continue
 
@@ -484,7 +501,7 @@ class RedisMemoryStore(AbstractMemoryStore):
 
                 for msg_json, score in raw_messages:
                     try:
-                        msg = json.loads(msg_json)
+                        msg = _message(msg_json)
                         if msg.get("id") in message_ids_set:
                             if retention_policy == "delete":
                                 to_remove.append(msg_json)

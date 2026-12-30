@@ -352,7 +352,7 @@ Change a task: `patch` holds the fields to change (query, schedule, enabled, tim
 async def wait_for_run(run_id: str, timeout_seconds: float | None = None, poll_interval_seconds: float = 0.05) -> BackgroundRun: ...
 ```
 
-Wait for one specific run to become terminal without executing work. Once this manager shuts down it returns the run as it is: one that is `queued` goes on with the next worker.
+Wait for one specific run to become terminal without executing work. When this manager shuts down meanwhile it returns the run as it is, and so it does for a run that its shutdown had put back: one that is `queued` goes on with the next worker.
 
 ## `manager.goals`
 
