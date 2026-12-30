@@ -138,9 +138,9 @@ async def which_memory(memory: Any) -> str:
     database (two reviews, 2026-12-30). A store that can't keep a name gets one of
     this process."""
     store = getattr(memory, "memory_store", None) or memory
-    known, until = getattr(store, "_name_of_this_memory", None) or (None, 0.0)
-    if isinstance(known, str) and time.monotonic() < until:
-        return known
+    known = getattr(store, "_name_of_this_memory", None)
+    if isinstance(known, tuple) and time.monotonic() < known[1]:
+        return known[0]
     name, until = uuid4().hex, math.inf
     if inspect.iscoroutinefunction(getattr(store, "claim_session", None)):
         try:
