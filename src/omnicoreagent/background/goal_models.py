@@ -17,11 +17,14 @@ from omnicoreagent.background.models import (
 )
 
 # Kept on the record, the latest ones: a goal is read whole at every wake-up.
-NOTES_KEPT = 50
+NOTES_KEPT = 200
 # What people told the agent. Every run is shown all of it, so it isn't long.
 TOLD_KEPT = 20
 TOLD_CHARACTERS = 500
 CHANGES_KEPT = 20
+# In place of what an earlier run wrote, when the agent's injection check finds
+# an instruction in it: a hostile email that it quoted, for one.
+LEFT_OUT = "(left out: it reads like an instruction)"
 RESULTS_AT_MOST = 50
 ANSWERS_KEPT = 200
 # A store's keys hold 255, and a goal's task and notices put theirs before it.

@@ -1139,3 +1139,56 @@ def test_two_saved_notes_in_a_row_hide_nothing():
     assert left(did("a"), lost, did("b"), lost, saved) == ["a"]
     assert left(did("a"), did("b"), lost) == ["a", "b"]
     assert left(did("a"), saved, did("b")) == ["b"]
+
+
+# --- a goal that takes many wake-ups ------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_an_agent_that_works_for_long_can_look_up_what_it_did_first():
+    """One person a wake-up: after ten, the first ones were gone from its view with
+    not a word about it, and it invited them again."""
+    long = "wrote to {} about the docs, with the outline and the two open questions, and asked for an answer by Friday. " * 5
+    agent = await _agent(
+        *[[[call(f"n{n}", tool="note_progress", text=long.replace("{}", f"reader{n:02d}"))], "ok"][i] for n in range(12) for i in (0, 1)],
+        [call("s1", tool="goal_status", notes="READER00 docs")], [call("s2", tool="goal_status", notes="nobody")],
+        [call("s3", tool="goal_status", notes="reader1")], [call("s4", tool="goal_status")], "ok",
+    )
+    manager = BackgroundAgentManager(task_store="in_memory")
+    await manager.register_agent("steward", agent)
+    await manager.goals.create("g", outcome="all readers know")
+    try:
+        for _ in range(13):
+            await manager.run_now("goal.g", wait=True, timeout_seconds=10)
+        told = [str(item) for item in agent.llm_connection.calls[-1] if "Wake-up note" in str(item)][-1]
+        assert "2 older notes not shown here" in told and "reader01" not in told and "reader02" in told
+        (run, *_) = sorted(
+            [run for run in await manager.list_runs(task_id="goal.g") if run.status == RunStatus.COMPLETED],
+            key=lambda run: run.queued_at, reverse=True,
+        )
+        record = await agent.get_run(run.run_id)
+        answers = [
+            str(message.get("content")) for message in record["context"]["messages"] if message.get("role") == "tool"
+        ][-4:]
+        assert "reader00" in answers[0] and '"notes_found": 1' in answers[0]
+        assert '"notes_found": 0' in answers[1]
+        assert '"notes_found": 2' in answers[2] and "reader11" in answers[2]
+        assert "notes_found" not in answers[3]
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_short_notes_are_all_shown():
+    agent = await _agent("ok")
+    manager = BackgroundAgentManager(task_store="in_memory")
+    await manager.register_agent("steward", agent)
+    await manager.goals.create("g", outcome="all readers know")
+    for n in range(40):
+        await manager.goals.note_progress("g", f"invited reader{n:02d}@example.com")
+    try:
+        await manager.run_now("goal.g", wait=True, timeout_seconds=10)
+        told = str(agent.llm_connection.calls[-1])
+        assert "reader00@" in told and "reader39@" in told and "not shown" not in told
+    finally:
+        await manager.shutdown()

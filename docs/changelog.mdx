@@ -40,6 +40,7 @@ works as it did. What changes for an app that upgrades is in
   says who sent a request, and a person reaches only what is theirs. The runtime keeps no profile of anybody.
 - **[`goals.settle_call`](/docs/core-concepts/goals#once-you-know-what-happened)** says what came of a call that was cut off,
   and takes back a no. `uncertain_repeat="ask_always"` leaves nothing to a guess.
+- **A goal keeps the latest 200 notes of its agent.** Each run is shown the latest, and can look in the others by a word.
 - `run_history_days` and `workers` on `BackgroundAgentManager`.
 
 ### Changed

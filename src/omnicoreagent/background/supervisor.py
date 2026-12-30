@@ -41,7 +41,7 @@ from omnicoreagent.background.failures import (
     nothing_worked,
     why_paused,
 )
-from omnicoreagent.background.goal_models import DEVELOPER, GoalStatus
+from omnicoreagent.background.goal_models import DEVELOPER, GoalStatus, LEFT_OUT
 from omnicoreagent.background.goals import GOAL_KEY, HISTORY_MESSAGES, goal_brief
 from omnicoreagent.background.run_helpers import (
     CLIENT_FAILED_KEY,
@@ -90,9 +90,6 @@ CLIENT_AT_WORK_SECONDS = 5.0
 CLIENT_ENDS_SECONDS = 5.0
 # Turns of a client's resume at getting a run that workers move.
 _TRIES = 5
-# In place of what an earlier run wrote, when the agent's injection check finds
-# an instruction in it: a hostile email that it quoted, for one.
-LEFT_OUT = "(left out: it reads like an instruction)"
 
 
 class RecordGoneError(RuntimeError):

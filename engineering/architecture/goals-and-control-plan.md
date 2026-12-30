@@ -150,6 +150,9 @@ would. It took 83 lines of code of its own to carry one small goal safely throug
 50. **An app's functions get threads of their own, and whatever they raise is an ordinary error.**
     A goal's check that hangs is not called again for that goal until it is back. A plain tool that
     hangs still uses the shared pool, as in 0.8: a tool needs a timeout of its own.
+51. **What isn't shown is said.** A run is shown the latest notes, is told how many older ones there
+    are, and can look in them (`goal_status(notes=)`). In a trial with one invitation a wake-up, the
+    first ones were gone from view after ten, without a word, and went out again (2026-12-30).
 
 ## What a crash can leave, and what puts it right
 

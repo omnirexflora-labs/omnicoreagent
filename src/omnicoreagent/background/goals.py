@@ -55,6 +55,7 @@ from omnicoreagent.background.goal_models import (
     GoalNote,
     GoalResult,
     GoalStatus,
+    LEFT_OUT,
     LostCallAnswer,
     ResultState,
 )
@@ -92,7 +93,12 @@ CHECK_SECONDS = 30.0
 # Messages of the goal's conversation that a run is shown. The record carries
 # what matters, so the conversation need not.
 HISTORY_MESSAGES = 12
+# Every wake-up is shown the latest notes: so many of them at least, and more
+# while they are short. The conversation repeats them for a few wake-ups, so not
+# many more. The others are a call of ``goal_status`` away.
 _NOTES_SHOWN = 10
+_NOTES_SHOWN_CHARACTERS = 1_500
+_NOTES_FOUND = 100
 _SAVE_RETRIES = 20
 # What the app is told of a goal (background/attention.py).
 _NEWS = {GoalStatus.WAITING, GoalStatus.MET, GoalStatus.EXPIRED}
@@ -1395,10 +1401,15 @@ def goal_brief(
     lines += [f"- {_standing(item, goal)}" for item in goal.results]
     if goal.notes:
         lines.append("What you recorded before, the latest last:")
-        lines += [
-            f"- {note.at.strftime('%Y-%m-%d')}{f' ({note.result_id})' if note.result_id else ''}: {said(note.text)}"
-            for note in goal.notes[-_NOTES_SHOWN:]
-        ]
+        shown = _latest(goal.notes)
+        if older := len(goal.notes) - len(shown):
+            # An agent that invited one person at each wake-up was shown ten, and
+            # invited the first ones again (2026-12-30).
+            lines.append(
+                f"- {older} older note{'s' if older != 1 else ''} not shown here. Before you do what you may have "
+                'done already, look: goal_status(notes="a name or word"), or notes="all"'
+            )
+        lines += [_as_a_line(note, said) for note in shown]
     if goal.told:
         lines.append("What you were told, the latest last:")
         lines += [
@@ -1414,6 +1425,36 @@ def goal_brief(
         "little else. Say done=true only with evidence. You can't mark a result as met yourself."
     )
     return "\n".join(lines)
+
+
+def _as_a_line(note: GoalNote, said: Callable[[str], str]) -> str:
+    about = f" ({note.result_id})" if note.result_id else ""
+    return f"- {note.at.strftime('%Y-%m-%d')}{about}: {said(note.text)}"
+
+
+def _latest(notes: list[GoalNote]) -> list[GoalNote]:
+    shown, characters = 0, 0
+    for note in reversed(notes):
+        characters += len(note.text)
+        if shown >= _NOTES_SHOWN and characters > _NOTES_SHOWN_CHARACTERS:
+            break
+        shown += 1
+    return notes[len(notes) - shown:]
+
+
+def _notes_about(goal: Goal, words: str, is_safe: Callable[[str], bool]) -> dict[str, Any]:
+    """The agent's own notes with all of these words in them, for ``goal_status``."""
+    wanted = [] if words.strip().casefold() == "all" else words.casefold().split()
+    found = [note for note in goal.notes if all(word in note.text.casefold() for word in wanted)]
+    return {
+        "notes": [
+            _as_a_line(note, lambda text: text if is_safe(text) else LEFT_OUT)[2:] for note in found[-_NOTES_FOUND:]
+        ],
+        "notes_found": len(found),
+        **(
+            {"notes_kept": f"the latest {NOTES_KEPT}: older ones are gone"} if len(goal.notes) >= NOTES_KEPT else {}
+        ),
+    }
 
 
 def _standing(item: GoalResult, goal: Goal) -> str:
@@ -1455,8 +1496,9 @@ def goal_tools(
         saved = await goals.set_next_wakeup(goal.goal_id, when, why)
         return {"wakes_at": saved.next_wakeup.isoformat(), "why": saved.wakeup_reason}
 
-    async def goal_status() -> dict[str, Any]:
-        return _for_the_agent(await goals.get(goal.goal_id))
+    async def goal_status(notes: str | None = None) -> dict[str, Any]:
+        now = await goals.get(goal.goal_id)
+        return {**_for_the_agent(now), **(_notes_about(now, notes, is_safe) if notes else {})}
 
     ids = [str(item.id) for item in goal.results]
     return [
@@ -1495,8 +1537,14 @@ def goal_tools(
         ),
         _tool(
             "goal_status",
-            "Your goal as it stands: what is done and what is left.",
-            {},
+            "Your goal as it stands: what is done and what is left. With notes, also what you "
+            "recorded in earlier runs, however long ago.",
+            {
+                "notes": {
+                    "type": "string",
+                    "description": 'Words to find in your notes, such as a name. "all" gives every note.',
+                },
+            },
             [],
             goal_status,
         ),

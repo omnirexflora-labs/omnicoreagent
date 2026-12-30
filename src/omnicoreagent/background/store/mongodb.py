@@ -725,11 +725,11 @@ class MongoDbTaskStore(AbstractTaskStore):
         )
 
         def moved_on(current: BackgroundScheduleState) -> BackgroundScheduleState:
-            due = _aware(current.next_due_at)
-            if (
-                current.schedule_revision != expected_schedule_revision or due is None
-                or next_due_at is not None and due >= _aware(next_due_at)
-            ):
+            stands_here = (
+                current.schedule_revision == expected_schedule_revision
+                and _aware(current.next_due_at) == _aware(run.due_at)
+            )
+            if created.run_id != run.run_id and not stands_here:
                 return current  # another server has moved it on
             return self._advanced(current, next_due_at)
 

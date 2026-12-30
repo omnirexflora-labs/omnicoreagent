@@ -391,9 +391,9 @@ async def test_a_schedule_goes_on_after_a_write_that_failed(store_config, tmp_pa
     try:
         state = await store.get_schedule_state("t")
         later = state.next_due_at + timedelta(seconds=60)
-        run = _a_run("t", trigger_type=TriggerType.INTERVAL, occurrence_id="o1")
+        due = {"trigger_type": TriggerType.INTERVAL, "occurrence_id": "o1", "due_at": state.next_due_at}
+        run, again = _a_run("t", **due), _a_run("t", **due)
         await store.create_run_with_overlap_guard(run, OverlapPolicy.SKIP_IF_RUNNING)
-        again = _a_run("t", trigger_type=TriggerType.INTERVAL, occurrence_id="o1")
         for _ in range(2):
             made = await store.dispatch_scheduled_run(
                 again, OverlapPolicy.SKIP_IF_RUNNING, state.schedule_revision, later

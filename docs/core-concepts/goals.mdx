@@ -246,7 +246,8 @@ In a goal's runs, and only there, the agent has three more tools:
 - `note_progress(text, result, value, done)` records what it found or did. With `done=true`
   it claims the result.
 - `set_next_wakeup(when, why)` chooses when it is woken next.
-- `goal_status()` returns what is met, what waits for an answer, and what is left.
+- `goal_status(notes)` returns what is met, what waits for an answer, and what is left. With
+  `notes="ada"` it also returns the notes with that word, and with `notes="all"` every one.
 
 The wake-up note also lists the calls that worked since the agent last recorded something, so nothing
 rests on it having done so in time: its model can fail, or the store can be away, just after an email went out.
@@ -254,7 +255,8 @@ rests on it having done so in time: its model can fail, or the store can be away
 The record carries the work from run to run, so the conversation doesn't have to: a goal's
 run starts from the last 12 messages, not from all of them. In a test with 240 wake-ups, an
 agent that kept its whole conversation sent about 102,000 tokens with each model call, and one
-with a window of 12 messages about 2,150 (characters divided by four).
+with a window of 12 messages about 2,150 (characters divided by four). A goal with a note at every
+wake-up sent about 4,700 at the 100th, and still 4,700 at the 240th.
 
 ### The agent chooses when it wakes next
 
@@ -482,7 +484,8 @@ build the server in Python and give it your manager:
   other's progress: a save only succeeds over the version that was read.
 - Each goal has a background task, `goal.<goal_id>`. Its runs are ordinary background runs:
   `manager.list_runs(task_id="goal.trip")`.
-- The record keeps the latest 50 notes and shows a run the latest 10. What has to last
+- The record keeps the latest 200 notes. A run is shown the latest 10, or more while they come to
+  1,500 characters, and is told how many older ones there are and how to look in them. What has to last
   longer belongs in a [workspace file](/docs/core-concepts/workspace-files).
 - A goal's ID can have 200 characters at most.
 - Set `timeout_seconds` for an agent whose tools can hang.
