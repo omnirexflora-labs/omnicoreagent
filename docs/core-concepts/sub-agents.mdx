@@ -359,7 +359,9 @@ How governance and durable pauses propagate between children and the lead:
 - **Shared policy and budgets for spawned workers:** Spawned workers inherit
   the lead's policy (minus spawning, plus any `WorkerProfile` `deny`/`ask`
   rules) and spend directly from the lead's [budgets](/docs/reference/budgets)
-  — one shared ledger for the lead and every worker it starts.
+  — one shared ledger for the lead and every worker it starts. A named child has budgets of
+  its own. What it spends while the lead works on a [goal](/docs/core-concepts/goals) also
+  counts toward that goal's budget.
 - **Approval pause propagation (`awaiting_approval`):** When a child — either a
   named `delegate_<name>` agent or a spawned worker — hits an `ask` rule, its
   pending approvals are mirrored onto the lead's run (recording

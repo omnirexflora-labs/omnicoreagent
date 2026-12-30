@@ -110,7 +110,7 @@ and one way to see what is done and what is left.
 | `ends_at` | none | A time, or a day such as `"2027-01-29"` (its end, in UTC) |
 | `check_every` | `"1d"` | How often the agent wakes: `"30m"`, `"6h"`, `"1d"` or seconds |
 | `shortest_gap` | `"5m"` | The soonest that [the agent can ask to be woken](#the-agent-chooses-when-it-wakes-next) in between |
-| `budget` | none | [Budget limits](/docs/core-concepts/budgets) that all its runs spend together |
+| `budget` | none | [Budget limits](/docs/core-concepts/budgets) that all its runs spend together, and the sub-agents they start |
 | `timeout_seconds` | none | The deadline of each run |
 | `pause_after_failures` | `3` | Stop the goal once this many runs in a row have failed. `None` never does |
 
@@ -303,6 +303,9 @@ Nobody typed these goals in, so they have limits:
 - **Only a few can be open**: five from one conversation or one task, or under one goal.
   Asking for one that is open already gets that one.
 - **It ends with the goal it came from**, and [a stop](#stop-a-goal) reaches it too.
+- **A stop you made stays made.** Set again in the same work, that goal is refused, and the
+  agent is told who stopped it and why. In other words it can't be told from new work, so the
+  agent hears of the stop before it sets anything else.
 - **It starts slowly.** A goal set during background work first wakes after five minutes.
   One set in a conversation starts at once.
 
@@ -409,6 +412,10 @@ To use checks over HTTP, build the server in Python and give it your manager:
 - Set `timeout_seconds` for an agent whose tools can hang.
 - `pause_after_failures` counts runs that failed. A run in which a tool returned an error,
   and the agent said so, completed.
+- What the agent wrote in an earlier run (its notes, its last answer) goes through its
+  [injection check](/docs/core-concepts/guardrails) again before a later run reads it. A piece
+  that fails is left out, and the run goes on. A note that quotes such a text is refused when
+  the agent records it, so that it says it in its own words.
 - With a [policy](/docs/core-concepts/policies) on the manager, a goal set under an older one
   doesn't run under the new one until somebody says so: `goals.resume` or `goals.change` has
   it go on, and your app is told that it is paused.

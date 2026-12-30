@@ -36,6 +36,11 @@ class WorkContext:
     # Messages sent to this work, taken at each step boundary: ``take()`` gives
     # them, and ``arrived(ids)`` says that the run's record has them.
     messages: Any = None
+    # The question without what the agent itself said in earlier runs (its notes,
+    # its last answer). This is what the injection check reads: the runtime puts
+    # the rest in, and has checked each piece. A note that quoted a hostile email
+    # got every later run refused, and its goal stopped (2026-12-29).
+    asked: str | None = None
     # Who the work is for, when that is a person: the one a goal answers to.
     user_id: str | None = None
 
