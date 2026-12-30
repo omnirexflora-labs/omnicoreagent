@@ -3,6 +3,7 @@ from omnicoreagent.core.budgets import BudgetExhaustedForRun, RunAwaitingBudget
 from typing import Any
 
 from omnicoreagent.core.budgets import current_budgets
+from omnicoreagent.core.practice import current_practice
 from omnicoreagent.core.runs import waiting_for_approval
 from omnicoreagent.core.runtime.deadline import stop_after
 from omnicoreagent.core.telemetry import ActorType, SpanStatus, TelemetryActor
@@ -56,6 +57,11 @@ class GovernedToolRunner:
         function had begun (a thread cannot be stopped; the chaos run of
         2026-10-07).
         """
+        practice = current_practice()
+        if practice is not None:
+            # Nothing is asked, charged or done: the answer is the saved one.
+            single_tool = kwargs["single_tool"]
+            return practice.answer(single_tool.tool_name, single_tool.tool_args)
         outcome = telemetry_outcome if telemetry_outcome is not None else {}
         with tracking_call_start(outcome.setdefault("call_start", {})):
             return await self._execute(telemetry_outcome=outcome, **kwargs)

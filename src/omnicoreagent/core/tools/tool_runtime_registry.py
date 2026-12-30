@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from omnicoreagent.core.skills.lessons import lessons_beside
 from omnicoreagent.core.workspace.artifacts import ToolResponseOffloader
 from omnicoreagent.core.tools.local_tools_registry import ToolRegistry
 from omnicoreagent.core.workspace.config import WorkspaceConfig
@@ -55,12 +56,13 @@ def build_tool_registry_artifact_tool(
 
 
 def build_skill_tools(
-    *, skill_manager: Any, registry: ToolRegistry, env_passthrough: list[str] | None = None
+    *, skill_manager: Any, registry: ToolRegistry, env_passthrough: list[str] | None = None,
+    lessons: dict[str, Any] | None = None,
 ):
     from omnicoreagent.core.skills.tools import build_skill_tools as build_tools
 
     return build_tools(
-        skill_manager=skill_manager, registry=registry, env_passthrough=env_passthrough
+        skill_manager=skill_manager, registry=registry, env_passthrough=env_passthrough, lessons=lessons
     )
 
 
@@ -120,12 +122,15 @@ class ToolRuntimeRegistry:
         # share (a child's run rebound a lead's file tools to the child's
         # workspace).
         registry = local_tools.copy() if callable(getattr(local_tools, "copy", None)) else local_tools
+        own_skills = self.skill_manager if self.enable_agent_skills else None
+        lessons = lessons_beside(own_skills)
         needs_internal_registry = (
             self.enable_advanced_tool_use
             or self.enable_subagents
             or self.enable_workspace_files
             or self.tool_offloader.config.enabled
-            or (self.enable_agent_skills and self.skill_manager)
+            or own_skills
+            or lessons
             or self.sandbox_execution is not None
             or bool(getattr(self.code_mode, "enabled", False))
             or bool(run_tools)
@@ -133,7 +138,7 @@ class ToolRuntimeRegistry:
 
         if registry is None and needs_internal_registry:
             registry = self.register_internal_tool
-            if run_tools:
+            if run_tools or lessons:
                 # That one is the agent's: what one run adds stays with the run.
                 registry = registry.copy()
 
@@ -158,11 +163,12 @@ class ToolRuntimeRegistry:
                 registry=registry,
             )
 
-        if self.enable_agent_skills and self.skill_manager:
+        if own_skills or lessons:
             build_skill_tools(
-                skill_manager=self.skill_manager,
+                skill_manager=own_skills,
                 registry=registry,
                 env_passthrough=self.skill_script_env,
+                lessons=lessons,
             )
 
         if self.sandbox_execution is not None:

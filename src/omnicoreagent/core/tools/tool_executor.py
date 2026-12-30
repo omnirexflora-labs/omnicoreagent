@@ -3,6 +3,7 @@ from __future__ import annotations
 from omnicoreagent.core.budgets import BudgetExhaustedForRun, RunAwaitingBudget
 from typing import Any
 
+from omnicoreagent.core.practice import PracticeOnly, current_practice
 from omnicoreagent.core.tools.base_tool_handler import BaseToolHandler
 from omnicoreagent.core.tools.mcp_results import (
     is_mcp_call_result,
@@ -25,6 +26,10 @@ class ToolExecutor:
         tool_name: str,
         tool_args: dict[str, Any],
     ) -> dict[str, Any]:
+        if current_practice() is not None:
+            # GovernedToolRunner answers before this. Whatever comes here some other
+            # way is stopped: practice does nothing real.
+            raise PracticeOnly(f"{tool_name} can't run in practice")
         try:
             result = await self.tool_handler.call(tool_name, tool_args)
             normalized = self._normalize_result(tool_name, tool_args, result)

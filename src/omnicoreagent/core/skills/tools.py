@@ -14,9 +14,11 @@ import signal
 import sys
 from typing import Any, Dict, List, Optional, TYPE_CHECKING
 
+from omnicoreagent.core.skills.lessons import read_lesson
 from omnicoreagent.core.tools.local_tools_registry import ToolRegistry
 
 if TYPE_CHECKING:
+    from omnicoreagent.core.skills.lessons import LearnedSkill
     from omnicoreagent.core.skills.manager import SkillManager
 
 
@@ -144,9 +146,10 @@ def _script_result(exit_code, stdout: str, stderr: str, *, surface: str) -> Dict
 
 
 def build_skill_tools(
-    skill_manager: "SkillManager",
+    skill_manager: "SkillManager | None",
     registry: ToolRegistry,
     env_passthrough: List[str] | None = None,
+    lessons: Dict[str, "LearnedSkill"] | None = None,
 ) -> ToolRegistry:
     """
     Register skill tools in a ToolRegistry.
@@ -154,10 +157,12 @@ def build_skill_tools(
     Each tool provides safe, controlled interaction with Agent Skills.
 
     Args:
-        skill_manager: SkillManager instance for skill validation.
+        skill_manager: SkillManager instance for skill validation, or None for an
+            agent that only has ``lessons``: it gets no tool to run scripts.
         registry: ToolRegistry to register tools into.
         env_passthrough: Environment variables a host script receives beyond
             the minimal set; nothing else from the agent's environment.
+        lessons: What the agent learned, by name. Those have no files on disk.
 
     Returns:
         The registry with skill tools added.
@@ -202,6 +207,10 @@ def build_skill_tools(
         Returns:
             Dict with status and file content or error message.
         """
+        if lessons and skill_name in lessons:
+            return read_lesson(lessons[skill_name], file_path)
+        if skill_manager is None:
+            return {"status": "error", "error": f"Skill '{skill_name}' not found"}
         try:
             skill_root = skill_manager.validate_skill(skill_name)
         except RuntimeError as e:
@@ -241,6 +250,12 @@ def build_skill_tools(
             }
         except Exception as e:
             return {"status": "error", "message": f"Failed to read file: {e}"}
+
+    # Governed by their own capabilities (skill.files.read, skill.script.run),
+    # not as ordinary local tools.
+    registry.mark_internal_tool_provider("read_skill_file", "skill")
+    if skill_manager is None:
+        return registry
 
     @registry.register_tool(
         name="run_skill_script",
@@ -326,8 +341,5 @@ def build_skill_tools(
             env=_script_environment(env_passthrough or []),
         )
 
-    # Governed by their own capabilities (skill.files.read, skill.script.run),
-    # not as ordinary local tools.
-    for name in ("read_skill_file", "run_skill_script"):
-        registry.mark_internal_tool_provider(name, "skill")
+    registry.mark_internal_tool_provider("run_skill_script", "skill")
     return registry

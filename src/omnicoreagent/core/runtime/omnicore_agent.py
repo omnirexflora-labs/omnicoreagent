@@ -35,6 +35,7 @@ from omnicoreagent.core.runs import (
     supports_run_state,
     which_memory,
 )
+from omnicoreagent.core.skills.lessons import with_lessons
 from omnicoreagent.core.sessions import (
     NotYourSessionError,
     SessionBusyError,
@@ -259,6 +260,13 @@ class OmniCoreAgent:
         # Which of the agent's goals were over by a time, as sessions. Set by a
         # background manager; without it, what a goal's work saved is kept.
         self._goals_over_before: Callable[[datetime], Any] | None = None
+        # What this agent learned, for one run (its record): a manager sets it, and
+        # practice.
+        self._lessons_of: Callable[[dict[str, Any]], Any] | None = None
+        # Told of each run that ended, with its record. It only takes a note.
+        self._on_run_over: Callable[[dict[str, Any]], None] | None = None
+        # Where what practice spends is counted: its own memory goes with it.
+        self._budget_ledger_of_goals: BudgetLedger | None = None
         self._run_retention_last: Dict[str, Any] | None = None
         self._run_retention_automatic_runs = 0
         # A caller-chosen store is never silently replaced by a background
@@ -1200,30 +1208,38 @@ class OmniCoreAgent:
                 # What an earlier attempt of this run held and never committed.
                 await run_budgets.release_stale()
             try:
-                async with run_tracker.active(), active_budgets(run_budgets):
-                    response = await self.agent.run(
-                        **({"on_event": emit_delta} if delivery is not None else {}),
-                        system_prompt=runtime_prompt,
-                        query=query or "",
-                        resume=_resume,
-                        llm_connection=self.llm_connection,
-                        add_message_to_history=self._store_message_with_telemetry,
-                        message_history=(
-                            self._get_messages_with_telemetry
-                            if work is None or work.history_messages is None
-                            else partial(self._get_messages_with_telemetry, last=work.history_messages)
-                        ),
-                        **({"run_tools": run_tools} if run_tools else {}),
-                        debug=self.debug,
-                        telemetry_recorder=self.telemetry_recorder,
-                        telemetry_run_header=self._telemetry_run_header(),
-                        **execution.build_agent_run_kwargs(
-                            mcp_client=self.mcp_client,
-                            local_tools=self.local_tools,
-                            session_id=session_id,
-                            sub_agents=self.sub_agents,
-                        ),
-                    )
+                # Its own, or none: a worker doesn't get its lead's.
+                lessons = () if self._lessons_of is None else await self._lessons_of(run_tracker.record)
+                if self._lessons_of is not None:
+                    # Also when there are none: a resume has what the run began with.
+                    run_tracker.record["lessons"] = [
+                        {"name": lesson.name, "version": lesson.version} for lesson in lessons
+                    ]
+                with with_lessons(lessons):
+                    async with run_tracker.active(), active_budgets(run_budgets):
+                        response = await self.agent.run(
+                            **({"on_event": emit_delta} if delivery is not None else {}),
+                            system_prompt=runtime_prompt,
+                            query=query or "",
+                            resume=_resume,
+                            llm_connection=self.llm_connection,
+                            add_message_to_history=self._store_message_with_telemetry,
+                            message_history=(
+                                self._get_messages_with_telemetry
+                                if work is None or work.history_messages is None
+                                else partial(self._get_messages_with_telemetry, last=work.history_messages)
+                            ),
+                            **({"run_tools": run_tools} if run_tools else {}),
+                            debug=self.debug,
+                            telemetry_recorder=self.telemetry_recorder,
+                            telemetry_run_header=self._telemetry_run_header(),
+                            **execution.build_agent_run_kwargs(
+                                mcp_client=self.mcp_client,
+                                local_tools=self.local_tools,
+                                session_id=session_id,
+                                sub_agents=self.sub_agents,
+                            ),
+                        )
             finally:
                 # The answer is saved; what is left is this run's own record
                 # and trace. The next message need not wait for them.
@@ -1265,6 +1281,7 @@ class OmniCoreAgent:
                 error=run_error if trace_status != TraceStatus.COMPLETED else None,
                 termination_reason=formatted_response.get("termination_reason"),
             )
+            self._tell_run_over(run_tracker.record)
             await self._settle_workers(run_id, run_tracker)
             run_summary = await self._run_summary(trace_context.trace_id)
             await self.telemetry_recorder.emit_event(
@@ -1609,11 +1626,22 @@ class OmniCoreAgent:
                 )
             )
             await complete_despite_cancellation(self._settle_workers(run_tracker.run_id, run_tracker))
+            if status == "timeout":
+                self._tell_run_over(run_tracker.record)
         except Exception as record_exc:
             runtime_logger().warning(
                 f"Could not record run {run_tracker.run_id} as {status}: "
                 f"{record_exc.__class__.__name__}"
             )
+
+    def _tell_run_over(self, record: dict[str, Any]) -> None:
+        """A run that is over stays as it ended, whatever becomes of the note."""
+        if self._on_run_over is None:
+            return
+        try:
+            self._on_run_over(record)
+        except Exception as exc:  # noqa: BLE001 - see above
+            runtime_logger().warning(f"Could not note how run {record.get('run_id')} went: {type(exc).__name__}: {exc}")
 
     async def budget_status(self, run_id: str) -> List[Dict[str, Any]]:
         """Every budget covering a run: its limit, what a person granted on
@@ -2720,7 +2748,10 @@ class OmniCoreAgent:
             if request.get("status") == "denied"
         }
         return RunBudgets(
-            BudgetLedger(self.memory_router, lead.ledger if goals and lead is not None else None),
+            BudgetLedger(
+                self.memory_router,
+                (lead.ledger if lead is not None else self._budget_ledger_of_goals) if goals else None,
+            ),
             budgets,
             run_id=run_id,
             session_id=session_id,

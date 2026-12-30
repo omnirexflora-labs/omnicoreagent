@@ -31,6 +31,7 @@ from omnicoreagent.core.credentials import scrub_credentials
 from omnicoreagent.core.likeness import likeness
 from omnicoreagent.core.logging import logger
 from omnicoreagent.core.metrics import COUNTERS
+from omnicoreagent.core.practice import current_practice
 from omnicoreagent.governance.hashing import arguments_digest
 
 RUN_STATUSES = (
@@ -796,11 +797,13 @@ class RunTracker:
             # Counted once the record says it, so /prometheus never reads
             # ahead of GET /runs/{id}. A segment that pauses counts too: the
             # pauses are how many runs waited for a person.
-            COUNTERS.inc(
-                "omniserve_runs_finished_total",
-                status=status,
-                reason=termination_reason or "none",
-            )
+            # Practice is no run of the app's. Its model calls count: they are paid for.
+            if current_practice() is None:
+                COUNTERS.inc(
+                    "omniserve_runs_finished_total",
+                    status=status,
+                    reason=termination_reason or "none",
+                )
 
     async def note_continuation(self, tool_call_id: str) -> None:
         """This call was paused with its worker, and runs again on resume to
