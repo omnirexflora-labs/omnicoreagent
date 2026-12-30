@@ -5,6 +5,7 @@ worker goes on with it, as it does with a goal's (the user's choice, 2026-12-30)
 from __future__ import annotations
 
 import asyncio
+import time
 
 import pytest
 
@@ -508,3 +509,57 @@ async def test_a_first_save_that_lands_after_the_shutdown_cut_it(store):
         assert (ended.status, ended.result_preview) == (RunStatus.COMPLETED, "done"), ended.error
     finally:
         await second.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_claim_that_lands_after_the_worker_was_stopped_is_given_back(store):
+    """A cancellation doesn't reach the database. The run waited for the lease of
+    a worker that was gone."""
+    agent = await _agent("done")
+    manager = await _manager(agent, store)
+    await _register(manager)
+    claim, claiming = manager.task_store._claim_next_run, asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    def slowly(*args):
+        loop.call_soon_threadsafe(claiming.set)
+        time.sleep(0.1)
+        return claim(*args)
+
+    close = manager.task_store.close
+
+    async def close_later():  # other runs take a while to stop
+        await asyncio.sleep(0.3)
+        await close()
+
+    manager.task_store._claim_next_run, manager.task_store.close = slowly, close_later
+    run_id = (await manager.run_now("t")).run_id
+    await manager.start()
+    await asyncio.wait_for(claiming.wait(), 5)
+    await manager.shutdown()
+    left = await manager.get_run(run_id)
+    assert (left.status, left.lease_owner) == (RunStatus.QUEUED, None)
+
+
+@pytest.mark.asyncio
+async def test_run_until_terminal_waits_for_a_worker_that_was_quicker(store):
+    agent = await _agent("done")
+    _model(agent, 0.5)
+    manager = await _manager(agent, store)
+    await _register(manager)
+    claim, taken = manager.task_store.claim_run, []
+
+    async def claim_run(run_id, worker_id, lease_seconds):
+        if not taken:
+            taken.append(1)
+            await manager.start()
+            while (await manager.get_run(run_id)).status == RunStatus.QUEUED:
+                await asyncio.sleep(0.01)
+        return await claim(run_id, worker_id, lease_seconds)
+
+    manager.task_store.claim_run = claim_run
+    try:
+        ended = await asyncio.wait_for(manager.run_now("t", wait=True), 10)
+        assert taken and ended.status == RunStatus.COMPLETED
+    finally:
+        await manager.shutdown()

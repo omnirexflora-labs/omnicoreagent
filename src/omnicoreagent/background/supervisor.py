@@ -89,6 +89,8 @@ _LOOK_THROUGH = 200
 CLIENT_AT_WORK_SECONDS = 5.0
 # How long a cancel waits for a run that a client resumed in this process.
 CLIENT_ENDS_SECONDS = 5.0
+# How long a stopped worker waits for a claim that is on its way.
+_CLAIM_LANDS_SECONDS = 5.0
 # How long a try waits for a memory store that can't be read, before it is a failed one.
 READ_TRIES_FOR = 10.0
 # The same while this worker shuts down: whoever stops the server doesn't wait long.
@@ -320,7 +322,12 @@ class BackgroundSupervisor:
                             raise
                         continue
                     if not executed:
-                        return await self.task_store.get_run(run_id) or latest
+                        latest = await self.task_store.get_run(run_id) or latest
+                        if latest.status == RunStatus.QUEUED:
+                            return latest
+                        # A worker was quicker. The caller got the run back at
+                        # once, "claimed" (2026-12-30).
+                        await asyncio.sleep(poll_interval_seconds)
                     continue
                 remaining = deadline - asyncio.get_running_loop().time()
                 if remaining <= 0:
@@ -555,8 +562,22 @@ class BackgroundSupervisor:
                 return None
             looked_at, limit = len(claimable), limit * 5
 
+    async def _take(self, claiming: Any) -> BackgroundRun | None:
+        """Claim a run, and give it back when this worker is stopped meanwhile. A
+        cancellation doesn't reach the database: the claim lands all the same. A
+        run that a shutdown had just put back was taken again so, and waited for
+        the lease of a worker that was gone (2026-12-30)."""
+        claim = asyncio.ensure_future(claiming)
+        try:
+            return await asyncio.shield(claim)
+        except asyncio.CancelledError:
+            await asyncio.wait({claim}, timeout=_CLAIM_LANDS_SECONDS)
+            if claim.done() and not claim.cancelled() and claim.exception() is None and claim.result():
+                await self.release_claimed_before_start(claim.result().run_id)
+            raise
+
     async def execute_one(self) -> bool:
-        claimed = await self.claim_one()
+        claimed = await self._take(self.claim_one())
         if not claimed:
             return False
         try:
@@ -578,8 +599,8 @@ class BackgroundSupervisor:
         if latest.run_id not in {run.run_id for run in claimable}:
             return False
         try:
-            claimed = await self.task_store.claim_run(
-                run_id, self.worker_id, self.lease_seconds
+            claimed = await self._take(
+                self.task_store.claim_run(run_id, self.worker_id, self.lease_seconds)
             )
         except RunLeaseError:
             return False
