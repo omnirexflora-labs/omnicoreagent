@@ -9,7 +9,8 @@ import asyncio
 
 import pytest
 
-from omnicoreagent.background import BackgroundAgentManager, RunStatus
+from omnicoreagent import OmniCoreAgent
+from omnicoreagent.background import BackgroundAgentManager, RunStatus, supervisor as supervisor_module
 from omnicoreagent.core.own_thread import call_theirs
 from omnicoreagent.core.tools.local_tools_registry import ToolRegistry
 from test_a_client_and_a_worker import _soon  # noqa: F401
@@ -110,6 +111,104 @@ async def test_an_attempt_that_was_left_behind_may_have_finished_the_run(monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sends", [False, True])
+async def test_a_run_that_failed_at_its_deadline_is_a_failed_one(sends):
+    """Its model failed, and its time was up while it saved that. A retry after a
+    deadline goes on where the run was; this one can only start over."""
+    sent = []
+    turns = ([call("c1", tool="send", to="ada")], "x") if sends else ("x",)
+    agent = await _agent(*turns, [call("c2", tool="send", to="ada")], "sent", tools=_sends(sent))
+    think, failed = agent.llm_connection.llm_call, []
+
+    async def llm_call(*args, **kwargs):
+        if len(sent) == int(sends) and not failed:
+            failed.append(1)
+            raise ConnectionError("the model is away")
+        return await think(*args, **kwargs)
+
+    agent.llm_connection.llm_call = llm_call
+    _slow_once_it_is_saved(agent, "failed")
+    manager = await _manager(agent)
+    await _task(manager, timeout_seconds=1)
+    try:
+        run = await manager.run_now("t", wait=True, timeout_seconds=15)
+        if sends:
+            assert run.status == RunStatus.TIMEOUT and "Not retried" in run.error
+            assert run.metadata["side_effects"][0]["tool_name"] == "send" and sent == ["ada"]
+        else:
+            assert run.status == RunStatus.COMPLETED, run.error
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_try_looks_at_what_an_earlier_one_did_before_it_starts_over():
+    """When the run failed, its record couldn't be read, so it was queued again."""
+    sent, away = [], []
+    agent = await _agent([call("c1", tool="send", to="ada")], [call("c2", tool="send", to="ada")], "again", tools=_sends(sent))
+    think, real = agent.llm_connection.llm_call, agent.get_run
+
+    async def llm_call(*args, **kwargs):
+        if len(sent) == 1:
+            raise ConnectionError("the model is away")
+        return await think(*args, **kwargs)
+
+    async def get_run(run_id):
+        if sent and not away:
+            raise ConnectionError("the memory is away")
+        return await real(run_id)
+
+    agent.llm_connection.llm_call, agent.get_run = llm_call, get_run
+    manager = await _manager(agent)
+    await _task(manager, retry_policy={**RETRIES, "initial_delay_seconds": 1})
+    await manager.start()
+    try:
+        run = await manager.run_now("t")
+        await _seen(lambda: _attempts(manager, run.run_id, 1, RunStatus.QUEUED))
+        away.append("over")
+        ended = await _over(manager, run.run_id)
+        assert ended.status == RunStatus.FAILED and "Not retried" in ended.error
+        assert ended.metadata["side_effects"] and sent == ["ada"]
+    finally:
+        await manager.shutdown()
+
+
+async def _attempts(manager, run_id, how_many, status):
+    return len(await manager.list_attempts(run_id)) == how_many and await _is(manager, run_id, status)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retries", [0, 2])
+async def test_one_failed_read_after_a_persons_yes_costs_nothing(retries, looks_soon):  # noqa: F811
+    """The next try failed before it began, because its own read of the record did.
+    What the run had changed before the question ended it for good."""
+    did = []
+    agent = await _agent(
+        [call("c1", tool="pay", to="ada")], [call("c2", tool="send", to="ada")], "done",
+        tools=_pays_and_sends(did), **_asks_before_sending(),
+    )
+    manager = await _manager(agent)
+    await _task(manager, retry_policy={**RETRIES, "max_retries": retries})
+    run_agent = agent.run
+
+    async def run(*args, **kwargs):
+        agent.run = run_agent
+        raise ConnectionError("away for a moment")
+
+    try:
+        run_ = await manager.run_now("t", wait=True, timeout_seconds=10)
+        (approval,) = (await agent.get_run(run_.run_id))["approvals"]
+        await agent.resolve_approval(run_.run_id, approval["approval_id"], decision="approve", approver="boss")
+        agent.run = run
+        await manager.resume_run(run_.run_id)
+        ended = await manager.run_until_terminal(run_.run_id, timeout_seconds=10)
+        assert ended.status == (RunStatus.COMPLETED if retries else RunStatus.FAILED), ended.error
+        assert did == (["paid ada", "ada"] if retries else ["paid ada"])
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_a_question_asked_at_the_deadline_is_asked():
     sent = []
     agent = await _agent([call("c1", tool="send", to="ada")], "done", tools=_sends(sent), **_asks_before_sending())
@@ -169,14 +268,94 @@ async def test_a_shutdown_just_after_the_deadline_leaves_the_run_to_its_retry(tm
         await second.shutdown()
 
 
+class _Checks(OmniCoreAgent):
+    """An app that looks at the answer, or publishes it, in a ``run`` of its own."""
+
+    after = None
+
+    async def run(self, *args, **kwargs):
+        result = await super().run(*args, **kwargs)
+        return await self.after(result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("says", ["an error", "a status", "nothing in time"])
+@pytest.mark.parametrize("sends", [False, True])
+async def test_what_an_apps_own_code_says_after_the_agent_counts(says, sends):
+    """The agent's record is saved before the app's code runs. Trusted then, it hid
+    the app's error, and a report that was never published read as done."""
+    sent, published = [], []
+    turns = ([call("c1", tool="send", to="ada")], "no data") if sends else ("no data",)
+    agent = await _agent(*turns, "the report", tools=_sends(sent))
+    agent.__class__ = _Checks
+
+    async def after(result):
+        if result["response"] == "no data":
+            if says == "a status":
+                return {**result, "status": "error"}
+            if says == "an error":
+                raise ValueError("the report has no data in it")
+            await asyncio.sleep(30)
+        published.append(result["response"])
+        return result
+
+    agent.after = after
+    manager = await _manager(agent)
+    await _task(manager, timeout_seconds=1)
+    try:
+        run = await manager.run_now("t", wait=True, timeout_seconds=15)
+        if sends:  # not from the first step again
+            assert run.status in {RunStatus.FAILED, RunStatus.TIMEOUT} and "Not retried" in run.error
+            assert sent == ["ada"] and published == []
+        else:
+            assert run.status == RunStatus.COMPLETED and published == ["the report"]
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_yes_in_the_moment_of_the_deadline_is_not_lost(looks_soon):  # noqa: F811
+    sent = []
+    agent = await _agent([call("c1", tool="send", to="ada")], "done", tools=_sends(sent), **_asks_before_sending())
+    memory = agent.memory_router.memory_store
+    save, answered = memory.save_run_state, []
+
+    async def save_run_state(record, *args, **kwargs):
+        saved = await save(record, *args, **kwargs)
+        if record.get("status") == "awaiting_approval" and not answered:
+            answered.append(1)
+            (approval,) = record["approvals"]
+            await agent.resolve_approval(record["run_id"], approval["approval_id"], decision="approve", approver="boss")
+            await asyncio.sleep(2)
+        return saved
+
+    memory.save_run_state = save_run_state
+    manager = await _manager(agent)
+    await _task(manager, timeout_seconds=1, retry_policy={})
+    await manager.start()
+    try:
+        run = await manager.run_now("t")
+        await _seen(lambda: _is(manager, run.run_id, RunStatus.COMPLETED))
+        assert sent == ["ada"]
+    finally:
+        await manager.shutdown()
+
+
+async def _is(manager, run_id, status):
+    return (await manager.get_run(run_id)).status == status
+
+
 # --- an error before the first step -------------------------------------------------
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("what_fails", ["a tool server", "the memory"])
-async def test_an_error_before_the_first_step_keeps_what_the_run_waited_for(what_fails, tmp_path, looks_soon):  # noqa: F811
+async def test_an_error_before_the_first_step_keeps_what_the_run_waited_for(
+    what_fails, tmp_path, looks_soon, monkeypatch,  # noqa: F811
+):
     """As with a deadline there: the app finished the run, and a worker, not
     knowing that it had waited for a person, did it all again."""
+    monkeypatch.setattr(supervisor_module, "READ_TRIES_FOR", 0.2)
     did, store = [], {"backend": "sql", "url": f"sqlite:///{tmp_path / 'tasks.db'}"}
     agent = await _agent(
         [call("c1", tool="send", to="ada")], [call("c2", tool="pay", to="ada")], "done",
@@ -302,6 +481,85 @@ async def test_a_run_that_only_read_starts_over_after_a_restart(ends, agent_is, 
 
 
 @pytest.mark.asyncio
+async def test_a_killed_run_that_acted_is_not_retried_by_an_agent_without_records():
+    sent = []
+    agent = _NoRecords(await _agent(
+        [call("c1", tool="send", to="ada")], "done", [call("c2", tool="send", to="ada")], "done", tools=_sends(sent),
+    ))
+    think, model = agent.agent.llm_connection.llm_call, agent.agent.llm_connection
+
+    async def llm_call(*args, **kwargs):
+        if sent:
+            raise ConnectionError("the model is away")
+        return await think(*args, **kwargs)
+
+    model.llm_call = llm_call
+    manager = await _manager(agent)
+    await _task(manager, remember_between_runs=True)
+    try:
+        run = await manager.run_now("t", wait=True, timeout_seconds=10)
+        assert run.status == RunStatus.FAILED and "no record of it" in run.error
+        assert sent == ["ada"]
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_try_does_not_begin_while_it_cannot_read_what_was_done(monkeypatch):
+    """The retry of a finished run whose record couldn't be read, twice in a row,
+    started from the first step."""
+    sent = []
+    agent = await _agent(
+        [call("c1", tool="send", to="ada")], "sent", [call("c2", tool="send", to="ada")], "again", tools=_sends(sent),
+    )
+    _slow_once_it_is_saved(agent, "completed")
+    real, away = agent.get_run, []
+
+    async def get_run(run_id):
+        if sent and len(away) < 12:
+            away.append(1)
+            raise ConnectionError("away")
+        return await real(run_id)
+
+    agent.get_run = get_run
+    manager = await _manager(agent)
+    await _task(manager, timeout_seconds=1)
+    try:
+        run = await manager.run_now("t", wait=True, timeout_seconds=15)
+        assert run.status == RunStatus.COMPLETED, run.error
+        assert sent == ["ada"]
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_memory_that_fails_now_and_then_costs_no_killed_run():
+    from omnicoreagent.background.supervisor import DAMAGED_AFTER
+
+    agent = await _agent("fine")
+    manager = await _manager(agent)
+    supervisor, answers = manager._supervisor, []
+
+    async def get_run(run_id):
+        if answers.pop(0):
+            raise ConnectionError("away for a moment")
+
+    agent.get_run = get_run
+    await _task(manager)
+    run = await manager.run_now("t")
+    try:
+        # (this record, another one)
+        for looks, damaged in (([1, 0], False), ([1, 0], DAMAGED_AFTER <= 2), ([1, 1], False), ([1, 0], False), ([0], False)):
+            answers[:] = looks
+            assert await supervisor._record_is_damaged(run) is damaged
+        for look in range(DAMAGED_AFTER):
+            answers[:] = [1, 0]
+            assert await supervisor._record_is_damaged(run) is (look == DAMAGED_AFTER - 1)
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("cannot_be_read", ["this record", "the memory"])
 async def test_a_record_that_is_broken_does_not_hold_its_task_for_good(cannot_be_read):
     agent = await _agent("fine", "fine")
@@ -323,7 +581,8 @@ async def test_a_record_that_is_broken_does_not_hold_its_task_for_good(cannot_be
     await manager.start()
     try:
         if cannot_be_read == "this record":
-            found = await _over(manager, run.run_id)
+            await _seen(lambda: _is(manager, run.run_id, RunStatus.FAILED), 15)
+            found = await manager.get_run(run.run_id)
             assert found.status == RunStatus.FAILED and "can't be read" in found.error
         else:
             await asyncio.sleep(3)
