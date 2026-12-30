@@ -380,10 +380,13 @@ class OmniCoreAgent:
 
         Returns:
             String summary of the messages
+
+        Raises when there is no summary: the store then sends the recent
+        messages and keeps the older ones for the next try. It used to return
+        an empty text, which took the older messages' place for good.
         """
         if not self.llm_connection:
-            runtime_logger().warning("No LLM connection available for summarization")
-            return ""
+            raise RuntimeError("No LLM connection available for summarization")
 
         instruction = summaries.summary_instruction(max_tokens)
         history_text = summaries.render_history(messages)
@@ -399,12 +402,17 @@ class OmniCoreAgent:
             },
         ]
 
-        try:
+        if current_run() is not None and self.agent is not None:
+            # Inside a run, the call is the run's: in its trace and budgets.
+            text = await self.agent.llm_step_runner.summarize_history(
+                self.llm_connection, prompt_messages, telemetry_recorder=self.telemetry_recorder
+            )
+        else:
             response = await self.llm_connection.llm_call(messages=prompt_messages)
-            return summaries.extract_summary_text(response)
-        except Exception as e:
-            runtime_logger().error(f"Summarization callback failed: {e}")
-            return ""
+            text = summaries.extract_summary_text(response)
+        if not text.strip():
+            raise RuntimeError("The model returned an empty summary")
+        return text
 
     def generate_session_id(self) -> str:
         """Generate a new session ID for the session"""

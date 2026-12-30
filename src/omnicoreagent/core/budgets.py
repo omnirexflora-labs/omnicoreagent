@@ -29,7 +29,7 @@ import inspect
 import json
 import random
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
@@ -631,6 +631,14 @@ class BudgetExhaustedForRun(Exception):
         return self.exhausted.scope
 
 
+class SpendNotNeeded(BudgetExhaustedForRun):
+    """A spend the run can do without did not fit (see ``optional_spend``).
+    Nobody is asked for more budget, and the run goes on."""
+
+    def __init__(self, exhausted: BudgetExhausted) -> None:
+        super().__init__(exhausted, "skip")
+
+
 class RunAwaitingBudget(Exception):
     """The run cannot afford its next step and is waiting for a person.
 
@@ -1119,6 +1127,8 @@ class RunBudgets:
         self, scope: BudgetScope, key: str, limit: Any, exhausted: BudgetExhausted
     ) -> Exception:
         """What to raise when a budget runs out: wait for a person, or end."""
+        if _SPEND_IS_OPTIONAL.get():
+            return SpendNotNeeded(exhausted)
         await self._record_exhausted(scope, limit, exhausted)
         COUNTERS.inc(
             "omniserve_budget_refused_total",
@@ -1217,6 +1227,20 @@ async def active_budgets(budgets: RunBudgets | None):
         yield budgets
     finally:
         _CURRENT_BUDGETS.reset(token)
+
+
+_SPEND_IS_OPTIONAL: ContextVar[bool] = ContextVar("omnicoreagent_optional_spend", default=False)
+
+
+@contextmanager
+def optional_spend():
+    """For work the run can do without: what does not fit is refused with
+    ``SpendNotNeeded`` instead of pausing or ending the run."""
+    token = _SPEND_IS_OPTIONAL.set(True)
+    try:
+        yield
+    finally:
+        _SPEND_IS_OPTIONAL.reset(token)
 
 
 def _reserved_totals(state: dict[str, Any]) -> dict[str, float]:
