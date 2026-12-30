@@ -14,8 +14,10 @@ advance one run.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
 import json
+import os
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -120,6 +122,30 @@ def supports_run_state(store: Any) -> bool:
 
 
 
+def which_memory(memory: Any) -> str:
+    """A name for the memory store behind a router: the same one for every process
+    that uses the same database, and one of its own for a store in the process.
+    Without the address, which has a password in it."""
+    store = getattr(memory, "memory_store", None) or memory
+    address = getattr(store, "db_url", None) or getattr(store, "redis_url", None) or getattr(store, "uri", None)
+    if isinstance(address, str) and ":memory:" not in address and "://" in address:
+        scheme, rest = address.split("://", 1)
+        where = rest.rsplit("@", 1)[-1].partition("?")[0]
+        if scheme.startswith("sqlite"):
+            where = os.path.abspath(where.removeprefix("/"))
+        kind = scheme.partition("+")[0].replace("postgresql", "postgres").replace("rediss", "redis")
+        name = "|".join([kind, where, str(getattr(store, "db_name", "")), str(getattr(store, "collection_name", ""))])
+        return hashlib.sha256(name.encode("utf-8")).hexdigest()[:16]
+    mine = getattr(store, "_name_of_its_own", None)
+    if not isinstance(mine, str):
+        mine = uuid4().hex[:16]
+        try:
+            store._name_of_its_own = mine
+        except AttributeError:  # one with __slots__: a new name each time, and its files stay
+            pass
+    return mine
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -202,6 +228,8 @@ class RunTracker:
         self.artifact_session: str = lead.artifact_session if lead is not None else session_id
         # And the agent whose ``retention_days`` decides when they go.
         self.artifact_agent: str = lead.artifact_agent if lead is not None else agent_name
+        # And the memory that says which runs are still in progress.
+        self.artifact_memory: str = lead.artifact_memory if lead is not None else which_memory(store)
         # Awaited before each tool call, a worker's too (core/work.py).
         self.before_a_call = lead.before_a_call if lead is not None else None
         # Messages sent to the work this run is part of (core/work.py). Its
@@ -271,6 +299,8 @@ class RunTracker:
             self.record["artifact_session"] = self.artifact_session
         if self.artifact_agent != agent_name:
             self.record["artifact_agent"] = self.artifact_agent
+        if lead is not None:
+            self.record["artifact_memory"] = self.artifact_memory
 
     @classmethod
     def from_record(
@@ -289,6 +319,7 @@ class RunTracker:
         )
         tracker.artifact_session = record.get("artifact_session") or tracker.artifact_session
         tracker.artifact_agent = record.get("artifact_agent") or tracker.artifact_agent
+        tracker.artifact_memory = record.get("artifact_memory") or tracker.artifact_memory
         tracker._version = record.pop("version")
         tracker._loaded_owner = record.get("owner")
         tracker.record = {

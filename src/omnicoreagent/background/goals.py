@@ -569,7 +569,7 @@ class Goals:
                     ) from None
             await _forget_spending(agent, item.goal_id)
             offloader = getattr(getattr(agent, "agent", None), "tool_offloader", None)
-            if offloader is not None and offloader.config.retention_days is not None:
+            if offloader is not None and offloader.config.enabled:
                 await asyncio.to_thread(offloader.let_go_of, f"goal:{item.goal_id}")
             await self._store.delete_messages(item.task_id)
             for run in await self._store.list_runs(item.task_id):

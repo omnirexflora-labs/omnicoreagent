@@ -11,36 +11,48 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 import json
+import time
 from typing import Any
 
 from omnicoreagent.core.logging import logger
-from omnicoreagent.core.runs import RunStateUnsupported, supports_run_state
+from omnicoreagent.core.runs import RunStateUnsupported, supports_run_state, which_memory
 from omnicoreagent.core.workspace.artifacts import SavedResult, artifact_ids_in, owner_digest
 
 # A run in one of these can still go on, and ask for a result its session saved.
-_OPEN = ("running", "interrupted", "awaiting_approval", "awaiting_budget", "timeout")
+# "running" comes again at the end: a run that was approved while the others were
+# read had been in none of them (a review, 2026-12-30).
+_OPEN = ("running", "interrupted", "awaiting_approval", "awaiting_budget", "timeout", "interrupted", "running")
 _AT_MOST = 1_000_000
-# So many are removed between two looks at what is in use.
-_BATCH = 200
+# So many are removed at a time, and what is in use is looked at again once that
+# was longer ago than this: a session may come back meanwhile.
+_BATCH = 20
+_LOOK_AGAIN_SECONDS = 1.0
 
 
 async def remove_old_results(agent: Any, days: float, *, unmarked: bool = False) -> dict[str, Any]:
     """Remove this agent's tool results older than ``days``. Raises when it can't
     tell what is in use."""
-    offloader = agent.agent.tool_offloader
+    offloader, here = agent.agent.tool_offloader, which_memory(agent.memory_router)
     before = datetime.now(timezone.utc) - timedelta(days=days)
     old: list[SavedResult] = await asyncio.to_thread(offloader.saved_before, before)
     counts = {"removed": 0, "in_use": 0, "unmarked": 0}
     ours = []
     for result in old:
-        if result.agent == agent.name or (unmarked and result.agent is None):
+        if result.agent not in (agent.name, None):
+            continue
+        # Of another process or server of this agent, with a memory of its own:
+        # which of its runs are over can't be told from here.
+        if unmarked or (result.agent is not None and result.memory in (here, None)):
             ours.append(result)
-        elif result.agent is None:
+        else:
             counts["unmarked"] += 1
+    looked = None
     while ours:
         batch, ours = ours[:_BATCH], ours[_BATCH:]
-        sessions, ids = await _in_use(agent.memory_router)
-        over = await _goals_over(agent, before) if any(r.for_goal for r in batch) else set()
+        if looked is None or time.monotonic() - looked > _LOOK_AGAIN_SECONDS:
+            sessions, ids = await _in_use(agent.memory_router)
+            over = await _goals_over(agent, before)
+            looked = time.monotonic()
         free = [
             result for result in batch
             if result.owner not in sessions and result.artifact_id not in ids

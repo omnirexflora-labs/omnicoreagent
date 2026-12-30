@@ -113,6 +113,7 @@ class RedisMemoryStore(AbstractMemoryStore):
         """
         # Counters left in the 0.5.x shape are looked for once per key.
         self._legacy_budgets_moved: set[str] = set()
+        self.redis_url = redis_url
         if redis_url is None:
             logger.debug("RedisMemoryStore skipped - redis_url not provided")
             self._connection_manager = None

@@ -287,3 +287,126 @@ async def test_a_question_asked_before_the_shutdown_still_waits(store, looks_soo
         assert sent == ["ada"]
     finally:
         await second.shutdown()
+
+
+# --- what the ninth review found ------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("options", [{}, {"remember_between_runs": True}])
+async def test_a_script_without_a_worker_is_not_blocked_by_its_last_run(options, store):
+    """``run_now(wait=True, timeout_seconds=)`` and ``shutdown()``, as a cron job does.
+    Queued again, the run waited for a worker that never comes, and every later one
+    was skipped for it."""
+    sent = []
+    agent = await _agent([call("c1", tool="send", to="ada")], [call("c2", tool="send", to="bo")], "sent", tools=_sends(sent))
+    _model(agent, None, 30)
+    ends = []
+    for _ in range(3):
+        manager = await _manager(agent, store)
+        await _register(manager, replace=True, **options)
+        run = await manager.run_now("t", wait=True, timeout_seconds=1)
+        await manager.shutdown()
+        ends.append(run.status)
+        agent.llm_connection.turns = agent.llm_connection.turns or ["nothing to do"]
+    assert ends[1:] == [RunStatus.COMPLETED, RunStatus.COMPLETED], ends
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("waits", ["wait_for_run", "run_until_terminal", "run_now"])
+async def test_whoever_waits_for_the_run_is_answered(waits, store):
+    """They waited for good, or ran it again here after ``shutdown()`` had returned."""
+    sent = []
+    agent = await _agent([call("c1", tool="send", to="ada")], [call("c2", tool="send", to="bo")], "x", tools=_sends(sent))
+    _model(agent, None, 30)
+    manager = await _manager(agent, store)
+    await _register(manager)
+    await manager.start()
+    if waits == "run_now":
+        waiter = asyncio.create_task(manager.run_now("t", wait=True))
+    else:
+        run_id = (await manager.run_now("t")).run_id
+        waiter = asyncio.create_task(getattr(manager, waits)(run_id))
+
+    async def has_sent():
+        return sent
+
+    await _seen(has_sent)
+    await asyncio.sleep(0.2)
+    await manager.shutdown()
+    left = await asyncio.wait_for(waiter, 3)
+    assert left.status == RunStatus.QUEUED
+    await asyncio.sleep(0.5)
+    assert sent == ["ada"], "it went on in a process that had shut down"
+
+
+@pytest.mark.asyncio
+async def test_an_apps_own_run_is_not_begun_again(store):
+    """Its ``run`` charges a customer and then has ours do the rest. The record says
+    nothing of the charge, so the next worker would make it again."""
+    from omnicoreagent import OmniCoreAgent
+
+    charged = []
+
+    class Billing(OmniCoreAgent):
+        async def run(self, query, **kwargs):
+            charged.append(kwargs["run_id"])
+            return await super().run(query, **kwargs)
+
+    agent = await _agent("x", "y")
+    agent.__class__ = Billing
+    _model(agent, 30)
+    first = await _manager(agent, store)
+    await _register(first)
+    await first.start()
+    run_id = (await first.run_now("t")).run_id
+
+    async def thinks():
+        return (await agent.get_run(run_id) or {}).get("status") == "running"
+
+    await _seen(thinks)
+    await first.shutdown()
+    second = await _manager(agent, store)
+    await second.start()
+    try:
+        ended = await _over(second, run_id)
+        assert ended.status == RunStatus.FAILED and "worker shutdown" in ended.error and charged == [run_id]
+    finally:
+        await second.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["fails", "never answers"])
+async def test_a_memory_that_is_away_at_the_shutdown_costs_no_run(how, store, monkeypatch):
+    from omnicoreagent.background import supervisor as supervisor_module
+
+    monkeypatch.setattr(supervisor_module, "READ_AT_A_SHUTDOWN", 0.3)
+    sent, away = [], []
+    agent = await _agent([call("c1", tool="send", to="ada")], "all sent", tools=_sends(sent))
+    _model(agent, None, 30)
+    memory = agent.memory_router.memory_store
+    read = memory.get_run_state
+
+    async def get_run_state(run_id):
+        if away and how == "fails":
+            raise ConnectionError("the memory is away")
+        if away:
+            await asyncio.sleep(3600)
+        return await read(run_id)
+
+    memory.get_run_state = get_run_state
+    first = await _manager(agent, store)
+    await _register(first)
+    await first.start()
+    run_id = await _begins(first, "t", sent)
+    away.append(1)
+    await asyncio.wait_for(first.shutdown(), 8)
+    away.clear()
+    second = await _manager(agent, store)
+    await second.start()
+    try:
+        ended = await _over(second, run_id)
+        assert (ended.status, ended.result_preview) == (RunStatus.COMPLETED, "all sent"), ended.error
+        assert sent == ["ada"]
+    finally:
+        await second.shutdown()

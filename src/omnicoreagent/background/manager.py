@@ -674,7 +674,7 @@ class BackgroundAgentManager:
 
         await load_model_client()
         self._stop_event.clear()
-        self._running = True
+        self._running = self._supervisor.has_worker = True
         self._worker_task = asyncio.create_task(self._worker_loop())
         if self.workers > 1:
             self._execute_tasks = [
@@ -1038,18 +1038,23 @@ class BackgroundAgentManager:
         timeout_seconds: float | None = None,
         poll_interval_seconds: float = 0.05,
     ) -> BackgroundRun:
-        """Wait for one specific run to become terminal without executing work."""
+        """Wait for one specific run to become terminal without executing work.
+        Once this manager shuts down it returns the run as it is: one that is
+        ``queued`` goes on with the next worker."""
         deadline = (
             asyncio.get_running_loop().time() + timeout_seconds
             if timeout_seconds and timeout_seconds > 0
             else None
         )
+        shutdowns = self._supervisor.shutdowns
         while True:
             latest = await self.task_store.get_run(run_id)
             if not latest:
                 raise RunNotFoundError(f"Run not found: {run_id}")
             if latest.status in SETTLED_RUN_STATUSES:
                 return latest
+            if self._supervisor.shutdowns != shutdowns and not self._supervisor.shutting_down:
+                return latest  # nobody here goes on with it
             if deadline is not None and asyncio.get_running_loop().time() >= deadline:
                 return latest
             sleep_seconds = poll_interval_seconds

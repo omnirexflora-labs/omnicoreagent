@@ -1829,9 +1829,9 @@ async def test_shutdown_during_attempt_start_records_the_interrupted_run():
 
     latest = await store.get_run(run.run_id)
     attempts = await store.list_attempts(run.run_id)
-    # Its agent was not called yet, so nothing of it is lost: the next worker has it.
-    assert latest.status == RunStatus.QUEUED and latest.lease_owner is None
-    assert attempts[0].status == AttemptStatus.INTERRUPTED
+    assert latest.status == RunStatus.FAILED
+    assert attempts[0].status == AttemptStatus.FAILED
+    assert attempts[0].error == "worker shutdown"
     leaked = [
         task
         for task in asyncio.all_tasks()

@@ -230,13 +230,16 @@ async def test_what_a_goal_saved_stays_until_the_goal_has_been_over_that_long(tm
 
 
 @pytest.mark.asyncio
-async def test_what_a_deleted_goal_saved_ages_like_any_other(tmp_path):
+@pytest.mark.parametrize("chosen_later", [False, True])
+async def test_what_a_deleted_goal_saved_ages_like_any_other(chosen_later, tmp_path):
     agent = await _agent(tmp_path, [call("c1", tool="fetch_log", day="monday")], "read", retention_days=7)
     manager = await _manager(agent)
     await manager.goals.create("g", outcome="the logs are read", check_every="1d")
     try:
         await manager.run_now("goal.g", wait=True, timeout_seconds=10)
+        agent.agent.tool_offloader.config.retention_days = None if chosen_later else 7
         await manager.goals.delete("g")
+        agent.agent.tool_offloader.config.retention_days = 7
         assert len(_results(agent)) == 1
         _age(agent, 8)
         assert (await agent.prune_tool_results())["removed"] == 1
@@ -293,7 +296,7 @@ async def test_results_of_an_older_version_go_only_when_you_say_so(tmp_path):
     (saved,) = _results(agent)
     note = _folder(agent) / f"{saved}.meta.json"
     about = json.loads(note.read_text())
-    note.write_text(json.dumps({k: v for k, v in about.items() if k not in {"agent", "for_goal"}}))
+    note.write_text(json.dumps({k: v for k, v in about.items() if k not in {"agent", "for_goal", "memory"}}))
     (_folder(agent) / "fetch_log_20260101_000000_0123abcd.txt").write_text("saved without a note")
     _age(agent, 30)
     kept = await agent.prune_tool_results()
@@ -315,6 +318,72 @@ async def test_a_workers_result_is_its_leads(tmp_path):
     assert {note["agent"] for note in saved} == {"keeper"}
     _age(lead, 30)
     assert (await lead.prune_tool_results())["removed"] == len(saved)
+
+
+@pytest.mark.asyncio
+async def test_a_server_with_another_memory_leaves_the_results_to_it(tmp_path):
+    """Two servers of one agent, each with its memory in its process: the second
+    can't see that a run of the first has waited for a person for eight days."""
+    first = await _agent(tmp_path, [call("c1", tool="fetch_log", day="monday")], "read", retention_days=7)
+    second = await _agent(tmp_path, retention_days=7)
+    await first.run("read monday", session_id="s1")
+    _age(first, 8)
+    left = await second.prune_tool_results()
+    assert (left["removed"], left["unmarked"]) == (0, 1) and len(_results(first)) == 1
+    assert (await first.prune_tool_results())["removed"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_restarted_server_with_a_database_removes_what_it_saved_before(tmp_path):
+    for days, turns in ((0, ([call("c1", tool="fetch_log", day="monday")], "read")), (8, ())):
+        agent = await _agent(tmp_path, *turns, retention_days=7)
+        agent.memory_router.memory_store = BACKENDS["sql"](tmp_path)
+        if turns:
+            await agent.run("read monday", session_id="s1")
+        _age(agent, days or 0)
+    assert (await agent.prune_tool_results())["removed"] == 1
+
+
+def test_a_memory_is_named_by_its_database_and_never_by_its_password():
+    from types import SimpleNamespace as Store
+
+    from omnicoreagent.core.memory_store.in_memory import InMemoryStore
+    from omnicoreagent.core.runs import which_memory
+
+    def named(**known):
+        return which_memory(Store(memory_store=Store(**known)))
+
+    one = named(db_url="postgresql://ada:secret@db:5432/app")
+    assert one == named(db_url="postgresql+psycopg2://bo:other@db:5432/app?sslmode=require")
+    assert one != named(db_url="postgresql://ada:secret@db:5432/other") and "secret" not in one
+    assert named(redis_url="redis://:pw@cache:6379/0") != named(redis_url="redis://:pw@cache:6379/1")
+    assert named(uri="mongodb://m", db_name="a") != named(uri="mongodb://m", db_name="b")
+    mine = InMemoryStore()
+    assert which_memory(mine) == which_memory(mine) != which_memory(InMemoryStore())
+    assert named(db_url="sqlite:///:memory:") != named(db_url="sqlite:///:memory:")
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_is_resumed_during_the_look_keeps_its_result(tmp_path):
+    """It waited for a person when the running ones were listed, and ran when the
+    waiting ones were."""
+    agent = await _agent(tmp_path, [call("c1", tool="fetch_log", day="monday")], "read", retention_days=7)
+    await agent.run("read monday", session_id="s1")
+    _age(agent, 8)
+    waits = {"run_id": "r9", "session_id": "s1", "status": "awaiting_approval", "step": 1}
+    version = await agent.memory_router.save_run_state(waits, expected_version=None)
+    look, looks = agent.memory_router.list_run_states, []
+
+    async def list_run_states(**asked):
+        found = await look(**asked)
+        looks.append(asked["status"])
+        if looks == ["running"]:
+            await agent.memory_router.save_run_state({**waits, "status": "running"}, expected_version=version)
+        return found
+
+    agent.memory_router.list_run_states = list_run_states
+    kept = await agent.prune_tool_results()
+    assert (kept["removed"], kept["in_use"]) == (0, 1) and len(_results(agent)) == 1
 
 
 # --- failures on the way ------------------------------------------------------------------

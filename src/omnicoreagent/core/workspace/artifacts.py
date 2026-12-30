@@ -93,6 +93,8 @@ class SavedResult:
     # The agent that answers for it. None: saved by a version up to 0.8.2, which
     # didn't say, or without ``include_metadata``.
     agent: str | None = None
+    # The memory its run is in, which knows when that is over (``which_memory``).
+    memory: str | None = None
     owner: str | None = None
     for_goal: bool = False
 
@@ -344,8 +346,8 @@ class ToolResponseOffloader:
 
         run = current_run()
         if run is None:
-            return {"agent": self._agent_name, "for_goal": False}
-        return {"agent": run.artifact_agent, "for_goal": str(run.artifact_session).startswith("goal:")}
+            return {"agent": self._agent_name, "memory": None, "for_goal": False}
+        return {"agent": run.artifact_agent, "memory": run.artifact_memory, "for_goal": str(run.artifact_session).startswith("goal:")}
 
     def _detect_extension(self, content: str) -> str:
         """Detect appropriate file extension for content."""
@@ -503,7 +505,7 @@ class ToolResponseOffloader:
                     artifact_id=artifact_id,
                     # The note last: without it, nobody could tell whose the rest is.
                     files=tuple(sorted(files, key=lambda path: path.endswith(".meta.json"))),
-                    agent=about.get("agent"), owner=about.get("owner"), for_goal=bool(about.get("for_goal")),
+                    agent=about.get("agent"), memory=about.get("memory"), owner=about.get("owner"), for_goal=bool(about.get("for_goal")),
                 )
             )
         return results

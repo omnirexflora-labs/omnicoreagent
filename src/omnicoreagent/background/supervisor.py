@@ -91,6 +91,8 @@ CLIENT_AT_WORK_SECONDS = 5.0
 CLIENT_ENDS_SECONDS = 5.0
 # How long a try waits for a memory store that can't be read, before it is a failed one.
 READ_TRIES_FOR = 10.0
+# The same while this worker shuts down: whoever stops the server doesn't wait long.
+READ_AT_A_SHUTDOWN = 3.0
 # A record is damaged once it couldn't be read so many times in a row, a lease
 # apart, while the store gave others.
 DAMAGED_AFTER = 3
@@ -241,24 +243,34 @@ class BackgroundSupervisor:
         # Runs whose agents ``shutdown`` stopped, before the task that waits for them.
         self.stopped_by_shutdown: set[str] = set()
         self.shutting_down = False
+        # How often it has begun: whoever waited for a run since before then
+        # would wait for a worker that is gone.
+        self.shutdowns = 0
+        # Whether a worker loop has ever run here, and so will again.
+        self.has_worker = False
         # Runs this worker stopped because it lost their lease.
         self.fenced_runs: set[str] = set()
 
     def begin_shutdown(self) -> None:
         """Before anything is stopped: the runs in progress are to go on later."""
         self.shutting_down = True
+        self.shutdowns += 1
         for why in self.stop_reasons.values():
             why.reason = why.reason or WORKER_GONE
 
     def _goes_on_later(self, running: _RunningAttempt) -> bool:
         """Whether a run that is stopped now, by nobody's cancel, goes on with the
-        next worker. One that a caller ran here with ``run_now(wait=True)``, and
-        gave up on, does not: no worker may ever come, and it would hold its task.
-        (A goal's does, and so does that of a task that remembers.)"""
-        return (
-            self.shutting_down or running.run.run_id not in self.inline_execution_tasks
-            or GOAL_KEY in running.task.metadata or remembers(running.task)
-        )
+        next worker. Where your code runs it itself (``run_now(wait=True)`` with no
+        ``start()``), no worker may ever come: queued again, it had every later run
+        of a script skipped (a review, 2026-12-30). Nor does a plain task's run
+        whose caller gave up on it, or whose agent has a ``run`` of the app's: that
+        would do its own part again, which the record doesn't show."""
+        by_the_caller = running.run.run_id in self.inline_execution_tasks
+        if by_the_caller and not self.has_worker:
+            return False
+        if GOAL_KEY in running.task.metadata or remembers(running.task):
+            return True
+        return (self.shutting_down or not by_the_caller) and _runs_as_we_wrote_it(running.agent)
 
     async def emit_run(
         self, event_name: str, run: BackgroundRun, **extra_payload: Any
@@ -279,12 +291,18 @@ class BackgroundSupervisor:
             if timeout_seconds and timeout_seconds > 0
             else None
         )
+        shutdowns = self.shutdowns
         while True:
             latest = await self.task_store.get_run(run_id)
             if not latest:
                 raise RunNotFoundError(f"Run not found: {run_id}")
             if latest.status in SETTLED_RUN_STATUSES:
                 return latest
+            if self.shutdowns != shutdowns:
+                if self.shutting_down:
+                    await asyncio.sleep(poll_interval_seconds)
+                    continue
+                return latest  # left to the next worker: nothing starts here again
 
             if latest.status == RunStatus.QUEUED and is_run_due(latest):
                 execution_task = self.get_or_start_inline_execution_task(run_id)
@@ -401,8 +419,14 @@ class BackgroundSupervisor:
         with it from its record, as after a crash. It failed, so a deploy cost a
         goal more than a kill did, and three of them paused it (2026-12-30)."""
         run, asks, marks = running.run, False, None
-        known, record = await _read_record(running.agent, run.run_id) if running.began else (True, None)
-        if known and (record is None or record == running.before):
+        kept, record = (
+            await _look_for_record(running.agent, run.run_id, within=READ_AT_A_SHUTDOWN) if running.began else (True, None)
+        )
+        if kept is None:
+            # Its memory is away too. The next worker waits for the record before
+            # it does anything. The run failed for good here (a review, 2026-12-30).
+            pass
+        elif kept and (record is None or record == running.before):
             # No step of it was taken: its agent was still starting its tool
             # servers, say. It is as it was in the queue, with what a worker has
             # to know: a client may finish a run that waited (2026-12-30).
@@ -421,7 +445,7 @@ class BackgroundSupervisor:
             await self.settle_lost(run, record)
             return True
         await self.recovery.close_abandoned_attempts(run, resumable=True)
-        if marks is None and not side_effects(record):
+        if marks is None and record is not None and not side_effects(record):
             # The next worker may have another memory: an agent's own, in its
             # process. This run can start over there, as its retry always did.
             marks = {GOES_ON_KEY: True, NOTHING_YET_KEY: True}
@@ -440,7 +464,9 @@ class BackgroundSupervisor:
         if why is not None and not _runs_as_we_wrote_it(running.agent):
             return False
         if running.began or not running.before_known:
-            _, record = await _read_record(running.agent, run.run_id)
+            _, record = await _look_for_record(
+                running.agent, run.run_id, within=READ_TRIES_FOR if why is not None else READ_AT_A_SHUTDOWN
+            )
         if record is None or record.get("status") not in {"completed", "awaiting_approval", "awaiting_budget"}:
             return False
         if record["status"] != "completed" and record == running.before:
@@ -1983,18 +2009,20 @@ async def _read_record(agent: Any, run_id: str) -> tuple[bool, dict[str, Any] | 
     return kept is True, record
 
 
-async def _look_for_record(agent: Any, run_id: str) -> tuple[bool | None, dict[str, Any] | None]:
+async def _look_for_record(
+    agent: Any, run_id: str, within: float | None = None
+) -> tuple[bool | None, dict[str, Any] | None]:
     """``_read_record``, which also says why not: False, the agent keeps no
     records; None, it can't read them just now, so another look may."""
     if not callable(getattr(agent, "get_run", None)):
         return False, None
     for tries_left in (2, 1, 0):  # one failed read is no reason to do without
         try:
-            record = await _ask_for_record(agent, run_id)
+            record = await _ask_for_record(agent, run_id, within)
             if record is None:  # a store without records reads the same
                 if not supports_run_state(getattr(agent, "memory_router", None)):
                     return False, None
-                async with asyncio.timeout(READ_TRIES_FOR):
+                async with asyncio.timeout(within or READ_TRIES_FOR):
                     await agent.memory_router.get_run_state(run_id)
             return record is None or isinstance(record, dict), record
         except NotImplementedError:  # RunStateUnsupported, and an app's own store
@@ -2008,11 +2036,11 @@ async def _look_for_record(agent: Any, run_id: str) -> tuple[bool | None, dict[s
     return None, None
 
 
-async def _ask_for_record(agent: Any, run_id: str) -> Any:
+async def _ask_for_record(agent: Any, run_id: str, within: float | None = None) -> Any:
     """``agent.get_run``, for ``READ_TRIES_FOR`` at most: a store that took the
     question and never answered held a run, and a cancel of it, for as long as it
     was so (a review, 2026-12-30)."""
-    async with asyncio.timeout(READ_TRIES_FOR):
+    async with asyncio.timeout(within or READ_TRIES_FOR):
         try:
             return await agent.get_run(run_id)
         except Exception:

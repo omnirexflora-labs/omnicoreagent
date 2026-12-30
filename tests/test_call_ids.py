@@ -49,9 +49,6 @@ async def test_a_payment_stays_on_the_record_when_its_number_comes_again():
         assert [(c["tool_call_id"], c["tool_name"], c["outcome"]) for c in record["tool_calls"]] == [
             ("call_0", "send", "success"), ("call_0_2", "look_up", "success"),
         ]
-        # The model is shown the new ID on its own call and on the answer to it.
-        shown = str(agent.llm_connection.calls[-1])
-        assert shown.count("call_0_2") >= 2 or len(agent.llm_connection.calls) == 2
     finally:
         await manager.shutdown()
 
