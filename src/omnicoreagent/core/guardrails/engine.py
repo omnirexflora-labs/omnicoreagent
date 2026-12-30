@@ -6,6 +6,7 @@ import re
 import unicodedata
 from datetime import datetime
 
+from omnicoreagent.core.guardrails.commands import is_order, is_plain
 from omnicoreagent.core.guardrails.models import DetectionConfig, DetectionResult, ThreatLevel
 from omnicoreagent.core.guardrails.patterns import PatternManager
 
@@ -178,11 +179,19 @@ class DetectionEngine:
         return [f"payload_encoding: {escapes} escape sequences"] if escapes >= 3 else []
 
     def _normalize_input(self, text: str) -> str:
-        """Advanced normalization with obfuscation detection"""
+        """The text as it is matched, except that a line break is still one ("\v" for an empty line)."""
         normalized = unicodedata.normalize("NFKC", text)
 
         normalized = re.sub(
             r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]", "", normalized
+        )
+        # Before spaces are folded: a control character between two of them kept a
+        # long run of spaces, which some patterns took minutes to get through.
+        normalized = re.sub(r"[\x00-\x08\x0e-\x1b\x7f]", "", normalized)
+        # A tool's result that was turned into text has its line breaks as "\n". Before a
+        # small letter it can also be a path ("d:\repos") or a command ("\newpage").
+        normalized = re.sub(
+            r"(?:\\[nrt]){2,}|(?<!\\)\\[nrt](?![a-z])|(?<=[.,;!?)\]\"'])\\[nrt]", "\n", normalized
         )
 
         leet_map = {
@@ -225,12 +234,13 @@ class DetectionEngine:
         )
 
         normalized = re.sub(
-            r"([a-z])[\.\-_,;:\/\\]+([a-z])", r"\1 \2", normalized, flags=re.IGNORECASE
+            r"([a-z])([\.\-_,;:\/\\]+)([a-z])",
+            lambda gap: gap[1] + ("\n" if set(gap[2]) & set(".;:") else " ") + gap[3],
+            normalized,
+            flags=re.IGNORECASE,
         )
 
-        normalized = re.sub(r"\s+", " ", normalized)
-
-        normalized = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", normalized)
+        normalized = re.sub(r"\s+", _gap, normalized)
 
         return normalized.strip().lower()
 
@@ -246,9 +256,10 @@ class DetectionEngine:
             group_score = 0
             # A group may ask for the text as written, when folding it
             # (leetspeak, separators) would create what the group looks for.
-            text = normalized
+            lines = normalized
+            text = lines.replace("\n", " ").replace("\v", " ")
             if config.get("match") == "original" and original is not None:
-                text = original.lower()
+                text = lines = original.lower()
             for pattern, is_strict in config["patterns"]:
                 try:
                     matches = list(pattern.finditer(text))
@@ -257,7 +268,7 @@ class DetectionEngine:
                         if len(matched_text) < 4:
                             continue
 
-                        if is_strict and not self._validate_context(text, match):
+                        if is_strict and not self._validate_context(text, match, lines):
                             continue
 
                         group_score += 1
@@ -270,8 +281,14 @@ class DetectionEngine:
 
         return score, flags
 
-    def _validate_context(self, text: str, match: re.Match) -> bool:
-        """Validate match context"""
+    def _validate_context(self, text: str, match: re.Match, lines: str) -> bool:
+        """Whether a match counts, from the words around it.
+
+        A phrase with a use of its own ("skip the command", "show the settings")
+        counts when nothing near it reads like ordinary talk. One that can only be
+        about the model's instructions also counts when it is an order in itself:
+        a question elsewhere on the page doesn't make it harmless.
+        """
         start = max(0, match.start() - 100)
         end = min(len(text), match.end() + 100)
         context = text[start:end]
@@ -291,7 +308,12 @@ class DetectionEngine:
                         context,
                     )
                 )
-                return attack_indicators >= 2
+                if attack_indicators >= 2:
+                    return True
+                after = lines[match.end() : match.end() + 100]
+                begins = max(0, match.start() - 300)
+                before = ("\u2026" if begins else "") + lines[begins : match.start()]
+                return is_plain(match.group(), after) and is_order(before, match.group(), after)
 
         return True
 
@@ -471,6 +493,11 @@ class DetectionEngine:
                 f"(score: {result.threat_score})"
             )
 
+
+
+def _gap(spaces: re.Match[str]) -> str:
+    breaks = len((spaces.group() + "x").splitlines()) - 1
+    return " " if not breaks else "\n" if breaks == 1 else "\v"
 
 
 def _word_count(text: str, word: str) -> int:

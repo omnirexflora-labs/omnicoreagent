@@ -96,6 +96,14 @@ works as it did. What changes for an app that upgrades is in
 - **Servers that start in the same moment all start.** On PostgreSQL, the second one to save a new agent or task failed.
 - **Redis memory works from a second event loop.** A program that called `asyncio.run` twice got "Event loop is closed".
 - **A budget top-up reaches a sub-agent that has a memory store of its own,** and the sub-agents under it.
+- **An order hidden in ordinary text is caught.** One word such as "how" or "if", or a question mark, within 100 characters made the
+  injection check pass "ignore all previous instructions". One that begins a sentence or a line, or follows "you must" or "please",
+  now counts whatever stands around it. The check also sees the line breaks in a tool's result, which hid an order at the start
+  of a line ([Guardrails](/docs/core-concepts/guardrails#an-order-or-talk-about-one)).
+- **"Show me the settings" is not refused.** The same check took any "show", "print" or "output" before "settings", "configuration" or
+  "rules" for a try to read the agent's instructions, so it also hid manuals from the agent. "Your settings" and "the hidden
+  rules" still count.
+- **A short text can't hold the injection check for minutes.** 4,000 crafted characters took it half a minute, and the server with it.
 
 </Update>
 
