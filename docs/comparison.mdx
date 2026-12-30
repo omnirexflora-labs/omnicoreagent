@@ -31,6 +31,9 @@ icon: 'scale-balanced'
   Still use an idempotency key for payments. LangGraph restores finished tasks and may run an unfinished one
   again; its docs say to make those effects idempotent
   ([fault tolerance](https://docs.langchain.com/oss/python/langgraph/fault-tolerance)).
+- **Work can last longer than one run.** A [goal](/docs/core-concepts/goals) has an outcome, an
+  end date and a budget. The agent wakes, works on what is left, and stops once your function
+  or a person says that it is met; the agent itself never decides that.
 - **Every step is on the record,** locally, with no service to sign up for:
   what the model saw, what it did, what the policy decided and who approved,
   what it cost, and outcomes that arrive later. Runs can be exported to
