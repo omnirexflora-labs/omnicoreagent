@@ -64,6 +64,12 @@ works as it did. What changes for an app that upgrades is in
 
 - A failed summary no longer removes the older messages it was to replace.
 - **On MongoDB an agent sees the latest messages of a long session.** It was given the first 1,000, and nothing after them.
+- **`run_until_terminal` and `run_now(wait=True)` wait for a run that a worker took first.** They gave it back at once,
+  unfinished. A caller is answered too when the manager shuts down.
+- **The app hears that a goal was met, or that a person is needed, also when the database had just restarted.** One failed
+  query lost that news.
+- **One damaged entry in Redis no longer costs a session its history,** or the other sessions their summaries.
+- **A MongoDB or other database address in an error or a log carries no password.**
 - **A model that numbers its calls from zero in every answer** no longer has a later call taken for an earlier one. After a
   crash, that call could be repeated or left out.
 - Two calls to the same sub-agent in one step take turns. One used to fail.
