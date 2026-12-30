@@ -377,7 +377,7 @@ async def test_off_runs_the_repeat():
 def test_the_setting_is_checked_and_asks_by_default():
     assert AgentConfig().governance_config["uncertain_repeat"] == "ask"
     for wrong in ("never", False, None):
-        with pytest.raises(ValueError, match="uncertain_repeat must be 'ask', 'skip' or 'off'"):
+        with pytest.raises(ValueError, match="uncertain_repeat must be 'ask', 'ask_always', 'skip' or 'off'"):
             AgentConfig(governance_config={"enabled": True, "uncertain_repeat": wrong})
 
 

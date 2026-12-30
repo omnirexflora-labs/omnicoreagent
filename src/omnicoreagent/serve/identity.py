@@ -228,6 +228,8 @@ _OPEN_TO_ALL = {"/health", "/ready"}
 _DECISIONS = {
     ("POST", "/runs/{run_id}/approvals/{approval_id}"),
     ("POST", "/runs/{run_id}/budget"),
+    # It takes back a no, or has the call made again.
+    ("POST", "/goals/{goal_id}/lost"),
 }
 _THEIRS: dict[tuple[str, str], Callable[[Request, Identity], Awaitable[None]]] = {
     ("POST", "/run"): _anyone,
@@ -251,6 +253,7 @@ _THEIRS: dict[tuple[str, str], Callable[[Request, Identity], Awaitable[None]]] =
     ("GET", "/goals"): _anyone,
     ("DELETE", "/goals"): _anyone,
     ("DELETE", "/goals/{goal_id}"): _their_goal,
+    ("POST", "/goals/{goal_id}/lost"): _their_goal,
     ("POST", "/goals"): _may_set_goals,
     ("PATCH", "/goals/{goal_id}"): _may_set_goals,
     ("GET", "/goals/{goal_id}"): _their_goal,

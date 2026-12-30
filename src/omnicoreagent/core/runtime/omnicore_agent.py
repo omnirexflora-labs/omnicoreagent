@@ -59,6 +59,7 @@ from omnicoreagent.core.privacy import PrivacyFilter
 from omnicoreagent.core.interaction_history import stable_message_digest
 from omnicoreagent.core.runtime.deadline import (
     complete_despite_cancellation,
+    WORKER_GONE,
     current_stop_reason,
 )
 from omnicoreagent.core.telemetry.payloads import payload_references
@@ -1373,13 +1374,12 @@ class OmniCoreAgent:
                     usage=getattr(exc, "usage", None),
                 )
             else:
-                await self._finish_run_record(run_tracker, "cancelled", exc, budgets=run_budgets)
+                ended = "interrupted" if current_stop_reason() == WORKER_GONE else "cancelled"
+                await self._finish_run_record(run_tracker, ended, exc, budgets=run_budgets)
             if trace_context is not None and not trace_finalizing:
-                stopped_status = (
-                    TraceStatus.TIMEOUT
-                    if current_stop_reason() == "timeout"
-                    else TraceStatus.CANCELLED
-                )
+                stopped_status = {
+                    "timeout": TraceStatus.TIMEOUT, WORKER_GONE: TraceStatus.INTERRUPTED,
+                }.get(current_stop_reason(), TraceStatus.CANCELLED)
                 try:
                     # Cleanup must finish even if the caller keeps cancelling.
                     await complete_despite_cancellation(

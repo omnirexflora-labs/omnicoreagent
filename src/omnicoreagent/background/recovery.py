@@ -19,11 +19,13 @@ from omnicoreagent.background.models import (
 from omnicoreagent.background.run_helpers import not_retried, release_lease_patch, retries_spent
 from omnicoreagent.background.store.base import AbstractTaskStore
 from omnicoreagent.background.transitions import BackgroundRunTransitions
-from omnicoreagent.background.waiting import goes_on
+from omnicoreagent.background.waiting import HAS_RECORD_KEY, NO_RECORD, goes_on
+from omnicoreagent.core.logging import logger
 from omnicoreagent.core.runs import lease_expired, not_resumable, side_effects
 
 # How the agent's own record can say a run ended, other than at a deadline.
 _ENDED_FOR_GOOD = frozenset({"completed", "failed", "blocked", "cancelled", "abandoned"})
+_DONE_OR_ASKING = frozenset({"completed", "awaiting_approval", "awaiting_budget"})
 
 
 class BackgroundRunRecovery:
@@ -44,6 +46,7 @@ class BackgroundRunRecovery:
         lease_seconds: int | Callable[[], int],
         emit_run: Callable[..., Awaitable[None]],
         checkpoint: Callable[[BackgroundRun], Awaitable[dict[str, Any] | None]] | None = None,
+        settle: Callable[[BackgroundRun, dict[str, Any]], Awaitable[None]] | None = None,
     ) -> None:
         self.task_store = task_store
         self.transitions = transitions
@@ -53,6 +56,7 @@ class BackgroundRunRecovery:
         )
         self.emit_run = emit_run
         self.checkpoint = checkpoint
+        self.settle = settle
 
     @property
     def worker_id(self) -> str:
@@ -69,6 +73,8 @@ class BackgroundRunRecovery:
                 await self.recover_expired_run(run)
             except (RunLeaseError, RunCancellationRequestedError):
                 continue
+            except Exception as exc:  # noqa: BLE001 - the others don't wait for this one.
+                logger.warning(f"Could not take back run {run.run_id}: {type(exc).__name__}: {exc}")
 
     async def recover_expired_run(self, run: BackgroundRun) -> None:
         stolen = await self.task_store.steal_expired_run(
@@ -87,6 +93,13 @@ class BackgroundRunRecovery:
             # under the stolen lease and decide again when that expires.
             return
         resumable = record is not None and not_resumable(record, stolen.run_id) is None
+        if record is not None and not resumable and self.settle and record.get("status") in _DONE_OR_ASKING:
+            # The agent finished, or asked a person, and the worker died before
+            # it could say so. The run was marked as failed, and with it went the
+            # answer, or the question (two reviews, 2026-12-29).
+            await self.close_abandoned_attempts(stolen, resumable=True, as_status=AttemptStatus.COMPLETED)
+            await self.settle(stolen, record)
+            return
 
         await self.close_abandoned_attempts(stolen, resumable=resumable)
         task = await self.task_store.get_task(stolen.task_id)
@@ -110,8 +123,11 @@ class BackgroundRunRecovery:
             await self.requeue_run(stolen, resumed=True)
             return
 
+        if record is None and stolen.status == RunStatus.RUNNING and HAS_RECORD_KEY in stolen.metadata:
+            await self.transitions.mark_terminal(stolen, RunStatus.FAILED, f"lease expired. {NO_RECORD}")
+            return
         attempts = await self.task_store.list_attempts(stolen.run_id)
-        if retries_spent(attempts) <= task.retry_policy.max_retries:
+        if retries_spent(stolen, attempts) <= task.retry_policy.max_retries:
             # The agent ended the run and the worker died before it could say
             # so. A retry starts it from the first step, so, as for a failed
             # attempt, not after a side effect. (A timed-out run is resumed by
@@ -137,7 +153,7 @@ class BackgroundRunRecovery:
         return await self.checkpoint(run)
 
     async def close_abandoned_attempts(
-        self, run: BackgroundRun, *, resumable: bool
+        self, run: BackgroundRun, *, resumable: bool, as_status: AttemptStatus | None = None
     ) -> None:
         """Close the attempts the lost worker left running: interrupted when
         the run continues from its checkpoint, failed otherwise."""
@@ -147,7 +163,7 @@ class BackgroundRunRecovery:
             await self.task_store.update_attempt(
                 attempt.attempt_id,
                 {
-                    "status": AttemptStatus.INTERRUPTED if resumable else AttemptStatus.FAILED,
+                    "status": as_status or (AttemptStatus.INTERRUPTED if resumable else AttemptStatus.FAILED),
                     "reason": AttemptReason.LEASE_EXPIRED,
                     "finished_at": utc_now(),
                     "error": None if resumable else "lease expired",
@@ -159,9 +175,10 @@ class BackgroundRunRecovery:
     async def fail_abandoned_attempts(self, run: BackgroundRun) -> None:
         await self.close_abandoned_attempts(run, resumable=False)
 
-    async def requeue_run(self, run: BackgroundRun, *, resumed: bool) -> None:
+    async def requeue_run(self, run: BackgroundRun, *, resumed: bool, marks: dict[str, Any] | None = None) -> None:
         """Queue a lost RUNNING run again. A resumed run keeps a clean error
-        and one more attempt to finish in; a retried one records why."""
+        and one more attempt to finish in; a retried one records why. ``marks``
+        say what a worker has to know of it, instead of that it goes on."""
         retrying = run
         if run.status == RunStatus.RUNNING:
             patch = (
@@ -177,11 +194,12 @@ class BackgroundRunRecovery:
             )
             if retrying is None:
                 return
+        marked = goes_on(retrying) if marks is None else {**retrying.metadata, **marks}
         recovered = await self.transitions.transition_or_cancel_without_attempt(
             run=retrying,
             expected={RunStatus.RETRYING},
             next_status=RunStatus.QUEUED,
-            patch={**release_lease_patch(), **({"metadata": goes_on(retrying)} if resumed else {})},
+            patch={**release_lease_patch(), **({"metadata": marked} if resumed else {})},
         )
         if recovered is None:
             return

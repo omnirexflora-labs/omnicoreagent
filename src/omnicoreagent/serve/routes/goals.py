@@ -20,6 +20,7 @@ from ..models import (
     GoalCreateRequest,
     GoalRejectRequest,
     GoalResponse,
+    GoalSettleRequest,
     GoalStopRequest,
     GoalsResponse,
     HttpErrorResponse,
@@ -139,6 +140,17 @@ def create_goals_router() -> APIRouter:
         return await _answer(_goals(request).reject(goal_id, result_id, body.note, by=acting_as(request, body.by)))
 
     @router.post(
+        "/{goal_id}/lost",
+        response_model=GoalResponse,
+        summary="Say what came of a call that was cut off",
+        description="It did not happen: the agent may make it. It did: it is not made again.",
+        responses={403: _HTTP_ERROR, 404: _HTTP_ERROR, 503: _HTTP_ERROR},
+    )
+    async def settle_lost_call(request: Request, goal_id: str, body: GoalSettleRequest) -> GoalResponse:
+        by = acting_as(request, body.by)
+        return await _answer(_goals(request).settle_call(goal_id, body.call_id, happened=body.happened, by=by))
+
+    @router.post(
         "/{goal_id}/messages",
         response_model=SentMessage,
         summary="Send a message to whoever works on the goal",
@@ -225,7 +237,7 @@ def _http_error(exc: Exception) -> HTTPException:
 
 def _response(goal: Goal) -> GoalResponse:
     return GoalResponse(
-        **goal.model_dump(exclude={"wake_soon"}),
+        **goal.model_dump(exclude={"wake_soon", "settled_calls", "forgotten"}),
         done=[item.id for item in goal.done],
         left=[item.id for item in goal.left],
     )

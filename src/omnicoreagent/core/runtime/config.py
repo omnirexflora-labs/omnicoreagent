@@ -734,9 +734,9 @@ def _validate_governance_config(value: dict[str, Any]):
         )
     if value.get("approval_mode", "suspend") not in {"suspend", "fail"}:
         raise ValueError("governance_config.approval_mode must be 'suspend' or 'fail'")
-    if value.get("uncertain_repeat", "ask") not in ("ask", "skip", "off"):
+    if value.get("uncertain_repeat", "ask") not in ("ask", "ask_always", "skip", "off"):
         raise ValueError(
-            "governance_config.uncertain_repeat must be 'ask', 'skip' or 'off', "
+            "governance_config.uncertain_repeat must be 'ask', 'ask_always', 'skip' or 'off', "
             f"got {value['uncertain_repeat']!r}"
         )
     if not isinstance(value.get("allow_test_sandbox_runtime", False), bool):

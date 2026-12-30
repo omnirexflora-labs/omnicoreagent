@@ -18,7 +18,6 @@ from collections.abc import Callable
 from datetime import timedelta
 from enum import Enum
 import hashlib
-import inspect
 import json
 from typing import Any
 
@@ -35,17 +34,20 @@ from omnicoreagent.background.models import (
 )
 from omnicoreagent.background.waiting import ASKED_KEY
 from omnicoreagent.core.logging import logger
+from omnicoreagent.core.own_thread import call_theirs
 
 LOOK_EVERY_SECONDS = 0.5
 # Your function's time. The claim on a notice lasts longer, so it isn't
 # delivered by a second worker while the first one still waits.
 TELL_SECONDS = 30.0
+# One that hangs doesn't keep the other notices from you; this many do.
+CALLS_THAT_MAY_HANG = 10
 # A notice whose state isn't there after this long is about nothing: the
 # process died before the state was saved, or somebody has answered since.
 NOTHING_AFTER_SECONDS = 60.0
 # It is saved just before its state. A look that came in between left it to the
 # end of its claim, and a question reached nobody for a minute.
-_SOON = (0.05, 0.2, 0.75)
+_SOON = (0.05, 0.2, 0.75, 2.0)
 # A task's ID can be as long as a store's key, and a notice's key holds it.
 _KEY_AT_MOST = 255
 
@@ -93,6 +95,7 @@ class Attendant:
         self._manager = manager
         self._function = function
         self._delivering: asyncio.Task | None = None
+        self._said_so = False
 
     @property
     def _store(self) -> Any:
@@ -131,6 +134,15 @@ class Attendant:
 
     async def _save(self, notice: Notice) -> str | None:
         if self._function is None:
+            # Beside workers that have one, a server that was started without it
+            # met a goal, and the app never heard (a long run, 2026-12-30).
+            if not self._said_so:
+                self._said_so = True
+                logger.warning(
+                    f"There is something for a person ({notice.key}), and this process has no "
+                    "on_attention, so your app isn't told. Give it to every process that runs "
+                    "the manager, or look yourself with list_runs and goals.list. Said once."
+                )
             return None
         if len(notice.key) > _KEY_AT_MOST:
             digest = hashlib.sha256(notice.key.encode()).hexdigest()[:32]
@@ -191,11 +203,7 @@ class Attendant:
                 await self._store.delete_notice(notice.key)
             return False
         function = self._function
-        call = (
-            function(item) if inspect.iscoroutinefunction(function)
-            else asyncio.to_thread(function, item)
-        )
-        await asyncio.wait_for(call, TELL_SECONDS)
+        await call_theirs(function, item, seconds=TELL_SECONDS, may_hang=CALLS_THAT_MAY_HANG)
         await self._store.delete_notice(notice.key)
         return True
 

@@ -71,6 +71,10 @@ class GoalConflictError(TaskStoreError):
     """Raised when a goal changed since it was read, so a save would undo it."""
 
 
+class TaskBusyError(TaskStoreError):
+    """Another server has had hold of the task for too long. Try again."""
+
+
 class RunCancellationRequestedError(TaskStoreError):
     """Raised when a cancellation request wins a non-terminal transition race."""
 

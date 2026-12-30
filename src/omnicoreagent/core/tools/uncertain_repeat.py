@@ -8,6 +8,8 @@ gone through, and let the second one run.
 ``governance_config["uncertain_repeat"]`` says what happens to such a repeat:
 
 - ``ask`` (the default): a person is asked.
+- ``ask_always``: a person is asked about every other call of that tool as well,
+  until somebody or a check has settled the lost one. No guess about words.
 - ``skip``: the repeat is not run and nobody is asked, as if a person had said no.
   That is the lost call, and the first other call of its tool in the run.
 - ``off``: it runs, as any other call.
@@ -34,13 +36,14 @@ error answered, and what to do next stays with the model.
 
 from __future__ import annotations
 
-import asyncio
 from datetime import datetime
+from functools import partial
 import inspect
 from typing import Any
 
 from omnicoreagent.core.likeness import closest, likeness, may_repeat
 from omnicoreagent.core.logging import logger
+from omnicoreagent.core.own_thread import call_theirs
 from omnicoreagent.core.runs import (
     ANSWERS,
     BY_CHECK,
@@ -50,6 +53,7 @@ from omnicoreagent.core.runs import (
     current_run,
     cut_off_with_its_program,
     exact_arguments,
+    is_known_done,
     nearest_first,
     others_too,
     settled,
@@ -59,13 +63,13 @@ from omnicoreagent.core.runs import (
 from omnicoreagent.governance.errors import ApprovalRequiredError, PolicyDeniedError
 from omnicoreagent.governance.models import PolicyEffect
 
-MODES = ("ask", "skip", "off")
+MODES = ("ask", "ask_always", "skip", "off")
 
 # The runtime's own tools. The agent's files and saved results change nothing
 # outside it; a program's calls are each checked on their own; and an agent
 # that works in a shell has to be able to run its tests again after a crash
 # (the policy's own rules on commands still hold).
-_NEVER_ASKED = frozenset({"workspace", "artifact", "discovery", "code", "sandbox", "goal"})
+RUNTIME_TOOLS = frozenset({"workspace", "artifact", "discovery", "code", "sandbox", "goal"})
 
 _LOST = frozenset({"unknown", "cancelled", "timeout"})
 
@@ -144,10 +148,10 @@ async def _decide(engine, single_tool, requests, run, lost, now, mode, near) -> 
             )
         answer = next((a for a in answers if a["digest"] == digest), None)
         if answer is None:
-            if not answers or _is_open_to(run.record, call, answers, now, asks=not nobody, near=near):
+            if not answers or _is_open_to(run.record, call, answers, now, asks=not nobody, near=near, every=mode == "ask_always"):
                 unanswered.append(call)
         elif answer["decision"] == "deny":
-            if answer["by"] == BY_CHECK:
+            if is_known_done([answer]):
                 raise _already_done(name)
             raise RepeatRefused(
                 f"Not run: this {name} call was already refused "
@@ -203,10 +207,12 @@ async def _decide(engine, single_tool, requests, run, lost, now, mode, near) -> 
     )
 
 
-def _is_open_to(record: dict, call: dict, answers: list[dict], now: dict, *, asks: bool, near: list[dict]) -> bool:
+def _is_open_to(record: dict, call: dict, answers: list[dict], now: dict, *, asks: bool, near: list[dict], every: bool = False) -> bool:
     """Whether a lost call that was answered about before is open again to this
     one, which nobody has answered. ``asks``: there is somebody to ask.
-    ``near``: the calls that a check found done, and can't tell from this one."""
+    ``near``: the calls that a check found done, and can't tell from this one.
+    ``every``: until somebody has answered about the lost call itself, ask about
+    every call, not only one that looks like it."""
     if call in near:
         # With nobody to ask, the first such call is refused, as after any loss.
         return asks or not any(a.get("alone") for a in answers)
@@ -215,7 +221,8 @@ def _is_open_to(record: dict, call: dict, answers: list[dict], now: dict, *, ask
         return False  # known, or repeated with somebody's yes
     if now.get("arguments_digest") == own:
         return not settled(call, answers)
-    return asks and _may_repeat(record, call, now)
+    about_it = is_known_done(answers) or any(a["digest"] == own for a in answers)
+    return asks and (every and not about_it or _may_repeat(record, call, now))
 
 
 def _may_repeat(record: dict, call: dict, now: dict) -> bool:
@@ -254,7 +261,7 @@ def _digest_that_ran(record: dict, now: dict) -> str | None:
 def _already_done(name: str) -> RepeatRefused:
     return RepeatRefused(
         f"Not run: this {name} call was already done. It was cut off before its result was "
-        "saved, and a check has confirmed that it took effect. Carry on as after a success.",
+        "saved, and it is confirmed that it took effect. Carry on as after a success.",
         metadata={"reason_code": "already_done"},
     )
 
@@ -344,11 +351,7 @@ async def run_check(tool: Any, arguments: dict[str, Any]) -> bool | None:
     parameters = inspect.signature(tool.check).parameters.values()
     if not any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters):
         given = {p.name: given[p.name] for p in parameters if p.name in given}
-    if inspect.iscoroutinefunction(tool.check):
-        answer = tool.check(**given)
-    else:
-        answer = asyncio.to_thread(tool.check, **given)
-    answer = await asyncio.wait_for(answer, CHECK_SECONDS)
+    answer = await call_theirs(partial(tool.check, **given), seconds=CHECK_SECONDS, key=id(tool.check), may_hang=10)
     if answer is None or isinstance(answer, bool):
         return answer
     raise TypeError(f"a check returns True, False or None, not {type(answer).__name__}")
@@ -374,7 +377,7 @@ async def unsettled_calls(
     for call in calls:
         if (
             call.get("idempotent")
-            or call.get("provider") in _NEVER_ASKED
+            or call.get("provider") in RUNTIME_TOOLS
             # The run is over, so a call that still reads "started" was cut off.
             or not (call.get("outcome") in _LOST or call.get("state") == "started")
         ):
@@ -435,6 +438,7 @@ def _to_pass_on(record: dict, call: dict, keep_refusals: bool) -> dict[str, Any]
                 # Refused with nobody there, other work is held for one run only.
                 "digest": answer["digest"] if answer["digest"] == own or not answer.get("alone") else None,
                 "earlier_run": True,
+                **({"happened": True} if answer.get("happened") else {}),
             }
             for answer in answers
         ]
@@ -451,7 +455,7 @@ async def _lost_calls_repeated_by(run: Any, tool_call_id: str) -> tuple[list[dic
     calls = run.record.get("tool_calls") or []
     by_id = {call["tool_call_id"]: call for call in calls}
     now = by_id.get(tool_call_id)
-    if now is None or now.get("idempotent") or now.get("provider") in _NEVER_ASKED:
+    if now is None or now.get("idempotent") or now.get("provider") in RUNTIME_TOOLS:
         return [], now or {}
     found = []
     for call in calls:
@@ -522,16 +526,18 @@ def _what_was_lost(
     else:
         which = f"different arguments{shown_arguments(record, call)}"
     started = str(call.get("started_at") or "")[:16].replace("T", " ")
+    answers = _answers_about(record, call)
     said_no = any(
         a["decision"] == "deny" and a["by"] != BY_CHECK and not a.get("alone")
         and a["digest"] == call.get("arguments_digest")
-        for a in _answers_about(record, call)
+        for a in answers
     )
+    known = is_known_done(answers)
     return (
         f"An earlier {name} call with {which}"
         f"{f' (started {started} UTC)' if started else ''} was cut off before its result was "
-        f"saved, so it may already have taken effect."
-        f"{' Somebody already said no to doing it again.' if said_no else ''}{others_too(record, rest)}"
+        f"saved, {'and it did take effect' if known else 'so it may already have taken effect'}."
+        f"{' Somebody already said no to doing it again.' if said_no and not known else ''}{others_too(record, rest)}"
     )
 
 
@@ -574,7 +580,7 @@ async def _workers_may_have_acted(store: Any, record: dict[str, Any], tool_call_
             return True
         for effect in side_effects(child):
             call = _call(child, effect["tool_call_id"]) or {}
-            if call.get("provider") in _NEVER_ASKED - {"sandbox"}:
+            if call.get("provider") in RUNTIME_TOOLS - {"sandbox"}:
                 continue
             if _is_delegation(call) and not await _workers_may_have_acted(
                 store, child, call["tool_call_id"]

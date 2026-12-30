@@ -50,6 +50,21 @@ def current_stop_reason() -> str | None:
     return None
 
 
+# The worker that ran it lost it, was frozen for too long, or shuts down. Nobody
+# asked for this run to end, so its record says ``interrupted``: it can go on.
+WORKER_GONE = "worker_gone"
+
+
+def start_with_stop_reason(awaitable: Awaitable[T]) -> tuple[asyncio.Task[T], _StopReason]:
+    """A task, and where to write why it is cancelled before cancelling it."""
+    box = _StopReason(parent=_STOP_REASON.get())
+    token = _STOP_REASON.set(box)
+    try:
+        return asyncio.ensure_future(awaitable), box
+    finally:
+        _STOP_REASON.reset(token)
+
+
 def time_remaining() -> float | None:
     """Seconds until the nearest enclosing deadline, or None when there is none.
 

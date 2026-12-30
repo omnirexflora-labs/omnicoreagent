@@ -2748,7 +2748,7 @@ async def test_recovery_waits_while_the_checkpoint_heartbeat_is_current():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("record", [None, _checkpoint(status="completed"), _checkpoint(status="failed")])
+@pytest.mark.parametrize("record", [None, _checkpoint(status="failed")])
 async def test_recovery_without_a_resumable_checkpoint_keeps_retry_accounting(record):
     store = InMemoryTaskStore()
     manager = BackgroundAgentManager(task_store=store, worker_id="recovery")
@@ -2775,7 +2775,7 @@ async def test_recovery_without_a_resumable_checkpoint_keeps_retry_accounting(re
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", ["completed", "failed", "timeout"])
+@pytest.mark.parametrize("status", ["failed", "timeout"])
 async def test_recovery_does_not_start_over_a_run_that_ended_after_a_side_effect(status):
     """The agent ended the run and its worker died before recording it. A
     retry would start from the first step and issue the refund again. A

@@ -707,6 +707,7 @@ Mounted unless background is turned off (`OMNICOREAGENT_BACKGROUND_ENABLED=false
 | `DELETE` | `/goals/{goal_id}` | [Delete a goal](/docs/core-concepts/goals#delete-a-goal) and every goal under it |
 | `DELETE` | `/goals` | Delete every goal that a person set or judges: `?user_id=`, or with [`identify=`](#who-is-asking) those of who is asking. A `409` names those that couldn't be deleted yet; the others are gone |
 | `POST` | `/goals/{goal_id}/messages` | [Send a message](/docs/core-concepts/background-agents#send-the-agent-a-message) to whoever works on it: `{"text", "sender"?, "message_id"?}` |
+| `POST` | `/goals/{goal_id}/lost` | [Say what came of a call that was cut off](/docs/core-concepts/goals#once-you-know-what-happened): `{"call_id", "happened", "by"?}` |
 | `POST` | `/goals/{goal_id}/stop` | Stop a goal and every goal under it: `{"by"?, "reason"?}` |
 | `POST` | `/goals/{goal_id}/resume` | Let a stopped goal go on: `{"by"?}` |
 | `POST` | `/goals/{goal_id}/accept` | Accept everything the agent has claimed: `{"by"?}` |
@@ -780,7 +781,7 @@ curl -s localhost:8774/telemetry/traces -H "Cookie: login=ada"
 |---|---|
 | Anybody signed in | Their own sessions with their events, the runs in them, and the goals they set or judge |
 | `can_set_goals=True` | Sets goals and changes their own. Off by default: a goal wakes the agent for weeks, and here only its `budget` limits what it spends. [Goals set in a conversation](/docs/core-concepts/goals#goals-the-agent-sets) have limits of yours |
-| `can_approve=True` | Decides approvals and grants budgets, on the runs they reach. Off by default: the customer who asks for a refund should not be the one who approves it |
+| `can_approve=True` | Decides approvals, grants budgets, and says what came of a lost call, on the runs and goals they reach. Off by default: the customer who asks for a refund should not be the one who approves it |
 | `staff=True` | Everybody's sessions, runs and goals, and the traces, metrics, tools and background tasks |
 
 - **Names come from your function.** `approver`, `sender`, `created_by` and `by` in a request

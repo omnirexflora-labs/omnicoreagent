@@ -16,6 +16,7 @@ import pytest
 from omnicoreagent.background import (
     AttentionKind,
     BackgroundAgentManager,
+    GoalClosedError,
     GoalStatus,
     RunStatus,
 )
@@ -189,7 +190,7 @@ async def test_a_goal_to_accept_and_a_goal_that_is_over_are_told():
         (claim,) = await _told(items)
         assert claim.kind == AttentionKind.ACCEPT and claim.person == "ada"
         assert "Is this done? Hotels are listed." in claim.question and "Alma, Rua Nova" in claim.question
-        await manager.goals.accept("g", by="ada")
+        await manager.goals.accept("g")
         _, over = await _told(items, 2)
         assert over.kind == AttentionKind.GOAL_OVER and over.question == 'The goal "Hotels are listed" is met'
         assert claim.id != over.id
@@ -197,6 +198,38 @@ async def test_a_goal_to_accept_and_a_goal_that_is_over_are_told():
         await manager.goals.create("h", outcome="x")
         await manager.goals.stop("h")
         await _told(items, 2)
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_of_two_that_end_a_goal_at_once_the_one_too_late_takes_nothing_back():
+    """Two processes saw the goal met in the same moment. The one whose save
+    came second deleted the notice of the first, and the app never heard
+    (a long run with faults, 2026-12-30)."""
+    items = []
+    _, manager = await _setup(note("listed", done=True), "ready", tell=items.append)
+    try:
+        await manager.goals.create("g", outcome="Hotels are listed")
+        await _told(items)
+        store = manager.task_store
+        save, beaten = store.save_goal, []
+
+        async def save_goal(goal, version):
+            if goal.status == GoalStatus.MET and not beaten:
+                beaten.append(True)
+                await manager.goals.accept("g")
+            return await save(goal, version)
+
+        store.save_goal = save_goal
+        try:
+            await manager.goals.accept("g")
+        except GoalClosedError:
+            pass  # it was met already
+        assert beaten
+        _, over = await _told(items, 2)
+        assert over.kind == AttentionKind.GOAL_OVER
+        assert await store.claim_notice() is None
     finally:
         await manager.shutdown()
 
@@ -331,12 +364,18 @@ async def _notices(store):
 
 
 @pytest.mark.asyncio
-async def test_without_a_function_nothing_is_kept():
+async def test_without_a_function_nothing_is_kept_and_it_says_so_once(monkeypatch):
+    from omnicoreagent.background import attention
+
+    said = []
+    monkeypatch.setattr(attention.logger, "warning", said.append)
     _, manager = await _setup(note("x", done=True), "ready", tell=None)
     try:
         await manager.goals.create("g", outcome="x")
         await _until(manager, "g", GoalStatus.WAITING)
+        await manager.goals.accept("g")
         assert await manager.task_store.claim_notice() is None
+        assert len([line for line in said if "has no on_attention" in line]) == 1
     finally:
         await manager.shutdown()
     with pytest.raises(TypeError, match="on_attention"):

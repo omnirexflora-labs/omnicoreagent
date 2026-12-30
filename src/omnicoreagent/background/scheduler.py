@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from omnicoreagent.background.attention import Attendant
+from omnicoreagent.background.errors import TaskBusyError
 from omnicoreagent.background.event_log import BackgroundEventLog
 from omnicoreagent.background.goal_models import GOAL_KEY
 from omnicoreagent.background.models import (
@@ -136,12 +137,16 @@ class BackgroundScheduleDispatcher:
                     if index + 1 < len(occurrences)
                     else final_next_due_at
                 )
-                created = await self.task_store.dispatch_scheduled_run(
-                    run,
-                    task.overlap_policy,
-                    state.schedule_revision,
-                    next_due_at,
-                )
+                try:
+                    created = await self.task_store.dispatch_scheduled_run(
+                        run,
+                        task.overlap_policy,
+                        state.schedule_revision,
+                        next_due_at,
+                    )
+                except TaskBusyError as exc:
+                    logger.warning(f"Background task {task.task_id!r} is due, and waits for the next look: {exc}")
+                    break
                 dispatched_any = True
                 remaining -= 1
                 if created.run_id in existing_run_ids:

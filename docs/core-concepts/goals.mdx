@@ -148,6 +148,9 @@ or the goal, and can be `async`:
 | a number | a result with a `target` | met at the target, and shown as progress ("1 of 2 so far") |
 | `None`, or it fails | any result | it can't tell, so nothing changes |
 
+A check has 30 seconds. One that takes longer can't tell, and isn't called again for that goal until
+its last call has come back, so give a request in it a timeout of its own.
+
 The worker runs the checks before each of the goal's runs and after it, so an agent isn't
 woken for a goal that is already met. `await manager.goals.check_now(goal_id)` runs them now.
 A check is code, and code isn't saved: register it each time your program starts, in
@@ -245,6 +248,9 @@ In a goal's runs, and only there, the agent has three more tools:
 - `set_next_wakeup(when, why)` chooses when it is woken next.
 - `goal_status()` returns what is met, what waits for an answer, and what is left.
 
+The wake-up note also lists the calls that worked since the agent last recorded something, so nothing
+rests on it having done so in time: its model can fail, or the store can be away, just after an email went out.
+
 The record carries the work from run to run, so the conversation doesn't have to: a goal's
 run starts from the last 12 messages, not from all of them. In a test with 240 wake-ups, an
 agent that kept its whole conversation sent about 102,000 tokens with each model call, and one
@@ -309,7 +315,7 @@ Nobody typed these goals in, so they have limits:
 - **Only a few can be open**: five from one conversation or one task, or under one goal.
   Asking for one that is open already gets that one.
 - **It ends with the goal it came from**, and [a stop](#stop-a-goal) reaches it too.
-- **A stop you made stays made,** for as long as the goal isn't deleted. Set again in the same work, that goal is refused, and the
+- **A stop you made stays made,** also when you [delete the goal](#delete-a-goal) afterwards. Set again in the same work, that goal is refused, and the
   agent is told who stopped it and why. In other words it can't be told from new work, so the
   agent hears of the stop before it sets anything else.
 - **It starts slowly.** A goal set during background work first wakes after five minutes.
@@ -331,14 +337,39 @@ await manager.register_agent(
 If the process dies while a tool runs, nobody knows whether the call happened. A goal
 remembers it for as long as the goal lives, in `goal.lost`, and the agent can't just make the
 call again: it is [a repeat of a lost call](/docs/core-concepts/durable-runs#if-the-model-asks-for-a-lost-call-again).
-A person is asked, and a no holds for the whole goal: that call isn't made again, even if it
-turns out later that it never happened. A tool that is called with the same arguments every day
+A person is asked, and a no holds for the whole goal, until [somebody takes it back](#once-you-know-what-happened).
+A tool that is called with the same arguments every day
 needs something that tells the days apart, such as a date. The same in other words
 [is asked about again](/docs/core-concepts/durable-runs#what-each-answer-does), as far as the
 runtime can tell that it is the same. So give a tool that acts on the world a
 [`check`](/docs/core-concepts/durable-runs#let-the-tool-answer) when you can. It says what
 happened, and nobody has to be asked. A call that a check found to have happened stays in
 `goal.lost` with `"happened": True`.
+
+### Once you know what happened
+
+Look in the mailbox or the payment provider, and say so. That settles the call, whatever was
+answered about it before:
+
+```python
+goal = await manager.goals.get("trip")
+for call in goal.lost:
+    print(call["tool_call_id"], call["tool_name"], call["arguments"], call.get("happened"))
+
+await manager.goals.settle_call("trip", call["tool_call_id"], happened=False, by="ada")
+```
+
+- **`happened=False`** takes a no back. The call is gone from `goal.lost`, the agent is woken,
+  and it may make the call.
+- **`happened=True`** means that nobody is asked again: the same call is refused, and the agent is told that it was
+  done. One in other words is still asked about.
+
+A run that is in progress goes on with what it was told when it started. The next one knows. If a
+person is being asked about the call just now, answer that question instead.
+
+Over HTTP it is `POST /goals/{goal_id}/lost`. With
+[`identify=`](/docs/how-to-guides/omniserve#who-is-asking), it takes somebody with `can_approve=True` who
+reaches the goal, like the approval itself: it can have the call made a second time.
 
 All of this is read from the agent's own memory store, so give the agent one that outlives
 the process, as the first example does. The manager gives a `RuntimeWarning` when it hasn't.
@@ -388,8 +419,10 @@ and what it has spent of its budget. Call it in a process where its agent is reg
 - One that can't be deleted raises `GoalNotDeletedError`, which says why: its agent isn't
   registered here, or its last run is still at work. `delete_all` goes on with the others, and
   then raises it with what is `left`. Those are stopped, so nothing more happens for them.
-- Delete a goal and its stop goes with it. An agent that sets goals itself may then set the same
-  one again. To keep it from that, stop the goal and leave the record.
+- One that the agent set in a task or for another goal, and that you stopped, leaves a fingerprint of its
+  outcome (a SHA-256 hash, no text). It keeps the agent from setting the same goal again there. In
+  a conversation nothing is kept: whoever talks to the agent can ask for it again. Nor does
+  `delete_all` keep anything.
 
 For somebody who asks to be
 forgotten, `agent.delete_sessions("ada")` deletes
@@ -403,7 +436,7 @@ forgotten, `agent.delete_sessions("ada")` deletes
 | `waiting` | The agent claims everything that is left. The person who set it accepts or rejects |
 | `met` | Every result is met |
 | `expired` | The end date passed first. `goal.reason` says how much was met |
-| `stopped` | Somebody stopped it, the goal above it ended, or three runs in a row failed. `goal.reason` says which. Only `resume` brings it back |
+| `stopped` | Somebody stopped it, the goal above it ended, or three runs in a row failed or got nothing done. `goal.reason` says which. Only `resume` brings it back |
 
 - A claim made before the end date still counts: a waiting goal doesn't expire.
 - A run that is in progress when a goal ends finishes by itself. One that hasn't started,
@@ -453,8 +486,8 @@ build the server in Python and give it your manager:
   longer belongs in a [workspace file](/docs/core-concepts/workspace-files).
 - A goal's ID can have 200 characters at most.
 - Set `timeout_seconds` for an agent whose tools can hang.
-- `pause_after_failures` counts runs that failed. A run in which a tool returned an error,
-  and the agent said so, completed.
+- `pause_after_failures` also counts a run that completed when [every tool call in it ended in an
+  error](/docs/core-concepts/background-agents#pause-a-task-that-keeps-failing).
 - What the agent wrote in an earlier run (its notes, its last answer) goes through its
   [injection check](/docs/core-concepts/guardrails) again before a later run reads it. A piece
   that fails is left out, and the run goes on. A note that quotes such a text is refused when

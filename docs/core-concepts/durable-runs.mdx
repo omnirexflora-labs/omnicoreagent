@@ -555,6 +555,7 @@ agent_config = {"governance_config": {"uncertain_repeat": "skip"}}
 | Value | A repeat of a lost call | Good for |
 |---|---|---|
 | `"ask"` (default) | Waits for a person | Agents with someone to answer |
+| `"ask_always"` | Waits for a person, and so does every other call of that tool, until somebody has answered about the lost one, or a `check` has found it. No guess about words until then | Tools where a second time is worse than a few more questions |
 | `"skip"` | Is not run, however often the model asks. Nor is the first other call of that tool in the run, which may be the lost one in other words. Whatever comes after it runs. The run goes on, and the model is told to say what was not done | Background and unattended agents |
 | `"off"` | Runs | Agents whose tools can all be repeated safely |
 

@@ -22,6 +22,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 from datetime import datetime, time as time_of_day, timedelta, timezone
 from functools import partial
+import hashlib
 import inspect
 import random
 import re
@@ -38,9 +39,10 @@ from omnicoreagent.background.errors import (
     NotYourGoalError,
 )
 from omnicoreagent.background.agent_goals import AgentGoals, AgentGoalTools, answers_to
-from omnicoreagent.background.between_runs import REMEMBER_KEY
+from omnicoreagent.background.between_runs import REMEMBER_KEY, with_answers
 from omnicoreagent.background.failures import PAUSE_KEY, check_pause_after
 from omnicoreagent.background.goal_models import (
+    ANSWERS_KEPT,
     CHANGES_KEPT,
     DEVELOPER,
     GOAL_KEY,
@@ -53,6 +55,7 @@ from omnicoreagent.background.goal_models import (
     GoalNote,
     GoalResult,
     GoalStatus,
+    LostCallAnswer,
     ResultState,
 )
 from omnicoreagent.background.models import (
@@ -70,7 +73,8 @@ from omnicoreagent.background.messages import is_safe
 from omnicoreagent.background.stops import stopped
 from omnicoreagent.core.budgets import WINDOWS, budget_key
 from omnicoreagent.core.logging import logger
-from omnicoreagent.core.runs import BY_CHECK, RunStateUnsupported, answers_on
+from omnicoreagent.core.own_thread import call_theirs
+from omnicoreagent.core.runs import RunStateUnsupported, answers_on, is_known_done
 from omnicoreagent.core.sessions import SessionBusyError
 from omnicoreagent.core.tools.local_tools_registry import Tool
 from omnicoreagent.governance.errors import PolicyDeniedError
@@ -202,7 +206,7 @@ class Goals:
 
     async def _saved(self, goal_id: str) -> Goal:
         goal = await self._store.get_goal(goal_id)
-        if goal is None:
+        if goal is None or goal.forgotten:
             raise GoalNotFoundError(f"Goal not found: {goal_id}")
         return goal
 
@@ -247,7 +251,8 @@ class Goals:
     ) -> list[Goal]:
         """Every goal, one agent's, or the ones with one status."""
         statuses = None if status is None else {GoalStatus(status)}
-        goals = await self._store.list_goals(agent_id=agent_id, statuses=statuses)
+        found = await self._store.list_goals(agent_id=agent_id, statuses=statuses)
+        goals = [goal for goal in found if not goal.forgotten]
         await self._say_what_holds_it(goals)
         return goals
 
@@ -349,6 +354,34 @@ class Goals:
             if not await self._store.list_active_runs(goal.task_id):
                 await self._due(goal.task_id, utc_now())
         return goal
+
+    async def settle_call(
+        self, goal_id: str, call_id: str, *, happened: bool, by: str | None = None
+    ) -> Goal:
+        """Say what came of a call in ``goal.lost`` (its ``tool_call_id``), once
+        you have found out. This is how a no is taken back.
+
+        ``happened=False``: it is forgotten, and the agent is woken and may make
+        it. ``happened=True``: the same call is never made again, and nobody has
+        to say so twice. A run in progress goes on with what it was told; the
+        next one knows."""
+
+        def note(goal: Goal) -> None:
+            _may_judge(goal, by)
+            known = [call["tool_call_id"] for call in goal.lost]
+            if call_id not in known:
+                raise LookupError(
+                    f"Goal {goal_id} has no lost call {call_id!r}; it has {', '.join(known) or 'none'}"
+                )
+            answer = LostCallAnswer(tool_call_id=call_id, happened=happened, by=by or DEVELOPER)
+            others = [item for item in goal.settled_calls if item.tool_call_id != call_id]
+            goal.settled_calls = [*others, answer][-ANSWERS_KEPT:]
+            goal.lost = [
+                call for call in with_answers(goal.lost, [answer]) if call.get("happened") is not False
+            ]
+            goal.wake_soon = goal.wake_soon or not happened
+
+        return await self._change(goal_id, note, when=set(GoalStatus))
 
     async def stop(
         self,
@@ -493,7 +526,14 @@ class Goals:
         """Delete a goal for good, with every goal under it: its record, its
         runs, its messages, its conversation and what it has spent. An open one
         is stopped first. Call it where its agent is registered, which has the
-        conversation."""
+        conversation.
+
+        One that the agent set in a task or for another goal, and that was
+        stopped, leaves a fingerprint of its outcome, no text: without it, the
+        agent's next run set the same goal again."""
+        await self._delete(goal_id, by, leave_a_mark=True)
+
+    async def _delete(self, goal_id: str, by: str | None, *, leave_a_mark: bool) -> None:
         goal = await self._saved(goal_id)
         _may_judge(goal, by)
         # Goals under a goal are its own agent's.
@@ -526,9 +566,29 @@ class Goals:
             await self._store.delete_messages(item.task_id)
             for run in await self._store.list_runs(item.task_id):
                 await asyncio.to_thread(self._manager._workspace_io.delete_own_files, run)
+                self._manager._event_log.forget(run.run_id)
             await self._store.delete_runs_for_task(item.task_id)
             await self._store.delete_task(item.task_id)
+            if leave_a_mark and _was_stopped_by_others(item) and not (item.origin or "").startswith("session:"):
+                # In a conversation, whoever talks to the agent can ask for it again.
+                await self._leave_a_mark(item)
+            for mark in await self._store.list_goals(agent_id=item.agent_id, statuses={GoalStatus.STOPPED}):
+                if mark.forgotten and mark.origin == f"goal:{item.goal_id}":
+                    await self._store.delete_goal(mark.goal_id)
             await self._store.delete_goal(item.goal_id)
+
+    async def _leave_a_mark(self, goal: Goal) -> None:
+        outcome = _fingerprint(goal.outcome)
+        which = hashlib.sha256(f"{goal.agent_id}|{goal.origin}|{outcome}".encode()).hexdigest()[:32]
+        mark = Goal(
+            goal_id=f"forgotten_{which}", agent_id=goal.agent_id, outcome=outcome, created_by=goal.agent_id,
+            created_by_type="agent", origin=goal.origin, status=GoalStatus.STOPPED, closed_at=utc_now(),
+            reason="Stopped, and deleted since", forgotten=True,
+        )
+        try:
+            await self._store.save_goal(mark, None)
+        except GoalConflictError:
+            pass  # it was deleted before as well
 
     async def _with_those_under(self, goal: Goal) -> list[Goal]:
         family, last = [goal], 0
@@ -559,7 +619,7 @@ class Goals:
             if await self._store.get_goal(goal.goal_id) is None:
                 continue  # gone with the one above it
             try:
-                await self.delete(goal.goal_id)
+                await self._delete(goal.goal_id, None, leave_a_mark=False)
                 deleted += 1
             except Exception as exc:  # noqa: BLE001 - told at the end, all of them.
                 left[goal.goal_id] = str(exc)
@@ -678,25 +738,23 @@ class Goals:
             ).tools(_tool)
         return tools
 
-    async def _set_by_agent(self, agent_id: str, origin: str) -> list[Goal]:
-        """The goals an agent set in one piece of work, the oldest first."""
+    async def _set_by_agent(self, agent_id: str, origin: str, *, forgotten: bool = False) -> list[Goal]:
+        """The goals an agent set in one piece of work, the oldest first.
+        ``forgotten``: with what is left of the ones that were deleted."""
         found = await self._store.list_goals(agent_id=agent_id)
         return sorted(
-            (goal for goal in found if goal.created_by_type == "agent" and goal.origin == origin),
+            (
+                goal for goal in found
+                if goal.created_by_type == "agent" and goal.origin == origin and (forgotten or not goal.forgotten)
+            ),
             key=lambda goal: goal.created_at,
         )
 
     async def _stopped_by_others(self, agent_id: str, origin: str) -> list[Goal]:
         """The goals an agent set in one piece of work that somebody else
         stopped, or that stopped because they failed, the latest last."""
-        return [
-            goal
-            for goal in await self._set_by_agent(agent_id, origin)
-            if goal.status == GoalStatus.STOPPED
-            # Stopped with the one above it: that one's resume brings it back.
-            and goal.stopped_with is None
-            and not (goal.reason or "").startswith(_by_agent(agent_id))
-        ]
+        found = await self._set_by_agent(agent_id, origin, forgotten=True)
+        return [goal for goal in found if _was_stopped_by_others(goal)]
 
     async def _stop_by_agent(self, goal_id: str, agent_id: str, reason: str) -> Goal:
         """What the agent's ``stop_goal`` tool does, once it is sure of the goal."""
@@ -750,10 +808,11 @@ class Goals:
         for ended in await self._stopped_by_others(agent_id, origin):
             # "No mass mail", said the person who stopped it, and the agent's
             # next run set the same goal again (2026-12-29).
-            if ended.outcome.casefold() == goal.outcome.casefold():
+            if is_the_outcome_of(ended, goal.outcome):
+                which = "A goal that was deleted since" if ended.forgotten else ended.goal_id
                 raise ValueError(
-                    f"{ended.goal_id} was this goal, and it was stopped. {ended.reason}. Don't set "
-                    "it again, in other words either: only a person can have it go on"
+                    f"{which} was this goal, and it was stopped. {ended.reason}. Don't set "
+                    "it again, in other words either: only a person can set it"
                 )
         async with self._creating:
             existing = await self._store.get_goal(goal_id)
@@ -828,8 +887,9 @@ class Goals:
                 # What a check knows is handed on too, so that it isn't done
                 # again. Nothing about it is unknown.
                 goal.lost = [
-                    {**call, "happened": True} if any(a["by"] == BY_CHECK for a in answers_on(call)) else call
-                    for call in lost
+                    {**call, "happened": True} if is_known_done(answers_on(call)) else call
+                    for call in with_answers(lost, goal.settled_calls)
+                    if call.get("happened") is not False
                 ]
 
         await self._change(goal_id, keep, when=set(GoalStatus))
@@ -853,6 +913,11 @@ class Goals:
     async def stop_failing(self, goal_id: str, reason: str) -> None:
         """Its runs fail one after another. ``resume`` lets it go on."""
         try:
+            # The last one may have done it before it failed: the outcome comes
+            # first. A page went up in the third run, then the model was down,
+            # and the goal was stopped instead of met (a review, 2026-12-30).
+            if (await self.check_now(goal_id)).status != GoalStatus.ACTIVE:
+                return
             await self._stop(goal_id, None, reason, wait_seconds=0, tell=True)
         except GoalClosedError:
             pass  # it is over already
@@ -1029,7 +1094,12 @@ class Goals:
             try:
                 saved = await self._store.save_goal(goal, before.version)
             except GoalConflictError:
-                await self._manager._attendant.never_mind(notice)
+                # Whoever was first may have ended it the same way, and then it is
+                # their notice too. It was taken back all the same, and the app
+                # never heard of a goal that was met (a long run with faults,
+                # 2026-12-30).
+                if notice is not None and (await self._saved(goal_id)).status != goal.status:
+                    await self._manager._attendant.never_mind(notice)
                 # Not all at once again: with 40 writers on Redis, 18 gave up.
                 await asyncio.sleep(random.uniform(0, 0.02 * (lost + 1)))
                 continue
@@ -1123,12 +1193,7 @@ class Goals:
             return None, None
         try:
             given = (goal,) if inspect.signature(function).parameters else ()
-            answer = (
-                function(*given)
-                if inspect.iscoroutinefunction(function)
-                else asyncio.to_thread(function, *given)
-            )
-            said = await asyncio.wait_for(answer, CHECK_SECONDS)
+            said = await call_theirs(function, *given, seconds=CHECK_SECONDS, key=(id(function), goal.goal_id))
             if said is None:
                 return None, None
             if isinstance(said, bool):
@@ -1167,6 +1232,27 @@ async def _forget_spending(agent: Any, goal_id: str) -> None:
             await agent.memory_router.delete_budget_state(budget_key("goal", goal_id, window))
     except (AttributeError, RunStateUnsupported):
         pass  # an agent, or a store, that keeps no budgets
+
+
+def _fingerprint(outcome: str) -> str:
+    return "sha256:" + hashlib.sha256(outcome.strip().casefold().encode()).hexdigest()
+
+
+def is_the_outcome_of(goal: Goal, outcome: str) -> bool:
+    if goal.forgotten:
+        return goal.outcome == _fingerprint(outcome)
+    return goal.outcome.casefold() == outcome.strip().casefold()
+
+
+def _was_stopped_by_others(goal: Goal) -> bool:
+    """Whether an agent's goal was stopped by somebody else, or because it failed."""
+    return (
+        goal.created_by_type == "agent"
+        and goal.status == GoalStatus.STOPPED
+        # Stopped with the one above it: that one's resume brings it back.
+        and goal.stopped_with is None
+        and not (goal.reason or "").startswith(_by_agent(goal.agent_id))
+    )
 
 
 def _by_agent(agent_id: str) -> str:

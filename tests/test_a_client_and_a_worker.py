@@ -165,7 +165,7 @@ async def test_the_next_question_of_a_run_a_client_went_on_with_is_told(died, mo
         await _approve(agent, run_id)
         if died:
             # The client's process is gone before it brings the run up to date.
-            async def dies(run):
+            async def dies(*_):
                 return None
 
             monkeypatch.setattr(manager._supervisor, "_after_the_client", dies)
@@ -416,7 +416,7 @@ async def test_where_the_app_resumes_every_run_itself_none_is_stuck(started, mon
     agent, manager, run_id, did = await _emails_then_ships(start=False)
     manager.resume_decided_runs = False
 
-    async def dies(run):
+    async def dies(*_):
         return None
 
     monkeypatch.setattr(manager._supervisor, "_after_the_client", dies)

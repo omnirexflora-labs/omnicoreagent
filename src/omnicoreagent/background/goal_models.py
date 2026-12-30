@@ -23,6 +23,7 @@ TOLD_KEPT = 20
 TOLD_CHARACTERS = 500
 CHANGES_KEPT = 20
 RESULTS_AT_MOST = 50
+ANSWERS_KEPT = 200
 # A store's keys hold 255, and a goal's task and notices put theirs before it.
 GOAL_ID_AT_MOST = 200
 
@@ -115,6 +116,15 @@ class GoalMessage(StrictModel):
     text: str
 
 
+class LostCallAnswer(StrictModel):
+    """What somebody said of a call that was cut off (``goals.settle_call``)."""
+
+    tool_call_id: str
+    happened: bool
+    by: str = DEVELOPER
+    at: datetime = Field(default_factory=utc_now)
+
+
 class Goal(StrictModel):
     goal_id: str = Field(default_factory=lambda: f"goal_{uuid4().hex[:12]}")
     agent_id: str
@@ -156,6 +166,8 @@ class Goal(StrictModel):
     told: list[GoalMessage] = Field(default_factory=list)
     # Calls of its runs that were cut off and that nothing has settled.
     lost: list[dict[str, Any]] = Field(default_factory=list)
+    # What somebody said of such calls, for the runs that come after.
+    settled_calls: list[LostCallAnswer] = Field(default_factory=list)
     # The goal whose stop also stopped this one, so that one's resume brings
     # both back.
     stopped_with: str | None = None
@@ -167,6 +179,9 @@ class Goal(StrictModel):
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
     closed_at: datetime | None = None
+    # All that is left of a goal that was stopped and then deleted: a fingerprint
+    # of its outcome, so that the agent doesn't set it again.
+    forgotten: bool = False
     version: int = 0
 
     @field_validator("goal_id")

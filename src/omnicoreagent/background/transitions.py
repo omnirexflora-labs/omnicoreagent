@@ -4,10 +4,16 @@ from __future__ import annotations
 
 from omnicoreagent.core.logging import logger
 
+import asyncio
 from collections.abc import Awaitable, Callable
+import time
 from typing import Any
 
-from omnicoreagent.background.errors import RunCancellationRequestedError
+from omnicoreagent.background.errors import (
+    RunCancellationRequestedError,
+    RunLeaseError,
+    RunNotFoundError,
+)
 from omnicoreagent.background.models import (
     AttemptStatus,
     BackgroundAttempt,
@@ -16,6 +22,10 @@ from omnicoreagent.background.models import (
     utc_now,
 )
 from omnicoreagent.background.store.base import AbstractTaskStore
+
+
+# How long a worker asks a store that doesn't answer whether it still has its run.
+REFRESH_TRIES_FOR = 2.0
 
 
 class BackgroundRunTransitions:
@@ -48,15 +58,24 @@ class BackgroundRunTransitions:
         return self._lease_seconds()
 
     async def refresh_run_lease(self, run_id: str, lease_token: str) -> bool:
+        """False: another worker has the run, or the store hasn't answered for a
+        good part of the lease. One failed query is asked again: it ended a run
+        whose lease was still good (a review, 2026-12-30)."""
         worker_id = self.worker_id
         lease_seconds = self.lease_seconds
-        try:
-            await self.task_store.refresh_lease(
-                run_id, worker_id, lease_token, lease_seconds
-            )
-            return True
-        except Exception:
-            return False
+        until = time.monotonic() + min(lease_seconds / 4, REFRESH_TRIES_FOR)
+        while True:
+            try:
+                await self.task_store.refresh_lease(
+                    run_id, worker_id, lease_token, lease_seconds
+                )
+                return True
+            except (RunLeaseError, RunNotFoundError):
+                return False
+            except Exception:  # noqa: BLE001 - a connection that dropped, most likely.
+                if time.monotonic() >= until:
+                    return False
+                await asyncio.sleep(0.1)
 
     async def mark_terminal(
         self,
@@ -190,6 +209,7 @@ class BackgroundRunTransitions:
         run: BackgroundRun,
         attempt: BackgroundAttempt,
         result_preview: str | None,
+        metadata: dict[str, Any] | None = None,
     ) -> None:
         latest = await self.task_store.get_run(run.run_id)
         if not latest:
@@ -205,7 +225,10 @@ class BackgroundRunTransitions:
                 RunStatus.COMPLETED,
                 # A retry that succeeded: the run's error was the earlier
                 # attempt's, which keeps it (the 0.5.0rc3 gate).
-                {"result_preview": result_preview, "error": None},
+                {
+                    "result_preview": result_preview, "error": None,
+                    **({"metadata": {**latest.metadata, **metadata}} if metadata else {}),
+                },
                 self.worker_id,
                 latest.lease_token,
             )

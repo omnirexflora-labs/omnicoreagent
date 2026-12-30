@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+import random
 from typing import Any, Callable, TypeVar
 from uuid import uuid4
 
@@ -58,6 +59,7 @@ from omnicoreagent.background.models import (
     build_occurrence_id,
     initial_schedule_due,
 )
+from omnicoreagent.core.logging import logger
 from omnicoreagent.background.store.base import (
     AbstractTaskStore,
     ended_before,
@@ -71,6 +73,8 @@ T = TypeVar("T")
 # How many queued runs a claim looks at before leaving the rest to the next
 # poll, and how many times a contended write is tried again.
 _CLAIM_CANDIDATES = 50
+# How long one server may queue a run while the others wait, if it dies meanwhile.
+HOLD_SECONDS = 5
 # Old runs read, or removed, at once by a clean-up.
 _CLEANUP_PAGE = 500
 _RETRIES = 50
@@ -710,27 +714,69 @@ class MongoDbTaskStore(AbstractTaskStore):
         taken = await runs.find_one(
             {"task_id": run.task_id, "occurrence_id": run.occurrence_id}
         )
-        if taken:
-            return self._model(taken, BackgroundRun)
         state = await self.get_schedule_state(run.task_id)
         if state is None:
             raise TaskNotFoundError(f"Schedule state not found for task: {run.task_id}")
         if state.schedule_revision != expected_schedule_revision:
             raise TaskStoreError("Schedule revision mismatch")
-        created = await self.create_run_with_overlap_guard(run, overlap_policy)
-        await self._change_schedule(
-            run.task_id, lambda current: self._advanced(current, next_due_at)
+        created = (
+            self._model(taken, BackgroundRun) if taken
+            else await self.create_run_with_overlap_guard(run, overlap_policy)
         )
+
+        def moved_on(current: BackgroundScheduleState) -> BackgroundScheduleState:
+            due = _aware(current.next_due_at)
+            if (
+                current.schedule_revision != expected_schedule_revision or due is None
+                or next_due_at is not None and due >= _aware(next_due_at)
+            ):
+                return current  # another server has moved it on
+            return self._advanced(current, next_due_at)
+
+        # Also when the run was there already: its server's connection dropped
+        # before this write, and the schedule stood still for good.
+        await self._change_schedule(run.task_id, moved_on)
         return created
 
     async def create_run_with_overlap_guard(
         self, run: BackgroundRun, overlap_policy: OverlapPolicy
     ) -> BackgroundRun:
-        runs = await self._ready("runs")
         if await self.get_task(run.task_id) is None:
             raise TaskNotFoundError(f"Task not found: {run.task_id}")
+        looks = overlap_policy in {OverlapPolicy.SKIP_IF_RUNNING, OverlapPolicy.CANCEL_PREVIOUS}
+        if not looks and not run.occurrence_id:
+            return await self._create_run(run, overlap_policy)
+        # One at a time for a task: a schedule and a message queued a goal's run
+        # within 5 ms, and neither saw the other's (PostgreSQL, 2026-12-30).
+        tasks, mine = await self._ready("tasks"), uuid4().hex
+        while True:
+            now = _now()
+            held = await tasks.update_one(
+                {"_id": run.task_id, "$or": [{"held_until": None}, {"held_until": {"$lt": now}}]},
+                {"$set": {"held_until": now + timedelta(seconds=HOLD_SECONDS), "held_by": mine}},
+            )
+            if held.modified_count:
+                break
+            if await self.get_task(run.task_id) is None:
+                raise TaskNotFoundError(f"Task not found: {run.task_id}")
+            await asyncio.sleep(random.uniform(0.005, 0.03))
+        try:
+            return await self._create_run(run, overlap_policy)
+        finally:
+            try:
+                await tasks.update_one({"_id": run.task_id, "held_by": mine}, {"$set": {"held_until": None}})
+            except Exception as exc:  # noqa: BLE001 - the run is saved, and the hold ends by itself.
+                logger.warning(f"Could not let go of task {run.task_id}: {type(exc).__name__}: {exc}")
+
+    async def _create_run(self, run: BackgroundRun, overlap_policy: OverlapPolicy) -> BackgroundRun:
+        runs = await self._ready("runs")
         if await runs.find_one({"_id": run.run_id}):
             raise TaskStoreError(f"Run already exists: {run.run_id}")
+        if run.occurrence_id:
+            # Queued by another server since the caller looked.
+            taken = await runs.find_one({"task_id": run.task_id, "occurrence_id": run.occurrence_id})
+            if taken:
+                return self._model(taken, BackgroundRun)
         active: list[BackgroundRun] = []
         if overlap_policy in {
             OverlapPolicy.SKIP_IF_RUNNING,
@@ -776,7 +822,7 @@ class MongoDbTaskStore(AbstractTaskStore):
         if taken:
             return self._model(taken, BackgroundRun), False
         created = await self.create_run_with_overlap_guard(run, overlap_policy)
-        return created, True
+        return created, created.run_id == run.run_id
 
     async def get_run(self, run_id: str) -> BackgroundRun | None:
         return await self._run(run_id)

@@ -30,6 +30,12 @@ from omnicoreagent.core.telemetry import (
 from omnicoreagent.core.telemetry.models import utc_now
 
 
+# Runs that are over whose events stay in memory. Those of older ones are read from
+# their files. Every process kept them all for as long as it lived: an agent that
+# woke once a minute grew by some 11 MB a day (2026-12-30).
+ENDED_RUNS_KEPT = 1000
+
+
 class BackgroundEventLog:
     """Owns background lifecycle event ordering and workspace-backed replay."""
 
@@ -50,6 +56,7 @@ class BackgroundEventLog:
         self.local_events: dict[str, list[dict[str, Any]]] = {}
         self.event_sequences: dict[str, int] = {}
         self.event_tasks: set[asyncio.Task] = set()
+        self._ended: dict[str, None] = {}  # the oldest first
         self._telemetry_traces: set[str] = set()
         # Background traces that lost an event (failed or timed-out write);
         # the next successful write marks them incomplete.
@@ -105,6 +112,16 @@ class BackgroundEventLog:
         if event_name in TERMINAL_EVENT_NAMES:
             self._known_runs.pop(run.run_id, None)
             self._workspace_policies.pop(run.run_id, None)
+            self._ended.pop(run.run_id, None)
+            self._ended[run.run_id] = None
+            while len(self._ended) > ENDED_RUNS_KEPT:
+                self.forget(next(iter(self._ended)))
+
+    def forget(self, run_id: str) -> None:
+        """Keep nothing of a run in memory."""
+        self._ended.pop(run_id, None)
+        self.local_events.pop(run_id, None)
+        self.event_sequences.pop(run_id, None)
 
     async def emit(self, event_name: str, **payload: Any) -> None:
         run_id = payload.get("run_id")

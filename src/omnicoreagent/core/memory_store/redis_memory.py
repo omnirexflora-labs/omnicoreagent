@@ -30,14 +30,19 @@ class RedisConnectionManager:
         # never share a client.
         self.redis_url = redis_url
         self._lock = threading.RLock()
-        self._client = None
+        # One for each event loop: a connection belongs to the loop it was opened
+        # in. A program that called asyncio.run twice failed the second time
+        # with "Event loop is closed" (the feature tests on Redis, 2026-12-30).
+        self._clients: dict[asyncio.AbstractEventLoop, redis.Redis] = {}
         self._connection_count = 0
         logger.debug("RedisConnectionManager initialized")
 
     async def get_client(self) -> redis.Redis:
         """Get or create Redis client with connection pooling."""
+        loop = asyncio.get_running_loop()
         with self._lock:
-            if self._client is None:
+            client = self._clients.get(loop)
+            if client is None:
                 try:
                     # A blocking pool: past 20 connections a caller waits its
                     # turn. The plain pool raised MaxConnectionsError instead,
@@ -53,7 +58,11 @@ class RedisConnectionManager:
                         socket_connect_timeout=5,
                         health_check_interval=30,
                     )
-                    self._client = redis.Redis.from_pool(pool)
+                    # A loop that has ended took its connections' use with it. Kept,
+                    # each asyncio.run left a socket open (a review, 2026-12-30).
+                    for ended in [known for known in self._clients if known.is_closed()]:
+                        del self._clients[ended]
+                    client = self._clients[loop] = redis.Redis.from_pool(pool)
                     logger.debug(
                         "[RedisManager] Created Redis connection pool"
                     )
@@ -65,7 +74,7 @@ class RedisConnectionManager:
             logger.debug(
                 f"[RedisManager] Redis connection usage count: {self._connection_count}"
             )
-            return self._client
+            return client
 
     def release_client(self):
         """Release a Redis client (decrement usage count)."""
@@ -77,13 +86,14 @@ class RedisConnectionManager:
                 )
 
     async def close_all(self):
-        """Close all Redis connections."""
+        """Close this event loop's connections. Those of a loop that has ended
+        went with it."""
         with self._lock:
-            if self._client:
-                await self._client.close()
-                self._client = None
-                self._connection_count = 0
-                logger.debug("[RedisManager] Closed all Redis connections")
+            client = self._clients.pop(asyncio.get_running_loop(), None)
+            self._connection_count = 0
+        if client is not None:
+            await client.close()
+            logger.debug("[RedisManager] Closed all Redis connections")
 
 
 
