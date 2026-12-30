@@ -1047,8 +1047,9 @@ class BackgroundAgentManager:
         poll_interval_seconds: float = 0.05,
     ) -> BackgroundRun:
         """Wait for one specific run to become terminal without executing work.
-        Once this manager shuts down it returns the run as it is: one that is
-        ``queued`` goes on with the next worker."""
+        When this manager shuts down meanwhile it returns the run as it is, and so
+        it does for a run that its shutdown had put back: one that is ``queued``
+        goes on with the next worker."""
         deadline = (
             asyncio.get_running_loop().time() + timeout_seconds
             if timeout_seconds and timeout_seconds > 0
@@ -1061,7 +1062,10 @@ class BackgroundAgentManager:
                 raise RunNotFoundError(f"Run not found: {run_id}")
             if latest.status in SETTLED_RUN_STATUSES:
                 return latest
-            put_back = latest.status == RunStatus.QUEUED and run_id in self._supervisor.put_back
+            put_back = (
+                not self._running and latest.status == RunStatus.QUEUED
+                and self._supervisor.put_back.get(run_id) == latest.attempt
+            )
             if (self._supervisor.shutdowns != shutdowns or put_back) and not self._supervisor.shutting_down:
                 return latest  # nobody here goes on with it
             if deadline is not None and asyncio.get_running_loop().time() >= deadline:

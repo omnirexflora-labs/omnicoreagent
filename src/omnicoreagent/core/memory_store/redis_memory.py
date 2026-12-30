@@ -10,6 +10,7 @@ from omnicoreagent.core.budgets import (
     legacy_budget_parts,
 )
 from omnicoreagent.core.memory_store.base import AbstractMemoryStore, HistoryUnreadableError
+from omnicoreagent.core.credentials import address_for_people
 from omnicoreagent.core.logging import logger
 from omnicoreagent.core.memory_store.utils import utc_now_str
 from omnicoreagent.core.summarizer.summarizer_engine import (
@@ -126,7 +127,7 @@ class RedisMemoryStore(AbstractMemoryStore):
         self.memory_config: dict[str, Any] = {}
         self.summary_config: dict[str, Any] = {}
         self.summarize_fn: Callable = None
-        logger.debug(f"Initialized RedisMemoryStore with redis_url: {redis_url}")
+        logger.debug(f"Initialized RedisMemoryStore with redis_url: {address_for_people(redis_url)}")
 
     async def _get_client(self) -> redis.Redis:
         """Get Redis client from connection manager or direct client."""

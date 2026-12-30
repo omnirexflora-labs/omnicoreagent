@@ -249,8 +249,9 @@ class BackgroundSupervisor:
         # How often it has begun: whoever waited for a run since before then
         # would wait for a worker that is gone.
         self.shutdowns = 0
-        # Runs that the last one put back in the queue, for another worker.
-        self.put_back: set[str] = set()
+        # Runs that the last one put back in the queue for another worker, each
+        # with the attempt it was at.
+        self.put_back: dict[str, int] = {}
         # Whether a worker loop has ever run here, and so will again.
         self.has_worker = False
         # Runs this worker stopped because it lost their lease.
@@ -493,7 +494,8 @@ class BackgroundSupervisor:
             # process. This run can start over there, as its retry always did.
             marks = {GOES_ON_KEY: True, NOTHING_YET_KEY: True}
         await self.recovery.requeue_run(run, resumed=True, marks=marks)
-        self.put_back.add(run.run_id)
+        if self.shutting_down:
+            self.put_back[run.run_id] = run.attempt
         return True
 
     async def _ended_all_the_same(self, running: _RunningAttempt, why: BaseException | None = None) -> bool:

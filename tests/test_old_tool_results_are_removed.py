@@ -396,6 +396,27 @@ async def test_a_copy_of_a_database_is_another_memory(tmp_path):
     assert name == await which_memory(BACKENDS["sql"](tmp_path))
 
 
+def test_an_address_tells_databases_apart_and_nothing_of_who_signs_in():
+    from types import SimpleNamespace as Store
+
+    from omnicoreagent.core.credentials import address_for_people
+    from omnicoreagent.core.runs import _address_of
+
+    pg = "postgresql+psycopg2://ada:s3cret@db:5432/app"
+    same = [pg, "postgresql+psycopg2://bo:other@db:5432/app", pg + "?password=s3cret", pg + "?options=a@b"]
+    one, other_user, in_query, with_options = [_address_of(Store(db_url=url)) for url in same]
+    assert one == other_user == in_query != with_options
+    different = [
+        Store(db_url=pg.replace("/app", "/two")), Store(db_url="postgresql://ada:s3cret@/app?host=one"),
+        Store(db_url="postgresql://ada:s3cret@/app?host=two"), Store(redis_url="redis://:s3cret@c:6379?db=1"),
+        Store(redis_url="redis://:s3cret@c:6379?db=2"), Store(uri="mongodb://m", db_name="a"), Store(uri="mongodb://m", db_name="b"),
+    ]
+    assert len({one, *map(_address_of, different)}) == 8
+    for url in (*same, "mongodb://ada:s3cret@one:1,two:2/?tls=true", "redis://:s3cret@c:6379?db=1"):
+        assert "s3cret" not in address_for_people(url) and "ada" not in address_for_people(url)
+    assert address_for_people("mongodb://ada:s3cret@one:1,two:2/?tls=true") == "mongodb://one:1,two:2/?tls=true"
+
+
 @pytest.mark.asyncio
 async def test_a_store_that_hangs_or_refuses_is_not_asked_by_every_run(monkeypatch):
     from omnicoreagent.core import runs

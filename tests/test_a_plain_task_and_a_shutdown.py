@@ -635,3 +635,33 @@ async def test_a_manager_that_shut_down_can_still_wait_for_another_ones_run(stor
     finally:
         await other.shutdown()
         await client.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_a_worker_here_goes_on_with_is_waited_for(store):
+    """It was put back in the queue, by a caller that gave up on it or by an earlier
+    shutdown. The wait ended at once, "queued", with the work still to come."""
+    agent = await _agent("done", "done")
+    _model(agent, 0.6)
+    manager = await _manager(agent, store)
+    await _register(manager, remember_between_runs=True)
+    claim_one = manager._supervisor.claim_one
+
+    async def nothing():
+        return None
+
+    manager._supervisor.claim_one = nothing  # the caller is quicker
+    await manager.start()
+    run_id = (await manager.run_now("t")).run_id
+    caller = asyncio.create_task(manager.run_until_terminal(run_id))
+    await asyncio.sleep(0.4)
+    caller.cancel()
+    await asyncio.gather(caller, return_exceptions=True)
+    waits = asyncio.create_task(manager.wait_for_run(run_id, timeout_seconds=10))
+    await asyncio.sleep(0.2)
+    assert not waits.done()
+    manager._supervisor.claim_one = claim_one
+    try:
+        assert (await waits).status == RunStatus.COMPLETED
+    finally:
+        await manager.shutdown()

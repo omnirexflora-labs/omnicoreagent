@@ -27,7 +27,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
 
-from omnicoreagent.core.credentials import scrub_credentials
+from omnicoreagent.core.credentials import address_for_people, scrub_credentials
 from omnicoreagent.core.likeness import likeness
 from omnicoreagent.core.logging import logger
 from omnicoreagent.core.metrics import COUNTERS
@@ -163,10 +163,11 @@ def _address_of(store: Any) -> str:
     address = getattr(store, "db_url", None) or getattr(store, "redis_url", None) or getattr(store, "uri", None)
     if not isinstance(address, str):
         return ""
-    where = address.partition("://")[2].rsplit("@", 1)[-1].partition("?")[0]
+    where = [address_for_people(address).partition("://")[2]]
     if address.startswith("sqlite"):
-        where = os.path.realpath(where.removeprefix("/"))
-    return hashlib.sha256(where.encode("utf-8")).hexdigest()[:16]
+        where = [os.path.realpath(where[0].partition("?")[0].removeprefix("/"))]
+    where += [str(getattr(store, name, None) or "") for name in ("db_name", "collection_name")]
+    return hashlib.sha256("|".join(where).encode("utf-8")).hexdigest()[:16]
 
 
 def _now() -> str:

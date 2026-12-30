@@ -23,6 +23,7 @@ from __future__ import annotations
 import os
 import re
 import threading
+from urllib.parse import urlsplit
 from collections.abc import Mapping
 from typing import Any
 
@@ -149,3 +150,18 @@ def _scrub(value: Any, ordered: tuple[str, ...]) -> Any:
     if isinstance(value, tuple):
         return tuple(_scrub(item, ordered) for item in value)
     return value
+
+
+def address_for_people(address: str | None) -> str:
+    """A database's address without who signs in to it, for a message or a log.
+    One that could not be reached was named with its password (a review,
+    2026-12-30)."""
+    if not address:
+        return ""
+    parts = urlsplit(address)
+    query = "&".join(
+        item for item in parts.query.split("&")
+        if item and not any(word in item.partition("=")[0].lower() for word in ("user", "pass", "secret", "token", "key"))
+    )
+    host = parts.netloc.rpartition("@")[2]
+    return f"{parts.scheme}://{host}{parts.path}" + (f"?{query}" if query else "")

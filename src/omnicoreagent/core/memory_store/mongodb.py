@@ -12,6 +12,7 @@ from omnicoreagent.core.budgets import (
     refusal_for,
 )
 from omnicoreagent.core.memory_store.base import AbstractMemoryStore, HistoryUnreadableError
+from omnicoreagent.core.credentials import address_for_people
 from omnicoreagent.core.logging import logger
 from omnicoreagent.core.memory_store.utils import utc_now_str
 from omnicoreagent.core.summarizer.summarizer_engine import (
@@ -98,7 +99,7 @@ class MongoDb(AbstractMemoryStore):
             await self.close()
             if isinstance(e, errors.ConnectionFailure):
                 logger.error(f"Failed to connect to MongoDB: {e}")
-                raise RuntimeError(f"Could not connect to MongoDB at {self.uri}.") from e
+                raise RuntimeError(f"Could not connect to MongoDB at {address_for_people(self.uri)}.") from e
             raise
 
     async def close(self) -> None:
