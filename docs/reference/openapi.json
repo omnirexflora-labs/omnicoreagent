@@ -2151,6 +2151,39 @@
         "title": "GoalResult",
         "type": "object"
       },
+      "GoalSettleRequest": {
+        "properties": {
+          "by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who is asking. Left out, your app itself is",
+            "title": "By"
+          },
+          "call_id": {
+            "description": "The `tool_call_id` of a call in the goal's `lost`",
+            "minLength": 1,
+            "title": "Call Id",
+            "type": "string"
+          },
+          "happened": {
+            "description": "Whether it took effect",
+            "title": "Happened",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "call_id",
+          "happened"
+        ],
+        "title": "GoalSettleRequest",
+        "type": "object"
+      },
       "GoalStatus": {
         "enum": [
           "active",
@@ -5513,6 +5546,89 @@
           }
         },
         "summary": "Accept every result the agent has claimed",
+        "tags": [
+          "Goals"
+        ]
+      }
+    },
+    "/goals/{goal_id}/lost": {
+      "post": {
+        "description": "It did not happen: the agent may make it. It did: it is not made again.",
+        "operationId": "settle_lost_call_goals__goal_id__lost_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "goal_id",
+            "required": true,
+            "schema": {
+              "title": "Goal Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GoalSettleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoalResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Say what came of a call that was cut off",
         "tags": [
           "Goals"
         ]

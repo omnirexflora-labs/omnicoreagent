@@ -218,7 +218,7 @@ first: completed | Hello!
 | `overlap_policy` | The new run, while one is active |
 |---|---|
 | `skip_if_running` (default) | is recorded as `skipped` and never runs |
-| `queue_next` | waits in the queue until the earlier run ends |
+| `queue_next` | waits in the queue until the earlier run ends, also when your own code goes on with that one (`agent.resume`) |
 | `cancel_previous` | runs; the earlier one is cancelled: a queued run never starts, a running one is interrupted within a heartbeat (a quarter of the lease) and recorded `cancelled` |
 | `allow_parallel` | runs as soon as a worker is free |
 
@@ -285,19 +285,25 @@ timeout | attempts: 2 | error: Run exceeded its 3 second deadline
   `queued` again after the delay. When none are left it ends `failed` or
   `timeout`, with the `error`. A retry protects side effects in these two cases:
   - After a **timeout**, the retry **resumes the same run**. Calls that
-    completed are not run again, and a non-idempotent call that was cut off is
+    completed are not run again. If the agent had just finished, the run ends
+    `completed`; if it had just failed, the rule for a failure holds. (An agent
+    class of yours whose own `run` does something after ours is still at work
+    then, so that run is retried or fails. After a kill or a shutdown, though, our
+    part of the run counts as the whole.) A non-idempotent call that was cut off is
     `unknown` (see [what is guaranteed](/docs/core-concepts/durable-runs#what-is-guaranteed)).
   - After a **failure** (a run that cannot be resumed), the retry starts over
     from the first step, but only if no call of a non-idempotent tool succeeded
     or has an unknown outcome. A tool that raised counts as unknown, because it
     can act and then raise; one that returned an error of its own does not. The
     same check covers a worker shut down in the middle of a run, and one that
-    died just after its agent ended the run. (Up to 0.8.0 those cases were
+    died just after its agent failed. (Up to 0.8.0 those cases were
     retried without it, so a refund could be issued twice.) If a
     call did succeed or has an unknown outcome, the run is **not retried**: it ends `failed`, its `error`
     says it was not retried, and `run.metadata["side_effects"]` lists the calls
     (tool name, call id, `success` or `unknown`) so a person decides whether to
     run the task again.
+  - **Your own `agent.resume`** of a run counts as a try. If it fails or passes the task's deadline,
+    the same rules decide.
 
 | `retry_policy` key | Default | |
 |---|---|---|
@@ -343,6 +349,9 @@ print(status["schedule_state"]["paused_reason"])
 
 - A run counts once its retries are used up, whether it failed or ran out of time. A run
   that crashed and recovered doesn't count, nor does one that was cancelled.
+- A run in which every tool call ended in an error counts as well, although the agent finished it and said
+  so. If one call worked, it doesn't count. The runtime's own tools (files, notes on a goal) and calls that
+  were refused say nothing either way. The reason then reads `every call ended in an error (send_email)`.
 - `resume_task` starts the schedule again, and the count with it. A restart doesn't.
 - It is off for a task unless you set it. A [goal](/docs/core-concepts/goals) has it on, with 3.
 - It pauses the schedule only: `run_now` and events still start a run.
@@ -384,11 +393,26 @@ Wake-up note:
   - invite {"email": "ada@example.com"}: nobody knows whether it happened. Find out if you can before you do it again.
 ```
 
-Second, that list is more than words. If the agent calls `invite` again, it is treated
+If the last run failed, ran out of time or was stopped, the note also lists the calls that had
+worked, since the agent had no chance to say so itself:
+
+```text
+- The last run failed at 2026-12-28 02:51 UTC: the model did not answer.
+- These calls of earlier runs worked, whatever you recorded. Make one again only if it has to happen again:
+  - invite {"email": "ben@example.com"}, at 2026-12-28 02:50 UTC
+```
+
+They stay in the note until a run completes. (In a goal, which is one piece of work, it is what each of the last
+20 runs did after it last recorded something with `note_progress`, also when that run completed.) The latest 50
+are written out, and the rest are counted by tool. A call of a tool registered with `idempotent=True` is
+left out.
+
+Second, the list of calls that were cut off is more than words. If the agent calls `invite` again, it is treated
 as [a repeat of a lost call](/docs/core-concepts/durable-runs#if-the-model-asks-for-a-lost-call-again):
 a person is asked. Their answer about that same call closes the matter: it isn't passed on to
-later runs. After a yes it was made once more. After a no it isn't made in that run, but a later
-run that asks for it is doing its own work, and nobody is asked. (In a
+later runs. After a yes it was made once more. After a no it isn't made in that run, nor in the ones
+that take over while its work isn't done, because it failed. Once a run has completed, a later one that asks for the
+call is doing its own work, and nobody is asked. (In a
 [goal](/docs/core-concepts/goals#calls-that-were-cut-off), a no holds until the goal ends.) A
 call that nobody settles is passed on from run to run. Your `uncertain_repeat` setting still
 decides. With `"skip"`, the lost call is never made again, and the first other call of that tool is
@@ -484,7 +508,10 @@ judges the goal.
   twice: `item.id` is the same both times.
 - It can be `async` or plain, and has 30 seconds. One that hangs holds up the next item, not
   the agents.
-- Give it to every process that runs the manager: a function is code, and isn't saved.
+- **Give it to every process that has a manager**, a web server that only answers questions
+  included: a function is code, and isn't saved, and the process in which a goal is met is the
+  one that saves the item. A process without it logs that once, the first time there is
+  something to tell.
 - Something you do yourself, like a stop, isn't news to you and isn't told.
 
 ## Send the agent a message
@@ -895,7 +922,8 @@ turns. For runs that must not see each other, give the task
 lease runs out and another worker takes the run back. It continues from the
 agent's checkpoint only if the agent has a durable `memory_router` (SQL, Redis
 or MongoDB). With the default in-memory one, as in `jobs.py` above, the
-checkpoint is lost: the run fails, or starts over if retries are left; `list_attempts` shows the lost attempt with the reason
+checkpoint is lost: the run fails, or starts over if retries are left. (With `remember_between_runs` it starts over only
+if it had changed nothing yet.) `list_attempts` shows the lost attempt with the reason
 `lease_expired` and the attempt that took over with `recovery`. More in [Stores and scale](/docs/how-to-guides/stores-and-scale).
 
 ## Starting and shutting down
@@ -912,7 +940,17 @@ checkpoint is lost: the run fails, or starts over if retries are left; `list_att
   (`queued`, for the next worker), unless the run already had a side effect
   ([above](#retries-and-timeouts)); otherwise the run ends `failed` with that
   error. It is not `cancelled`: only `cancel_run` cancels. Call `shutdown()`
-  before the process exits.
+  before the process exits. **A run of a [goal](/docs/core-concepts/goals), or of a task with
+  `remember_between_runs`, goes on instead:** its attempt is `interrupted`, and the next worker
+  continues it from its last step, as after a crash. A deploy costs it no more than a kill does. One that hadn't
+  taken its first step goes back to the queue. Servers that share a task store need the same memory store too:
+  a server without the run's record fails it with an error that says so, and doesn't start it over
+if it may have changed something. The same holds for an agent of yours without `get_run`, or with a memory store that keeps no
+run records. While the memory store can't be read, a retry waits up to 10 seconds for it before it counts as failed;
+with one worker, other tasks wait as long. (After a
+  kill, a task without `remember_between_runs` that has retries left does start over there.)
+- A process that was frozen for longer than its lease, as when a laptop sleeps, continues its own run in the
+  same way once it wakes.
 
 With a `governance_engine` on the manager, a task is bound to the policy it
 was created under. When the policy changes, the task can still be paused or

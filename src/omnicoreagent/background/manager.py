@@ -1243,6 +1243,15 @@ class BackgroundAgentManager:
 
         return self._workspace_io.run_files(run)
 
+    def _end_if_shutting_down(self) -> None:
+        """In a loop, for a cancellation. One that nobody asked of the loop came
+        out of a run: a stop whose bookkeeping met an error of the store, or an
+        agent's own code. It ended the worker for good, and nothing ran in that
+        process again (a review, 2026-12-30)."""
+        if self._stop_event.is_set() or asyncio.current_task().cancelling():
+            raise asyncio.CancelledError
+        logger.warning("A run was cancelled from inside; the background worker goes on")
+
     async def _worker_loop(self) -> None:
         while not self._stop_event.is_set():
             try:
@@ -1254,7 +1263,8 @@ class BackgroundAgentManager:
                 did_work = self.workers == 1 and await self._execute_one()
                 await self._clean_up_when_due()
             except asyncio.CancelledError:
-                raise
+                self._end_if_shutting_down()
+                dispatched = did_work = False
             except Exception as exc:
                 # The loop goes on; what stopped this turn is said, not lost.
                 logger.warning(f"Background worker loop: {type(exc).__name__}: {exc}")
@@ -1270,7 +1280,8 @@ class BackgroundAgentManager:
             try:
                 did_work = await self._execute_one()
             except asyncio.CancelledError:
-                raise
+                self._end_if_shutting_down()
+                did_work = False
             except Exception as exc:
                 logger.warning(f"Background worker: {type(exc).__name__}: {exc}")
                 did_work = False

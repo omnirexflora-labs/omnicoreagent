@@ -21,7 +21,7 @@ document (scale plan S2b).
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import os
 import time
 from uuid import uuid4
@@ -29,6 +29,7 @@ from uuid import uuid4
 import pytest
 
 from omnicoreagent.background import BackgroundAgentManager, RunStatus
+from omnicoreagent.background.models import BackgroundRun, OverlapPolicy, TriggerType
 from omnicoreagent.background.store.mongodb import MongoDbTaskStore
 from omnicoreagent.background.store.redis import RedisTaskStore
 from omnicoreagent.background.store.sql import SqlTaskStore
@@ -282,3 +283,205 @@ async def test_a_stranded_claim_is_taken_over_by_the_other_manager(store_config,
         assert ran, "the run never executed after being taken over"
     finally:
         await second.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_servers_that_start_in_the_same_moment_all_start(store_config, tmp_path):
+    """Each saves the same agent and task for the first time. On PostgreSQL the
+    one whose insert came second died with an IntegrityError (2026-12-30)."""
+    workspace = Workspace.from_config(workspace_dir=tmp_path / "workspace").ensure()
+    agent = TogetherAgent({}, asyncio.Event(), 1)
+    managers = [BackgroundAgentManager(task_store=store_config, workspace=workspace) for _ in range(6)]
+    try:
+        await asyncio.gather(*(manager.initialize() for manager in managers))
+        for round_ in range(5):
+            agent_id = f"steward{round_}"
+
+            async def begin(manager):
+                await manager.register_agent(agent_id, agent, replace=True)
+                await manager.register_task(
+                    task_id=f"t{round_}", agent_id=agent_id, query="q",
+                    schedule={"type": "interval", "seconds": 3600}, replace=True,
+                )
+                await manager.stop_agent(agent_id, reason="all at once")
+
+            await asyncio.gather(*(begin(manager) for manager in managers))
+            assert (await managers[0].task_store.get_schedule_state(f"t{round_}")).next_due_at is not None
+    finally:
+        for manager in managers:
+            await manager.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy", ["skip_if_running", "cancel_previous"])
+async def test_of_runs_queued_in_the_same_moment_one_works(store_config, tmp_path, policy):
+    """A schedule and a message queued a goal's run within 5 ms. On PostgreSQL
+    neither saw the other's, and two workers did the same work side by side."""
+    workspace = Workspace.from_config(workspace_dir=tmp_path / "workspace").ensure()
+    agent = TogetherAgent({}, asyncio.Event(), 1)
+    managers = [BackgroundAgentManager(task_store=store_config, workspace=workspace) for _ in range(6)]
+    try:
+        for manager in managers:
+            await manager.initialize()
+            await manager.register_agent("steward", agent, replace=True)
+        for round_ in range(8):
+            task_id = f"t{round_}"
+            await managers[0].register_task(
+                task_id=task_id, agent_id="steward", query="q", schedule={"type": "manual"}, overlap_policy=policy
+            )
+            await asyncio.gather(*(manager.run_now(task_id) for manager in managers))
+            runs = await managers[0].list_runs(task_id=task_id)
+            assert len(runs) == 6
+            goes_on = [run for run in runs if run.status == RunStatus.QUEUED and run.cancel_requested_at is None]
+            assert len(goes_on) == 1, [(run.status.value, run.cancel_requested_at) for run in runs]
+    finally:
+        for manager in managers:
+            await manager.shutdown()
+
+
+def _a_run(task_id, **known):
+    return BackgroundRun(
+        task_id=task_id, agent_id="steward", session_id="s", query_snapshot="q", workspace_path="w", **known
+    )
+
+
+async def _stores_with_a_task(config, tmp_path, count, **task):
+    managers = [
+        BackgroundAgentManager(
+            task_store=config, workspace=Workspace.from_config(workspace_dir=tmp_path / "workspace").ensure()
+        )
+        for _ in range(count)
+    ]
+    for manager in managers:
+        await manager.initialize()
+        await manager.register_agent("steward", TogetherAgent({}, asyncio.Event(), 1), replace=True)
+    await managers[0].register_task(task_id="t", agent_id="steward", query="q", **task)
+    return managers, [manager.task_store for manager in managers]
+
+
+@pytest.mark.asyncio
+async def test_an_event_that_reaches_every_server_at_once_makes_one_run(store_config, tmp_path):
+    """Each server looked, found no run of it yet, and queued its own."""
+    managers, stores = await _stores_with_a_task(
+        store_config, tmp_path, 6, schedule={"type": "manual"}, overlap_policy="queue_next"
+    )
+    try:
+        for number in range(8):
+            seen = [_a_run("t", trigger_type=TriggerType.EVENT, occurrence_id=f"event-{number}") for _ in stores]
+            made = await asyncio.gather(
+                *(store.create_event_run_idempotent(run, OverlapPolicy.QUEUE_NEXT) for store, run in zip(stores, seen))
+            )
+            assert [new for _, new in made].count(True) == 1
+            assert len({run.run_id for run, _ in made}) == 1
+        assert len(await managers[0].list_runs(task_id="t")) == 8
+    finally:
+        for manager in managers:
+            await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_schedule_goes_on_after_a_write_that_failed(store_config, tmp_path):
+    """MongoDB has no transaction here: the run was saved, the write that moves
+    the schedule on wasn't, and every later look found the run and left it so."""
+    if store_config["backend"] != "mongodb":
+        pytest.skip("the other stores write both at once")
+    managers, (store,) = await _stores_with_a_task(
+        store_config, tmp_path, 1, schedule={"type": "interval", "seconds": 60}
+    )
+    try:
+        state = await store.get_schedule_state("t")
+        later = state.next_due_at + timedelta(seconds=60)
+        due = {"trigger_type": TriggerType.INTERVAL, "occurrence_id": "o1", "due_at": state.next_due_at}
+        run, again = _a_run("t", **due), _a_run("t", **due)
+        await store.create_run_with_overlap_guard(run, OverlapPolicy.SKIP_IF_RUNNING)
+        for _ in range(2):
+            made = await store.dispatch_scheduled_run(
+                again, OverlapPolicy.SKIP_IF_RUNNING, state.schedule_revision, later
+            )
+            assert made.run_id == run.run_id
+            moved = (await store.get_schedule_state("t")).next_due_at
+            assert abs((moved - later).total_seconds()) < 0.01
+    finally:
+        await managers[0].shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_task_registered_again_keeps_its_new_time(store_config, tmp_path):
+    """Between the due run and the write that moves the schedule on, on MongoDB:
+    the old time was written over the new one."""
+    if store_config["backend"] != "mongodb":
+        pytest.skip("the other stores write both at once")
+    managers, (store,) = await _stores_with_a_task(
+        store_config, tmp_path, 1, schedule={"type": "interval", "seconds": 60}
+    )
+    try:
+        state, create = await store.get_schedule_state("t"), store.create_run_with_overlap_guard
+
+        async def and_registered_again(run, policy):
+            made = await create(run, policy)
+            await managers[0].register_task(
+                task_id="t", agent_id="steward", query="q", replace=True, schedule={"type": "interval", "seconds": 86400}
+            )
+            return made
+
+        store.create_run_with_overlap_guard = and_registered_again
+        due = _a_run("t", trigger_type=TriggerType.INTERVAL, occurrence_id="o1", due_at=state.next_due_at)
+        await store.dispatch_scheduled_run(
+            due, OverlapPolicy.SKIP_IF_RUNNING, state.schedule_revision, state.next_due_at + timedelta(seconds=60)
+        )
+        left = (await store.get_schedule_state("t")).next_due_at - state.next_due_at
+        assert left > timedelta(hours=20)
+    finally:
+        await managers[0].shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("holds", ["a task", "a run that lost its worker", "a late schedule"])
+async def test_a_server_that_froze_with_a_row_in_its_hands_holds_up_nobody_else(store_config, tmp_path, holds):
+    if not str(store_config.get("url")).startswith("postgres"):
+        pytest.skip("PostgreSQL's row locks have no end of their own")
+    from sqlalchemy import text
+
+    managers, (store,) = await _stores_with_a_task(
+        store_config, tmp_path, 1, schedule={"type": "interval", "seconds": 1}
+    )
+    (manager,) = managers
+    await manager.register_task(
+        task_id="other", agent_id="steward", query="q", schedule={"type": "interval", "seconds": 1}
+    )
+    if holds == "a late schedule":
+        # It is moved on without a run, which waited without an end.
+        await manager.register_task(
+            task_id="t", agent_id="steward", query="q", replace=True,
+            schedule={"type": "interval", "seconds": 3, "misfire_policy": "skip_missed"},
+        )
+        state = await store.get_schedule_state("t")
+        late = state.next_due_at - timedelta(minutes=5)
+        await store.save_schedule_state(state.model_copy(update={"next_due_at": late}))
+    if holds == "a run that lost its worker":
+        await store.create_run_with_overlap_guard(
+            _a_run("t", trigger_type=TriggerType.MANUAL), OverlapPolicy.SKIP_IF_RUNNING
+        )
+        await store.claim_next_run("dead", 0)
+    with store._engine.connect() as frozen:
+        tables = store._tables
+        table = {"a task": tables.tasks, "a late schedule": tables.schedules}.get(holds, tables.runs).name
+        frozen.execute(text(f"select * from {table} where task_id = 't' for update"))
+        await manager.start()
+        try:
+            async def goes_on():
+                while len(await manager.list_runs(task_id="other")) < 3:
+                    await asyncio.sleep(0.1)
+
+            await asyncio.wait_for(goes_on(), 15)
+            assert not any(run.finished_at for run in await manager.list_runs(task_id="t") if run.status != RunStatus.SKIPPED)
+            frozen.rollback()
+
+            async def is_back():
+                while not any(run.status == RunStatus.COMPLETED for run in await manager.list_runs(task_id="t")):
+                    await asyncio.sleep(0.1)
+
+            await asyncio.wait_for(is_back(), 10)
+        finally:
+            frozen.rollback()
+            await manager.shutdown()

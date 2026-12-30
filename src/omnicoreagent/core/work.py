@@ -30,9 +30,10 @@ class WorkContext:
     # How many messages of the session's history the run starts from. None is
     # all of what the memory settings give.
     history_messages: int | None = None
-    # Awaited before each tool call. It returns if the run may go on, and
-    # otherwise ends it: a run somebody stopped starts nothing more.
-    before_a_call: Callable[[], Awaitable[None]] | None = None
+    # Awaited before each tool call, with whether that tool only reads. It returns
+    # if the run may go on, and otherwise ends it: a run somebody stopped starts
+    # nothing more.
+    before_a_call: Callable[[bool], Awaitable[None]] | None = None
     # Messages sent to this work, taken at each step boundary: ``take()`` gives
     # them, and ``arrived(ids)`` says that the run's record has them.
     messages: Any = None

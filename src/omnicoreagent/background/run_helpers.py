@@ -85,11 +85,16 @@ def run_until_terminal_sleep_seconds(
     return max(interval, 0.001)
 
 
-def retries_spent(attempts: Iterable[BackgroundAttempt]) -> int:
-    """How many of a run's attempts count against its retry policy: the ones
-    that failed or timed out. An attempt interrupted by a lost worker and
-    continued from the agent's checkpoint is neither."""
-    return sum(
+# On a run: how often a client's ``agent.resume`` of it failed. No worker made an
+# attempt of those.
+CLIENT_FAILED_KEY = "omnicoreagent.client_failed"
+
+
+def retries_spent(run: BackgroundRun, attempts: Iterable[BackgroundAttempt]) -> int:
+    """How many tries of a run count against its retry policy: the ones that
+    failed or timed out, a client's too. An attempt interrupted by a lost worker
+    and continued from the agent's checkpoint is neither."""
+    return run.metadata.get(CLIENT_FAILED_KEY, 0) + sum(
         1
         for attempt in attempts
         if attempt.status in {AttemptStatus.FAILED, AttemptStatus.TIMEOUT}

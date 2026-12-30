@@ -548,7 +548,7 @@ In `agent_config["governance_config"]`:
 |---|---|---|
 | `approval_mode` | `"suspend"` | `suspend` pauses, `fail` refuses |
 | `approval_resolver` | `None` | Answers each ask in the moment |
-| `uncertain_repeat` | `"ask"` | What happens when the model repeats a call whose outcome was lost: `ask`, `skip` or `off` ([details](/docs/core-concepts/durable-runs#if-the-model-asks-for-a-lost-call-again)) |
+| `uncertain_repeat` | `"ask"` | What happens when the model repeats a call whose outcome was lost: `ask`, `ask_always`, `skip` or `off` ([details](/docs/core-concepts/durable-runs#if-the-model-asks-for-a-lost-call-again)) |
 | `allow_static_high_risk_approvals` | `False` | Static approvals for high-risk requests |
 | rule `constraints.approval_expires_seconds` | 24 hours | How long an approval waits |
 

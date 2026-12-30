@@ -432,6 +432,8 @@ async def delete(goal_id: str, *, by: str | None = None) -> None: ...
 
 Delete a goal for good, with every goal under it: its record, its runs, its messages, its conversation and what it has spent. An open one is stopped first. Call it where its agent is registered, which has the conversation.
 
+One that the agent set in a task or for another goal, and that was stopped, leaves a fingerprint of its outcome, no text: without it, the agent's next run set the same goal again.
+
 ### `delete_all`
 
 ```python
@@ -495,6 +497,16 @@ async def set_next_wakeup(goal_id: str, when: str, why: str) -> Goal: ...
 ```
 
 What the agent's `set_next_wakeup` tool does. A goal has one next wake-up, so asking again moves it. The regular checks go on: an agent that forgets to ask is still woken.
+
+### `settle_call`
+
+```python
+async def settle_call(goal_id: str, call_id: str, *, happened: bool, by: str | None = None) -> Goal: ...
+```
+
+Say what came of a call in `goal.lost` (its `tool_call_id`), once you have found out. This is how a no is taken back.
+
+`happened=False`: it is forgotten, and the agent is woken and may make it. `happened=True`: the same call is never made again, and nobody has to say so twice. A run in progress goes on with what it was told; the next one knows.
 
 ### `stop`
 

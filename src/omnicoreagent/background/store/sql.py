@@ -33,6 +33,8 @@ deployment that upgrades keeps its agents, tasks, runs and attempts.
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
+import random
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, TypeVar
 from uuid import uuid4
@@ -43,6 +45,7 @@ from omnicoreagent.background.errors import (
     RunCancellationRequestedError,
     RunLeaseError,
     RunNotFoundError,
+    TaskBusyError,
     TaskNotFoundError,
     TaskStoreError,
 )
@@ -80,7 +83,10 @@ T = TypeVar("T")
 # this many blocked or contended runs ahead of it means the next poll can
 # take its turn.
 _CLAIM_CANDIDATES = 50
-_PAUSE_TRIES = 5
+_PAUSE_TRIES = 20
+# How long any write waits for a row that another server holds (PostgreSQL). A
+# server that froze in the middle of a write holds it until its connection ends.
+_LOCK_SECONDS = 10
 # Old runs read, or removed, at once by a clean-up.
 _CLEANUP_PAGE = 500
 
@@ -174,6 +180,11 @@ def _naive(value: datetime | None) -> datetime | None:
 def _run_order_key(run: BackgroundRun) -> tuple[datetime, datetime, str]:
     queued_at = run.queued_at or run.triggered_at
     return (queued_at, run.triggered_at, run.run_id)
+
+
+def _waited_too_long(exc: Any) -> bool:
+    """PostgreSQL's lock_not_available, as either driver names it."""
+    return "55P03" in {getattr(exc.orig, "pgcode", None), getattr(exc.orig, "sqlstate", None)}
 
 
 class SqlTaskStore(AbstractTaskStore):
@@ -296,8 +307,38 @@ class SqlTaskStore(AbstractTaskStore):
             await asyncio.to_thread(self._open)
         return await asyncio.to_thread(operation, *args)
 
+    async def _save(self, operation: Callable[..., T], *args: Any) -> T:
+        """A save that inserts what isn't there yet. Two servers that started in
+        the same moment both found no agent, and the one whose insert came
+        second didn't start (PostgreSQL, 2026-12-30). It is there now: the
+        second try updates it."""
+        from sqlalchemy.exc import IntegrityError
+
+        try:
+            return await self._call(operation, *args)
+        except IntegrityError:
+            return await self._call(operation, *args)
+
     def _transaction(self):
-        return self._engine.begin()
+        return self._waits(_LOCK_SECONDS, TaskBusyError("Another server holds this row. Try again"))
+
+    @contextmanager
+    def _waits(self, seconds: float, busy: Exception):
+        """A transaction that waits so long for a row that another one holds,
+        and then raises ``busy``. A server that froze with a row in its hands held
+        up every other one on PostgreSQL: they look at schedules, and at runs that
+        lost their worker, one by one (two reviews, 2026-12-30)."""
+        from sqlalchemy.exc import DBAPIError
+
+        try:
+            with self._engine.begin() as connection:
+                if self._engine.dialect.name == "postgresql":
+                    connection.exec_driver_sql(f"SET LOCAL lock_timeout = {int(seconds * 1000)}")
+                yield connection
+        except DBAPIError as exc:
+            if _waited_too_long(exc):
+                raise busy from exc
+            raise
 
     def _connection(self):
         return self._engine.connect()
@@ -364,7 +405,7 @@ class SqlTaskStore(AbstractTaskStore):
     # --- agents -----------------------------------------------------------
 
     async def save_agent(self, spec: BackgroundAgentSpec) -> None:
-        await self._call(self._save_agent, spec)
+        await self._save(self._save_agent, spec)
 
     def _save_agent(self, spec: BackgroundAgentSpec) -> None:
         agents = self._tables.agents
@@ -547,15 +588,17 @@ class SqlTaskStore(AbstractTaskStore):
     # --- stopped agents ---------------------------------------------------
 
     async def save_agent_stop(self, stop: AgentStop) -> None:
-        await self._call(self._save_agent_stop, stop)
+        await self._save(self._save_agent_stop, stop)
 
     def _save_agent_stop(self, stop: AgentStop) -> None:
         stops = self._tables.agent_stops
+        data = stop.model_dump_json()
         with self._transaction() as connection:
-            connection.execute(stops.delete().where(stops.c.agent_id == stop.agent_id))
-            connection.execute(
-                stops.insert().values(agent_id=stop.agent_id, data=stop.model_dump_json())
+            updated = connection.execute(
+                stops.update().where(stops.c.agent_id == stop.agent_id).values(data=data)
             )
+            if updated.rowcount == 0:
+                connection.execute(stops.insert().values(agent_id=stop.agent_id, data=data))
 
     async def get_agent_stop(self, agent_id: str) -> AgentStop | None:
         return await self._call(self._get_agent_stop, agent_id)
@@ -650,7 +693,7 @@ class SqlTaskStore(AbstractTaskStore):
     # --- tasks ------------------------------------------------------------
 
     async def save_task(self, spec: BackgroundTaskSpec) -> None:
-        await self._call(self._save_task, spec)
+        await self._save(self._save_task, spec)
 
     def _save_task(self, spec: BackgroundTaskSpec) -> None:
         agents, tasks, schedules = (
@@ -791,7 +834,7 @@ class SqlTaskStore(AbstractTaskStore):
     # --- schedules --------------------------------------------------------
 
     async def save_schedule_state(self, state: BackgroundScheduleState) -> None:
-        await self._call(self._save_schedule_state, state)
+        await self._save(self._save_schedule_state, state)
 
     def _save_schedule_state(self, state: BackgroundScheduleState) -> None:
         tasks, schedules = self._tables.tasks, self._tables.schedules
@@ -820,12 +863,14 @@ class SqlTaskStore(AbstractTaskStore):
                 # answered with this error, on PostgreSQL (2026-12-29).
                 if not tries_left:
                     raise
+                await asyncio.sleep(random.uniform(0, 0.03))
         raise AssertionError("not reached")
 
     def _set_schedule_paused(
         self, task_id: str, paused: bool, reason: str | None
     ) -> BackgroundScheduleState:
-        with self._transaction() as connection:
+        busy = TaskBusyError(f"The schedule of task {task_id} is held by another server")
+        with self._waits(1, busy) as connection:
             state, version = self._require_schedule(connection, task_id)
             updated = state.model_copy(
                 update={
@@ -906,7 +951,8 @@ class SqlTaskStore(AbstractTaskStore):
     def _advance_schedule(
         self, task_id: str, expected_revision: int, next_due_at: datetime | None
     ) -> BackgroundScheduleState:
-        with self._transaction() as connection:
+        busy = TaskBusyError(f"The schedule of task {task_id} is held by another server")
+        with self._waits(1, busy) as connection:
             state, version = self._require_schedule(connection, task_id)
             if state.schedule_revision != expected_revision:
                 raise TaskStoreError("Schedule revision mismatch")
@@ -983,7 +1029,8 @@ class SqlTaskStore(AbstractTaskStore):
         runs = self._tables.runs
         if not run.occurrence_id:
             raise TaskStoreError("Scheduled runs require occurrence_id")
-        with self._transaction() as connection:
+        busy = TaskBusyError(f"Task {run.task_id} is held by another server. Try again")
+        with self._waits(1, busy) as connection:
             state, version = self._require_schedule(connection, run.task_id)
             if state.schedule_revision != expected_schedule_revision:
                 raise TaskStoreError("Schedule revision mismatch")
@@ -1015,7 +1062,8 @@ class SqlTaskStore(AbstractTaskStore):
         runs = self._tables.runs
         if not run.occurrence_id:
             raise TaskStoreError("Event runs require occurrence_id")
-        with self._transaction() as connection:
+        busy = TaskBusyError(f"Task {run.task_id} is held by another server. Try again")
+        with self._waits(5, busy) as connection:
             existing = connection.execute(
                 runs.select().where(
                     runs.c.task_id == run.task_id,
@@ -1024,12 +1072,14 @@ class SqlTaskStore(AbstractTaskStore):
             ).first()
             if existing is not None:
                 return self._model(BackgroundRun, existing), False
-            return self._create_run(connection, run, overlap_policy), True
+            created = self._create_run(connection, run, overlap_policy)
+            return created, created.run_id == run.run_id
 
     def _create_run_with_overlap_guard(
         self, run: BackgroundRun, overlap_policy: OverlapPolicy
     ) -> BackgroundRun:
-        with self._transaction() as connection:
+        busy = TaskBusyError(f"Task {run.task_id} is held by another server. Try again")
+        with self._waits(5, busy) as connection:
             return self._create_run(connection, run, overlap_policy)
 
     def _create_run(
@@ -1037,12 +1087,25 @@ class SqlTaskStore(AbstractTaskStore):
     ) -> BackgroundRun:
         """The overlap guard, reading only the task's unfinished runs."""
         runs, tasks = self._tables.runs, self._tables.tasks
-        if not connection.execute(
-            tasks.select().where(tasks.c.task_id == run.task_id)
-        ).first():
+        # One at a time for a task. A schedule and a message queued a goal's run
+        # within 5 ms, neither saw the other's, and two workers paid the same
+        # bills side by side (an hour with faults on PostgreSQL, 2026-12-30).
+        # SQLite lets one writer in at a time.
+        task = tasks.select().where(tasks.c.task_id == run.task_id)
+        if not self.is_sqlite:
+            task = task.with_for_update()
+        if not connection.execute(task).first():
             raise TaskNotFoundError(f"Task not found: {run.task_id}")
         if connection.execute(runs.select().where(runs.c.run_id == run.run_id)).first():
             raise TaskStoreError(f"Run already exists: {run.run_id}")
+        if run.occurrence_id:
+            # Queued by another server since the caller looked: an event that
+            # reached two servers in the same moment ran twice (2026-12-30).
+            taken = connection.execute(
+                runs.select().where(runs.c.task_id == run.task_id, runs.c.occurrence_id == run.occurrence_id)
+            ).first()
+            if taken is not None:
+                return self._model(BackgroundRun, taken)
         active_rows = connection.execute(
             runs.select().where(
                 runs.c.task_id == run.task_id,
@@ -1318,7 +1381,8 @@ class SqlTaskStore(AbstractTaskStore):
     def _steal_expired_run(
         self, run_id: str, worker_id: str, lease_seconds: int
     ) -> BackgroundRun:
-        with self._transaction() as connection:
+        busy = RunLeaseError(f"Run {run_id} is held by another server")
+        with self._waits(1, busy) as connection:
             run, version = self._require_run(connection, run_id)
             if not run.lease_expires_at or run.lease_expires_at > _now():
                 raise RunLeaseError(f"Run {run_id} lease has not expired")

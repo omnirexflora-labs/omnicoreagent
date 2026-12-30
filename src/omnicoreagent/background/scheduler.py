@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from omnicoreagent.background.attention import Attendant
+from omnicoreagent.background.errors import TaskBusyError
 from omnicoreagent.background.event_log import BackgroundEventLog
 from omnicoreagent.background.goal_models import GOAL_KEY
 from omnicoreagent.background.models import (
@@ -59,100 +60,104 @@ class BackgroundScheduleDispatcher:
         now = utc_now()
         due_items = await self.task_store.get_due_schedules(now, limit=remaining)
         for task, state, occurrence_id in due_items:
-            if remaining <= 0 or state.next_due_at is None:
-                continue
-            stop = await self.task_store.get_agent_stop(task.agent_id)
-            if stop is not None:
-                # Paused, not passed over: when the agent goes on, its misfire
-                # policy decides about the time it missed.
-                await self.task_store.set_schedule_paused(
-                    task.task_id, True, reason=stopped(stop)
-                )
-                continue
-            trigger = TriggerType(task.schedule.type.value)
-            occurrences, final_next_due_at = schedule_due_occurrences(
-                task.schedule,
-                state.next_due_at,
-                now,
-                limit=remaining,
-            )
-            if not occurrences:
-                if final_next_due_at != state.next_due_at:
-                    # skip_missed: the missed occurrence runs nothing; move
-                    # the schedule on to the next one.
-                    await self.task_store.advance_schedule(
-                        task.task_id,
-                        state.schedule_revision,
-                        occurrence_id,
-                        final_next_due_at,
-                    )
-                    logger.info(
-                        f"Background task {task.task_id!r} skipped the occurrence "
-                        f"due at {state.next_due_at.isoformat()} (misfire_policy "
-                        "skip_missed); next due "
-                        f"{final_next_due_at.isoformat() if final_next_due_at else 'never'}"
-                    )
-                continue
-            for index, due_at in enumerate(occurrences):
-                occurrence_for_due = (
-                    occurrence_id
-                    if index == 0
-                    else build_occurrence_id(
-                        task.schedule.type, state.schedule_revision, due_at
-                    )
-                )
-                run = build_run(
-                    task,
-                    trigger,
-                    task.query,
-                    due_at=due_at,
-                    occurrence_id=occurrence_for_due,
-                )
-                try:
-                    task, run = await self._authorize_scheduled_run(task=task, run=run)
-                except GovernanceError as exc:
-                    # Refusing is right; doing it silently was not: the
-                    # steward's schedules stopped for hours with no trace.
-                    reason = f"Paused when due at {due_at.isoformat()}: {exc}"
-                    if "policy snapshot" in str(exc):
-                        # How to go on, not only why (the 0.5.0rc5 gate:
-                        # the only way out seemed to be deleting the task).
-                        reason += (
-                            f" goals.resume({task.metadata[GOAL_KEY]!r}) has it go on under "
-                            "the current policy."
-                            if GOAL_KEY in task.metadata
-                            else " Register the task again with replace=True to bind it "
-                            "to the current policy."
-                        )
-                    await self.attendant.about_pause(task.agent_id, task.task_id, reason)
-                    await self.task_store.set_schedule_paused(task.task_id, True, reason=reason)
-                    logger.warning(f"Background task {task.task_id!r} schedule paused. {reason}")
-                    raise
-                existing_run_ids = {
-                    item.run_id for item in await self.task_store.list_runs(task.task_id)
-                }
-                next_due_at = (
-                    occurrences[index + 1]
-                    if index + 1 < len(occurrences)
-                    else final_next_due_at
-                )
-                created = await self.task_store.dispatch_scheduled_run(
-                    run,
-                    task.overlap_policy,
-                    state.schedule_revision,
-                    next_due_at,
-                )
-                dispatched_any = True
-                remaining -= 1
-                if created.run_id in existing_run_ids:
+            try:
+                if remaining <= 0 or state.next_due_at is None:
                     continue
-                await self.emit_run("background_task_scheduled", created)
-                await self.emit_run(
-                    "background_run_skipped"
-                    if created.status == RunStatus.SKIPPED
-                    else "background_run_queued",
-                    created,
+                stop = await self.task_store.get_agent_stop(task.agent_id)
+                if stop is not None:
+                    # Paused, not passed over: when the agent goes on, its misfire
+                    # policy decides about the time it missed.
+                    await self.task_store.set_schedule_paused(
+                        task.task_id, True, reason=stopped(stop)
+                    )
+                    continue
+                trigger = TriggerType(task.schedule.type.value)
+                occurrences, final_next_due_at = schedule_due_occurrences(
+                    task.schedule,
+                    state.next_due_at,
+                    now,
+                    limit=remaining,
                 )
+                if not occurrences:
+                    if final_next_due_at != state.next_due_at:
+                        # skip_missed: the missed occurrence runs nothing; move
+                        # the schedule on to the next one.
+                        await self.task_store.advance_schedule(
+                            task.task_id,
+                            state.schedule_revision,
+                            occurrence_id,
+                            final_next_due_at,
+                        )
+                        logger.info(
+                            f"Background task {task.task_id!r} skipped the occurrence "
+                            f"due at {state.next_due_at.isoformat()} (misfire_policy "
+                            "skip_missed); next due "
+                            f"{final_next_due_at.isoformat() if final_next_due_at else 'never'}"
+                        )
+                    continue
+                for index, due_at in enumerate(occurrences):
+                    occurrence_for_due = (
+                        occurrence_id
+                        if index == 0
+                        else build_occurrence_id(
+                            task.schedule.type, state.schedule_revision, due_at
+                        )
+                    )
+                    run = build_run(
+                        task,
+                        trigger,
+                        task.query,
+                        due_at=due_at,
+                        occurrence_id=occurrence_for_due,
+                    )
+                    try:
+                        task, run = await self._authorize_scheduled_run(task=task, run=run)
+                    except GovernanceError as exc:
+                        # Refusing is right; doing it silently was not: the
+                        # steward's schedules stopped for hours with no trace.
+                        reason = f"Paused when due at {due_at.isoformat()}: {exc}"
+                        if "policy snapshot" in str(exc):
+                            # How to go on, not only why (the 0.5.0rc5 gate:
+                            # the only way out seemed to be deleting the task).
+                            reason += (
+                                f" goals.resume({task.metadata[GOAL_KEY]!r}) has it go on under "
+                                "the current policy."
+                                if GOAL_KEY in task.metadata
+                                else " Register the task again with replace=True to bind it "
+                                "to the current policy."
+                            )
+                        await self.attendant.about_pause(task.agent_id, task.task_id, reason)
+                        await self.task_store.set_schedule_paused(task.task_id, True, reason=reason)
+                        logger.warning(f"Background task {task.task_id!r} schedule paused. {reason}")
+                        raise
+                    existing_run_ids = {
+                        item.run_id for item in await self.task_store.list_runs(task.task_id)
+                    }
+                    next_due_at = (
+                        occurrences[index + 1]
+                        if index + 1 < len(occurrences)
+                        else final_next_due_at
+                    )
+                    created = await self.task_store.dispatch_scheduled_run(
+                        run,
+                        task.overlap_policy,
+                        state.schedule_revision,
+                        next_due_at,
+                    )
+                    dispatched_any = True
+                    remaining -= 1
+                    if created.run_id in existing_run_ids:
+                        continue
+                    await self.emit_run("background_task_scheduled", created)
+                    await self.emit_run(
+                        "background_run_skipped"
+                        if created.status == RunStatus.SKIPPED
+                        else "background_run_queued",
+                        created,
+                    )
+            except TaskBusyError as exc:
+                # The others don't wait for this one.
+                logger.warning(f"Background task {task.task_id!r} is due, and waits for the next look: {exc}")
         return dispatched_any
 
     async def _authorize_scheduled_run(

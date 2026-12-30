@@ -159,6 +159,11 @@ class GoalRejectRequest(GoalActRequest):
     note: str = Field(..., min_length=1, description="Why. The agent works from it")
 
 
+class GoalSettleRequest(GoalActRequest):
+    call_id: str = Field(..., min_length=1, description="The `tool_call_id` of a call in the goal's `lost`")
+    happened: bool = Field(..., description="Whether it took effect")
+
+
 class GoalStopRequest(GoalActRequest):
     reason: str | None = Field(default=None, description="Kept on the goal")
 

@@ -23,7 +23,8 @@ works as it did. What changes for an app that upgrades is in
   (`creates_goals=`), with limits.
 - **An agent chooses when it wakes next**, within the limits of its goal.
 - **[Runs that remember the one before](/docs/core-concepts/background-agents#runs-that-remember-the-one-before).** A
-  wake-up note, and a person is asked before a later run repeats a call that a crash cut off. Always on for goals;
+  wake-up note, which lists what was done and not recorded, and a person is asked before a later run repeats a call
+  that a crash cut off. A deploy in the middle of a run costs no more than a crash. Always on for goals;
   `remember_between_runs=True` for a task.
 - **[One stop](/docs/core-concepts/background-agents#stop-an-agent)** for a goal with every goal under it, or for everything an
   agent does. It outlives a restart, and the agent can't undo it.
@@ -32,10 +33,14 @@ works as it did. What changes for an app that upgrades is in
 - **[`send_message`](/docs/core-concepts/background-agents#send-the-agent-a-message)** reaches an agent that is asleep, busy or
   waiting, once.
 - **[`pause_after_failures`](/docs/core-concepts/background-agents#pause-a-task-that-keeps-failing).** A schedule that keeps
-  failing pauses and says why. Three in a row for goals; tasks opt in.
+  failing pauses and says why. Three in a row for goals; tasks opt in. A run in which every tool call ended in an
+  error counts too, although the agent finished it.
 - **[A session belongs to a user](/docs/core-concepts/memory#whose-conversation-it-is)** (`user_id=`), who can have many. Tools
   read who is asking with `run_context()`. With [`OmniServe(identify=)`](/docs/how-to-guides/omniserve#who-is-asking) your app
   says who sent a request, and a person reaches only what is theirs. The runtime keeps no profile of anybody.
+- **[`goals.settle_call`](/docs/core-concepts/goals#once-you-know-what-happened)** says what came of a call that was cut off,
+  and takes back a no. `uncertain_repeat="ask_always"` leaves nothing to a guess.
+- **A goal keeps the latest 200 notes of its agent.** Each run is shown the latest, and can look in the others by a word.
 - `run_history_days` and `workers` on `BackgroundAgentManager`.
 
 ### Changed
@@ -56,6 +61,40 @@ works as it did. What changes for an app that upgrades is in
   arguments. One that looks like the lost call in other words is asked about again. That comparison is a guess: a
   [`check`](/docs/core-concepts/durable-runs#let-the-tool-answer) on the tool looks up what happened.
 - **A background run that your code continues with `agent.resume` ends for the manager too.** It read as waiting for good.
+- **A worker that dies just after its agent has finished, or asked a person, no longer fails the run.** The answer, or the
+  question, is kept.
+- **A run that your code continues keeps its retries.** A model error or a deadline in your `agent.resume` ended it for good.
+- **`queue_next` waits for a run that your code goes on with.** The next one could start beside it.
+- **A worker that was frozen goes on with its run.** A laptop that slept for longer than the lease failed its own run for
+  good when it woke, if no other worker was there.
+- **Nothing is resumed after a cancel.** A run that had passed its deadline could still go on with `agent.resume` after
+  `cancel_run`.
+- **A process no longer keeps the events of every run it ever made.** One that woke an agent every minute grew by some
+  11 MB a day. The latest 1,000 runs that ended stay in memory, and older ones are read from their files. A task with
+  `write_events_jsonl: False` has no files, so only those 1,000 are left.
+- **A schedule and a `run_now` in the same moment start one run, not two,** with `skip_if_running` or `cancel_previous`
+  on PostgreSQL and MongoDB. Each had missed the other, and two workers did the same work side by side. An event that
+  reaches two servers in the same moment makes one run as well.
+- **One failed query of the task store no longer ends a run.** On MongoDB, one that failed at the wrong moment no longer
+  stops a schedule for good.
+- **A run that the agent finished just at its deadline is not done again.** The deadline could pass between its last write and
+  its answer. The retry then started the finished run from its first step. One that had failed just then, after a call that
+  changed something, was started over too.
+- **A run that was put back to go on from its record is not started over,** after a person's answer, a deadline or a deploy. It
+  was when its next try failed or passed the deadline before the first step, or when a server with another memory store took it.
+- **A wake-up doesn't begin while it can't read what earlier ones did.** It waits up to 10 seconds, and then fails. A
+  dropped connection to the task store no longer fails the tool call that came just then.
+- **A run of a killed worker whose record is damaged no longer holds its task for good.** It fails and says so. While the whole memory store is
+  away, runs wait for it.
+- **A server that freezes in the middle of a write to PostgreSQL no longer stops the others.** They pass over that task or
+  run after a second.
+- **An agent that is cancelled from inside its own work fails that run, and the worker goes on.** A helper task that a tool or a model
+  client cancelled could end the worker, and nothing ran in that process again.
+- **A tool's `check` that never comes back no longer uses up the threads that everything else in the process shares.**
+- **A call that a person approved with changed arguments** and that was then cut off is shown with those arguments, and its tool's
+  `check` is asked about them.
+- **Servers that start in the same moment all start.** On PostgreSQL, the second one to save a new agent or task failed.
+- **Redis memory works from a second event loop.** A program that called `asyncio.run` twice got "Event loop is closed".
 - **A budget top-up reaches a sub-agent that has a memory store of its own,** and the sub-agents under it.
 
 </Update>

@@ -381,12 +381,12 @@ async def test_a_run_is_shown_the_record_and_a_short_window_of_the_conversation(
     agent, manager = await _setup(*turns, start=False)
     await manager.goals.create("g", outcome="x")
     for number in range(12):
-        await manager.goals.note_progress("g", f"note {number}")
+        await manager.goals.note_progress("g", f"note {number}. {'x' * 500}")
         await manager.run_now("goal.g", wait=True, timeout_seconds=10)
     last = agent.llm_connection.calls[-1]
     assert len(last) <= goals_module.HISTORY_MESSAGES + 3
     text = str(last[-2])  # the request; the answer was added after it
-    assert "note 11" in text and "note 1\\n" not in text
+    assert "note 11." in text and "note 1." not in text
 
 
 @pytest.mark.asyncio

@@ -121,6 +121,38 @@ would. It took 83 lines of code of its own to carry one small goal safely throug
     never keeps the others. Files that the agent made are its work, and stay.
 40. **A no about a lost call lasts for a goal, and for one run of a plain task.** A recurring task
     does the same work again on purpose, and a no that lasted would end it for good.
+41. **A client's try is a try.** When `agent.resume` of a background run fails or passes the
+    deadline, the task's retry policy decides, as for a worker. It ended the run for good, where
+    0.8.2 had retried (2026-12-30).
+42. **A no can be taken back by a person, never by the agent** (`goals.settle_call`). Somebody has
+    looked and says whether the lost call happened. That also ends `ask_always`, the mode that
+    asks about every other call of the tool and guesses nothing.
+43. **A run in which no tool call worked counts as failed** for `pause_after_failures`. One success
+    clears it, so an agent that tries and finds another way is left alone.
+44. **A stopped goal that is deleted leaves a hash of its outcome**, in the work it was set in. A
+    person's stop held only as long as the record did. A person who asks to be forgotten
+    leaves nothing, and in a conversation nothing is kept.
+45. **What was done is told by the runtime, not by the agent's memory of it.** A goal's run is shown
+    every call that worked in an earlier run after that run's last saved note. An hour with faults had 9 of 15,406 actions
+    done twice: the note about them was lost to a dropped connection or a failed model, in runs that
+    also completed (2026-12-30). A later note doesn't stand for an earlier one that wasn't saved.
+46. **The outcome comes before the failures.** The checks run before a third failure stops a goal.
+47. **Only a person ends a run for good.** A worker that is frozen, loses its lease or shuts down
+    leaves the record `interrupted`. For a plain task `shutdown` still fails the run, as documented
+    since 0.8: its retry policy decides.
+48. **Saying what came of a lost call is an approval**, and over HTTP needs `can_approve`.
+49. **One run at a time is the store's to keep.** The look for another active run and the write of
+    the new one are one step: a row lock in SQL, a short hold on the task in MongoDB, a script in
+    Redis. An hour with faults had 4 of 8,687 actions done twice, all by a schedule and a message
+    that each queued a run within 5 ms (2026-12-30). Neither hold lasts. A server that freezes
+    with a task in its hands costs the others a second each time it is that task's turn on
+    PostgreSQL, and 5 seconds in all on MongoDB.
+50. **An app's functions get threads of their own, and whatever they raise is an ordinary error.**
+    A goal's check that hangs is not called again for that goal until it is back. A plain tool that
+    hangs still uses the shared pool, as in 0.8: a tool needs a timeout of its own.
+51. **What isn't shown is said.** A run is shown the latest notes, is told how many older ones there
+    are, and can look in them (`goal_status(notes=)`). In a trial with one invitation a wake-up, the
+    first ones were gone from view after ten, without a word, and went out again (2026-12-30).
 
 ## What a crash can leave, and what puts it right
 
@@ -131,6 +163,18 @@ would. It took 83 lines of code of its own to carry one small goal safely throug
 | after some of the goals under one were resumed | the next resume brings back the rest |
 | after the goal is saved, before its schedule is moved up | it wakes at its first regular check |
 | during a run | the run is recovered from its checkpoint, as any background run |
+| during a run, frozen or shut down and not killed | the same, by the next worker or by itself once it wakes |
+| shut down between taking a run and its agent's first step | it goes back to the queue as it was, with the answer a person gave. A client may finish it there |
+| shut down, and the next server has another memory | the run fails and says why, also with retries left: from the first step it would repeat what it did |
+| killed between taking a run and its agent's first step | that run fails, and the next wake-up does the work: a missing record could also mean another server's memory |
+| after a call worked, before the agent recorded it | the next run is told of the call |
+| after the agent has finished, or asked, before the run says so | the run is finished with that answer, or waits with that question |
+| the deadline passes, or a worker shuts down, just after the agent has finished or asked | the same: the agent's record decides, not the attempt |
+| the same, but the agent's class is the app's and does something after ours | the app's error or deadline counts: the run fails, or is retried if it had changed nothing |
+| the record of an earlier run can't be read when a run starts | the run waits, and fails after 10 seconds; without it, the wake-up note could miss something that was done |
+| the record can't be read when a run is tried again | the try waits, and fails after 10 seconds; it doesn't begin |
+| an attempt fails before its first step | the run goes back to the queue with what it waited for |
+| the memory can't be read when a run is taken back | the run waits for it. If only this run's record can't be read, the run fails and says so |
 | after a run, before its goal is brought up to date | the next run reads the same record and runs the checks first |
 | after a goal ends, before its schedule is paused | the next run sees that the goal is over, does not run, and pauses the schedule |
 | after a stop is saved, before the runs are cancelled | a run is recovered, sees the stop when it is claimed, and does not run |

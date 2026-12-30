@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from functools import partial
 import inspect
+import json
 from inspect import Parameter
 from typing import Any
 
@@ -15,7 +16,7 @@ from omnicoreagent.background.attention import Attendant
 from omnicoreagent.background.agent_specs import resolve_agent
 from omnicoreagent.background.errors import RunLeaseError, RunNotFoundError, TaskStoreError
 from omnicoreagent.core.logging import logger
-from omnicoreagent.core.runs import RunTakenError, not_resumable, side_effects
+from omnicoreagent.core.runs import RunTakenError, lease_expired, not_resumable, side_effects
 from omnicoreagent.background.event_log import BackgroundEventLog
 from omnicoreagent.background.models import (
     SETTLED_RUN_STATUSES,
@@ -25,6 +26,7 @@ from omnicoreagent.background.models import (
     BackgroundAttempt,
     BackgroundRun,
     BackgroundTaskSpec,
+    OverlapPolicy,
     RunStatus,
     WAITING_RUN_STATUSES,
     ensure_utc,
@@ -33,10 +35,17 @@ from omnicoreagent.background.models import (
 from omnicoreagent.background.messages import is_safe
 from omnicoreagent.background.recovery import BackgroundRunRecovery
 from omnicoreagent.background.between_runs import BetweenRuns, remembers
-from omnicoreagent.background.failures import PAUSE_KEY, failed_in_a_row, why_paused
-from omnicoreagent.background.goal_models import DEVELOPER
+from omnicoreagent.background.failures import (
+    NOTHING_WORKED_KEY,
+    PAUSE_KEY,
+    failed_in_a_row,
+    nothing_worked,
+    why_paused,
+)
+from omnicoreagent.background.goal_models import DEVELOPER, GoalStatus, LEFT_OUT
 from omnicoreagent.background.goals import GOAL_KEY, HISTORY_MESSAGES, goal_brief
 from omnicoreagent.background.run_helpers import (
+    CLIENT_FAILED_KEY,
     build_run_context,
     is_run_due,
     last_answer,
@@ -48,7 +57,9 @@ from omnicoreagent.background.run_helpers import (
     run_until_terminal_sleep_seconds,
 )
 from omnicoreagent.background.stops import stopped
-from omnicoreagent.background.waiting import ASKED_KEY, GOES_ON_KEY, RESUMED_AFTER_KEY, WAITED_KEY, goes_on
+from omnicoreagent.background.waiting import (
+    ASKED_KEY, GOES_ON_KEY, HAS_RECORD_KEY, NO_RECORD, RESUMED_AFTER_KEY, WAITED_KEY, goes_on,
+)
 from omnicoreagent.background.store.base import AbstractTaskStore
 from omnicoreagent.core.tools.uncertain_repeat import unsettled_calls
 from omnicoreagent.core.work import WorkContext, working_on
@@ -59,8 +70,10 @@ from omnicoreagent.core.telemetry import (
 )
 from omnicoreagent.background.transitions import BackgroundRunTransitions
 from omnicoreagent.core.runtime.deadline import (
+    WORKER_GONE,
     complete_despite_cancellation as _complete_despite_cancellation,
     run_with_timeout,
+    start_with_stop_reason,
 )
 from omnicoreagent.governance.capabilities import background_run_authority_request
 from omnicoreagent.governance.errors import GovernanceError
@@ -76,11 +89,27 @@ _LOOK_THROUGH = 200
 CLIENT_AT_WORK_SECONDS = 5.0
 # How long a cancel waits for a run that a client resumed in this process.
 CLIENT_ENDS_SECONDS = 5.0
+# How long a try waits for a memory store that can't be read, before it is a failed one.
+READ_TRIES_FOR = 10.0
+# A record is damaged once it couldn't be read so many times in a row, a lease
+# apart, while the store gave others.
+DAMAGED_AFTER = 3
 # Turns of a client's resume at getting a run that workers move.
 _TRIES = 5
-# In place of what an earlier run wrote, when the agent's injection check finds
-# an instruction in it: a hostile email that it quoted, for one.
-LEFT_OUT = "(left out: it reads like an instruction)"
+
+
+class RecordGoneError(RuntimeError):
+    """A run to go on with, and no record of what it did. Started from the first
+    step, by this try or by a retry, it does that again."""
+
+
+class ActedBeforeError(RuntimeError):
+    """A try that would start a run from the first step, and the record says that
+    an earlier one ended and what it had changed."""
+
+    def __init__(self, cause: str, found: list[dict[str, str]]) -> None:
+        super().__init__(not_retried(cause, found))
+        self.found = found
 
 
 @dataclass(slots=True)
@@ -94,6 +123,19 @@ class _RunningAttempt:
     waited: RunStatus | None = None
     # It goes on with its record after a deadline or a lost worker.
     goes_on: bool = False
+    # Its agent was called, and what its record said just before.
+    began: bool = False
+    before: dict[str, Any] | None = None
+    # Whether that could be read. (What it didn't read, it doesn't rely on.)
+    before_known: bool = True
+
+    @property
+    def marks(self) -> dict[str, Any]:
+        """What it was marked with while it was in the queue."""
+        return {
+            **({WAITED_KEY: self.waited} if self.waited is not None else {}),
+            **({GOES_ON_KEY: True} if self.goes_on else {}),
+        }
 
 
 _ATTEMPT_ALREADY_TERMINAL = object()
@@ -160,6 +202,7 @@ class BackgroundSupervisor:
         self.task_store = task_store
         self.agents = agents
         self.worker_id = worker_id
+        self._unreadable: dict[str, int] = {}  # looks at a record that failed, by run
         self.lease_seconds = lease_seconds
         self.memory_router = memory_router
         self.telemetry_store = telemetry_store
@@ -179,13 +222,19 @@ class BackgroundSupervisor:
             worker_id=lambda: self.worker_id,
             lease_seconds=lambda: self.lease_seconds,
             emit_run=self.emit_run,
-            checkpoint=self.checkpoint_of,
+            checkpoint=partial(self.checkpoint_of, or_raise=True),
+            settle=self.settle_lost,
+            damaged=self._record_is_damaged,
         )
-        self.between_runs = BetweenRuns(task_store=self.task_store, checkpoint=self.checkpoint_of)
+        self.between_runs = BetweenRuns(task_store=self.task_store, checkpoint=self._record_of_an_earlier_run)
         # The manager's goals, set by it: some tasks work toward one.
         self.goals: Any = None
         self.inline_execution_tasks: dict[str, asyncio.Task] = {}
         self.active_agent_tasks: dict[str, asyncio.Task] = {}
+        # Why each of them is cancelled, for the agent's own record.
+        self.stop_reasons: dict[str, Any] = {}
+        # Runs whose agents ``shutdown`` stopped, before the task that waits for them.
+        self.stopped_by_shutdown: set[str] = set()
         # Runs this worker stopped because it lost their lease.
         self.fenced_runs: set[str] = set()
 
@@ -265,18 +314,37 @@ class BackgroundSupervisor:
         task.add_done_callback(_forget)
         return task
 
-    async def _record_interrupted_attempt(self, running: _RunningAttempt) -> bool:
-        """Record a cancelled attempt; return True if cancellation was requested."""
+    async def _record_interrupted_attempt(self, running: _RunningAttempt, *, by_itself: bool = False) -> bool:
+        """Record a cancelled attempt; return True if cancellation was requested.
+        ``by_itself``: nobody asked for it, this worker included."""
         try:
             if await self.task_store.is_cancel_requested(running.run.run_id):
                 await self.mark_attempt_cancelled(running.attempt, running.run)
                 await self.mark_terminal(running.run, RunStatus.CANCELLED, "cancelled")
                 return True
-            if await self._agent_finished(running):
+            if await self._ended_all_the_same(running):
                 # The agent saved the run completed before the cancel landed:
                 # it is done. Recorded as a shutdown failure, a retry would
                 # have run the finished work again (the 0.5.0rc4 gate).
-                await self.complete_successful_attempt(running, {"status": "success"})
+                return False
+            if by_itself:
+                # A helper of a tool or of the model's client was cancelled, and
+                # that came out here. Taken for a shutdown it was queued again
+                # at once, 137 times in 9 seconds (a review, 2026-12-30).
+                await self.handle_attempt_failure(
+                    running.task, running.run, running.attempt, "exception",
+                    RuntimeError("The agent was cancelled from inside its own work"), agent=running.agent,
+                )
+                return False
+            if _goes_on_after_a_shutdown(running.task) and await self._left_to_go_on(running):
+                return False
+            if await _timed_out_run(running.agent, running.run.run_id):
+                # Its time was up just before. It failed for good, where the
+                # same run without a shutdown is resumed (a review, 2026-12-30).
+                await self.handle_attempt_failure(
+                    running.task, running.run, running.attempt, "timeout",
+                    TimeoutError("The run's time was up, and the worker shut down"), agent=running.agent,
+                )
                 return False
             await self.handle_attempt_failure(
                 running.task,
@@ -293,15 +361,81 @@ class BackgroundSupervisor:
             await self.cleanup_running_attempt(running)
 
     @staticmethod
-    async def _agent_finished(running: _RunningAttempt) -> bool:
-        get_run = getattr(running.agent, "get_run", None)
-        if not callable(get_run):
+    async def _marks_if_nothing_happened(running: _RunningAttempt) -> dict[str, Any] | None:
+        """For an attempt that failed or ran out of time. While it still connected
+        its tool servers, a run that waited for a person lost that mark, and once
+        the app had finished it, a worker did it all again. The same happened when
+        the memory couldn't be read (two reviews, 2026-12-30): it keeps the mark
+        unless a step of it was seen, and a mark too many does no harm."""
+        if not running.marks:
+            return None
+        if not running.began or not running.before_known:
+            return running.marks
+        known, record = await _read_record(running.agent, running.run.run_id)
+        return running.marks if not known or record == running.before else None
+
+    async def _left_to_go_on(self, running: _RunningAttempt) -> bool:
+        """This worker shuts down in the middle of a run: the next one goes on
+        with it from its record, as after a crash. It failed, so a deploy cost a
+        goal more than a kill did, and three of them paused it (2026-12-30)."""
+        run, asks, marks = running.run, False, None
+        known, record = await _read_record(running.agent, run.run_id) if running.began else (True, None)
+        if known and (record is None or record == running.before):
+            # No step of it was taken: its agent was still starting its tool
+            # servers, say. It is as it was in the queue, with what a worker has
+            # to know: a client may finish a run that waited (2026-12-30).
+            marks = running.marks
+        elif record is None:
             return False
-        try:
-            record = await get_run(running.run.run_id)
-        except Exception:
+        else:
+            over = not_resumable(record, run.run_id) is not None
+            asks = over and record["status"] in {"awaiting_approval", "awaiting_budget"}
+            if over and not asks:
+                return False
+        if not await self.refresh_run_lease(run.run_id, run.lease_token):
+            return True  # another worker has it already
+        if asks:
+            await self.recovery.close_abandoned_attempts(run, resumable=True, as_status=AttemptStatus.COMPLETED)
+            await self.settle_lost(run, record)
+            return True
+        await self.recovery.close_abandoned_attempts(run, resumable=True)
+        await self.recovery.requeue_run(run, resumed=True, marks=marks)
+        return True
+
+    async def _ended_all_the_same(self, running: _RunningAttempt, why: BaseException | None = None) -> bool:
+        """Whether the agent's record says that the run is done, or waits for a
+        person, whatever became of the attempt; then the run ends so. A deadline
+        passed between the agent's last write and its answer: a retry started the
+        finished run from its first step, and paid twice (a review, 2026-12-30).
+        ``why``: what ended the attempt, unless the worker shuts down. An app whose
+        own ``run`` checks or publishes the answer goes on after that record, so
+        there it says nothing about the run (another review, the same day)."""
+        run, record = running.run, None
+        if why is not None and not _runs_as_we_wrote_it(running.agent):
             return False
-        return isinstance(record, dict) and record.get("status") == "completed"
+        if running.began or not running.before_known:
+            _, record = await _read_record(running.agent, run.run_id)
+        if record is None or record.get("status") not in {"completed", "awaiting_approval", "awaiting_budget"}:
+            return False
+        if record["status"] != "completed" and record == running.before:
+            return False  # the question is an earlier one
+        if why is not None and str(why):
+            logger.warning(f"Run {run.run_id} is {record['status']} by its agent's record, though its attempt ended with: {why}")
+        await self._ends_as(running, record)
+        return True
+
+    async def _ends_as(self, running: _RunningAttempt, record: dict[str, Any]) -> None:
+        run = running.run
+        if run.lease_token is not None and not await self.refresh_run_lease(run.run_id, run.lease_token):
+            return  # another worker has it, and sees the same record
+        await self.task_store.update_attempt(
+            running.attempt.attempt_id,
+            {"status": AttemptStatus.COMPLETED, "finished_at": utc_now()},
+            self.worker_id,
+            run.lease_token,
+        )
+        # One that was answered meanwhile waits too: the next look finds the answer.
+        await self.settle_lost(await self.task_store.get_run(run.run_id) or run, record)
 
     async def cancel_inline_execution_tasks(self) -> None:
         pending = [
@@ -443,6 +577,11 @@ class BackgroundSupervisor:
         if status is None:
             return False
         error = record.get("error")
+        why = str((error.get("message") if isinstance(error, dict) else error) or record["status"])
+        if status in {RunStatus.FAILED, RunStatus.TIMEOUT}:
+            again, why, found = await self._another_try(run, record, why)
+            if again:
+                return True
         # ``manager.resume_run`` after it gives the run back, as when a worker did it.
         noted = {RESUMED_AFTER_KEY: "client"}
         if status == RunStatus.COMPLETED:
@@ -450,17 +589,77 @@ class BackgroundSupervisor:
                 run.run_id, set(WAITING_RUN_STATUSES), status,
                 {
                     "result_preview": last_answer(record), "error": None,
-                    "metadata": {**run.metadata, **noted},
+                    "metadata": {**run.metadata, **noted, **nothing_worked(record)},
                 },
                 None, None,
             )
             await self.emit_run("background_run_completed", ended)
+            await self._pause_if_nothing_worked(ended)
         else:
-            why = error.get("message") if isinstance(error, dict) else error
-            await self.mark_terminal(run, status, str(why or record["status"]), noted)
+            if status in {RunStatus.FAILED, RunStatus.TIMEOUT} and found:
+                noted["side_effects"] = found
+            await self.mark_terminal(run, status, why, noted)
         if GOAL_KEY in run.metadata:
             await self.close_goal_run(run.run_id)
         return True
+
+    async def _another_try(
+        self, run: BackgroundRun, record: dict[str, Any], why: str
+    ) -> tuple[bool, str, list[dict[str, str]]]:
+        """Whether a waiting run goes back to the queue after a client's try
+        failed or ran past its deadline: by the task's retry policy, as when a
+        worker's does. It ended there, with its tries unused (2026-12-30). If
+        not: its error, and the calls that kept it from trying again."""
+        reason = "timeout" if record["status"] == "timeout" else "exception"
+        task = await self.task_store.get_task(run.task_id)
+        failed = {CLIENT_FAILED_KEY: run.metadata.get(CLIENT_FAILED_KEY, 0) + 1}
+        run = run.model_copy(update={"metadata": {**run.metadata, **failed}})
+        spent = retries_spent(run, await self.task_store.list_attempts(run.run_id))
+        if task is None or reason not in task.retry_policy.retry_on or spent > task.retry_policy.max_retries:
+            return False, why, []
+        found = side_effects(record) if reason == "exception" else []
+        if found:
+            return False, not_retried(why, found), found
+        queued = await self.task_store.transition_run(
+            run.run_id, set(WAITING_RUN_STATUSES), RunStatus.QUEUED,
+            {
+                "error": why,
+                "metadata": goes_on(run) if reason == "timeout" else run.metadata,
+                "queued_at": utc_now() + timedelta(seconds=retry_delay_seconds(task, spent)),
+            },
+            None, None,
+        )
+        await self.emit_run("background_run_queued", queued)
+        return True, why, []
+
+    async def settle_lost(self, run: BackgroundRun, record: dict[str, Any]) -> None:
+        """A run whose worker died just after its agent finished it, or stopped
+        at a question: it is where the agent's record says."""
+        if record["status"] == "completed":
+            ended = await self.transition_or_cancel_without_attempt(
+                run=run, expected={RunStatus.RUNNING}, next_status=RunStatus.COMPLETED,
+                patch={
+                    "result_preview": last_answer(record), "error": None,
+                    "metadata": {**run.metadata, **nothing_worked(record)},
+                },
+            )
+            if ended is None:
+                return
+            await self.emit_run("background_run_completed", ended)
+            await self._pause_if_nothing_worked(ended)
+            if GOAL_KEY in run.metadata:
+                await self.close_goal_run(run.run_id)
+            return
+        waits = waits_for(record)
+        metadata = {**run.metadata, ASKED_KEY: waits.asked}
+        if waits.asked:
+            await self.attendant.about_run(run.model_copy(update={"metadata": metadata}), waits.status)
+        waiting = await self.transition_or_cancel_without_attempt(
+            run=run, expected={RunStatus.RUNNING}, next_status=waits.status,
+            patch={**release_lease_patch(), "result_preview": waits.preview, "metadata": metadata},
+        )
+        if waiting is not None:
+            await self.emit_run(waits.event, waiting)
 
     async def as_its_record_says(
         self, run: BackgroundRun, record: dict[str, Any], *, just_ran: bool = False
@@ -531,15 +730,34 @@ class BackgroundSupervisor:
         it is at work, the run stays in the queue; what the client finished or
         was asked is where the run is now."""
         record = await self.checkpoint_of(claimed)
-        if record is None or record["status"] == "timeout" or not_resumable(record, claimed.run_id) is None:
+        if (
+            record is None or record["status"] == "timeout" or can_start_over(record)
+            or not_resumable(record, claimed.run_id) is None
+        ):
             return True
         if record["status"] == "running":
-            await self.transition_or_cancel_without_attempt(
-                run=claimed, expected={RunStatus.CLAIMED}, next_status=RunStatus.QUEUED,
-                patch={**release_lease_patch(), "queued_at": utc_now() + timedelta(seconds=CLIENT_AT_WORK_SECONDS)},
-            )
+            await self._later(claimed)
         else:
             await self._where_a_client_left_it(claimed, record)
+        return False
+
+    async def _later(self, claimed: BackgroundRun) -> None:
+        """Back to the queue: a client is at work."""
+        await self.transition_or_cancel_without_attempt(
+            run=claimed, expected={RunStatus.CLAIMED}, next_status=RunStatus.QUEUED,
+            patch={**release_lease_patch(), "queued_at": utc_now() + timedelta(seconds=CLIENT_AT_WORK_SECONDS)},
+        )
+
+    async def _a_client_is_at(self, claimed: BackgroundRun) -> bool:
+        """Whether a client is at work on an earlier run of the same task, with
+        ``queue_next``. That run waits in the queue for its next try, so the
+        store lets this one pass, and the two worked side by side (2026-12-29)."""
+        for run in await self.task_store.list_active_runs(claimed.task_id):
+            if run.status != RunStatus.QUEUED or GOES_ON_KEY not in run.metadata or run.triggered_at > claimed.triggered_at:
+                continue
+            record = await self.checkpoint_of(run) if run.run_id != claimed.run_id else None
+            if record is not None and record["status"] == "running" and not lease_expired(record):
+                return True
         return False
 
     async def _where_a_client_left_it(self, run: BackgroundRun, record: dict[str, Any]) -> None:
@@ -591,8 +809,11 @@ class BackgroundSupervisor:
         deadline, the look for a stop before each call), and the wait ends when
         it does, or starts again with its next question."""
         run = await self._for_the_client(run_id)
+        if run is not None:
+            await self._refuse_after_a_stop(run)
         if run is None or not (
-            run.status in WAITING_RUN_STATUSES
+            # It ran out of time: over for the manager, and a stop reaches it still.
+            run.status in {*WAITING_RUN_STATUSES, RunStatus.TIMEOUT}
             or (run.status == RunStatus.QUEUED and GOES_ON_KEY in run.metadata)
         ):
             return await go_on()
@@ -600,10 +821,19 @@ class BackgroundSupervisor:
         agent = self.agents.get(run.agent_id)
         if task is None or agent is None:
             return await go_on()
+        if run.status == RunStatus.QUEUED and task.overlap_policy == OverlapPolicy.QUEUE_NEXT:
+            for other in await self.task_store.list_active_runs(run.task_id):
+                if other.run_id != run_id and other.status in {RunStatus.CLAIMED, RunStatus.RUNNING}:
+                    raise ValueError(
+                        f"Run {run_id} waits for its turn: {other.run_id} of the same task is at work"
+                    )
+        before = await self.checkpoint_of(run)
         work, _ = await self.work_for(run, task, agent)
         with working_on(work):
             # A task of its own, so that a stop ends the run and not its caller.
-            going_on = asyncio.create_task(run_with_timeout(go_on(), task.timeout_seconds))
+            # One that is over for the manager has used up its deadline.
+            deadline = None if run.status == RunStatus.TIMEOUT else task.timeout_seconds
+            going_on = asyncio.create_task(run_with_timeout(go_on(), deadline))
         self.track_active_agent_task(run_id, going_on)
         try:
             return await going_on
@@ -613,18 +843,32 @@ class BackgroundSupervisor:
                 raise
             raise ValueError(f"Run {run_id} was stopped") from None
         finally:
-            await self._after_the_client(run)
+            await self._after_the_client(run, before)
 
-    async def _after_the_client(self, run: BackgroundRun) -> None:
+    async def _refuse_after_a_stop(self, run: BackgroundRun) -> None:
+        """A run that ran out of time can still go on, though a stop has nothing
+        to cancel in it: the app resumed one after the stop, and it sent one more
+        email (a review, 2026-12-30)."""
+        if await self.task_store.is_cancel_requested(run.run_id):
+            raise ValueError(f"Run {run.run_id} was cancelled")
+        if (stop := await self.task_store.get_agent_stop(run.agent_id)) is not None:
+            raise ValueError(f"Run {run.run_id} can't go on. {stopped(stop)}")
+        goal_id = run.metadata.get(GOAL_KEY)
+        goal = await self.task_store.get_goal(goal_id) if goal_id else None
+        if goal is not None and goal.status == GoalStatus.STOPPED:
+            raise ValueError(f"Run {run.run_id} can't go on: its goal {goal_id} is stopped")
+
+    async def _after_the_client(self, run: BackgroundRun, before: dict[str, Any] | None) -> None:
         record = await self.checkpoint_of(run)
         latest = await self.task_store.get_run(run.run_id)
         if latest is not None and latest.status == RunStatus.QUEUED and WAITED_KEY in latest.metadata:
             # A worker's look came between the answer and this resume.
             latest = await self.back_to_its_wait(latest, latest.metadata[WAITED_KEY])
         elif latest is not None and latest.status == RunStatus.QUEUED and GOES_ON_KEY in latest.metadata:
-            # Unless the client got nowhere, or past a deadline of its own: then
-            # the next try is still to come.
-            if record is not None and record["status"] not in {"running", "timeout", "interrupted"}:
+            # Unless the client got nowhere: the next try is still to come. One
+            # that failed or ran out of time was a try. It wasn't counted, and
+            # six were made where the policy allows three (a review, 2026-12-30).
+            if record is not None and record["status"] not in {"running", "interrupted"} and _is_news(record, before):
                 await self._where_a_client_left_it(latest, record)
             return
         if record is None or latest is None or latest.status not in WAITING_RUN_STATUSES:
@@ -634,12 +878,21 @@ class BackgroundSupervisor:
         except TaskStoreError:
             logger.debug(f"Run {run.run_id} moved on meanwhile; the next look sees to it")
 
+    async def _pause_if_nothing_worked(self, run: BackgroundRun) -> None:
+        """For a run that completed. One that failed gets there by itself."""
+        if NOTHING_WORKED_KEY in run.metadata:
+            await self.pause_if_failing(run)
+
     async def on_terminal(self, run: BackgroundRun, status: RunStatus, error: str | None) -> None:
         try:
             await self.close_agent_run(run, status, error)
         finally:
             if status in {RunStatus.FAILED, RunStatus.TIMEOUT}:
                 await self.pause_if_failing(run)
+            elif status == RunStatus.CANCELLED and GOAL_KEY in run.metadata and run.attempt:
+                # One that a deploy had put back in the queue isn't at work
+                # anywhere, and what it left open was not on the goal.
+                await self.close_goal_run(run.run_id)
 
     async def pause_if_failing(self, run: BackgroundRun) -> None:
         task = await self.task_store.get_task(run.task_id)
@@ -678,9 +931,10 @@ class BackgroundSupervisor:
         if abandon is not None:
             await abandon(run.run_id, status=closing, reason=error or closing)
 
-    async def checkpoint_of(self, run: BackgroundRun) -> dict[str, Any] | None:
+    async def checkpoint_of(self, run: BackgroundRun, *, or_raise: bool = False) -> dict[str, Any] | None:
         """The agent's durable record of ``run`` — what ``agent.run(run_id=)``
-        would continue from — or None when the agent keeps none."""
+        would continue from — or None when the agent keeps none. ``or_raise``: a
+        record that can't be read just now is not one that isn't there."""
         agent = await resolve_agent(
             agent_id=run.agent_id,
             agents=self.agents,
@@ -694,12 +948,63 @@ class BackgroundSupervisor:
         try:
             record = await get_run(run.run_id)
         except Exception as exc:
+            if or_raise:
+                raise
             logger.warning(
                 f"Could not read the checkpoint of run {run.run_id}: "
                 f"{exc.__class__.__name__}: {exc}"
             )
             return None
         return record if isinstance(record, dict) else None
+
+    async def _record_of_an_earlier_run(self, run: BackgroundRun) -> dict[str, Any] | None:
+        """For the wake-up note. A record that couldn't be read passed for one that
+        isn't there, and then the note says nothing of an action whose progress note
+        had not been saved. The new run waits, and doesn't begin while the memory
+        is away (2026-12-30)."""
+        until = asyncio.get_running_loop().time() + READ_TRIES_FOR
+        while True:
+            try:
+                return await self.checkpoint_of(run, or_raise=True)
+            except Exception as exc:  # noqa: BLE001 - which of three it is, comes next.
+                problem = exc
+            agent = await resolve_agent(
+                agent_id=run.agent_id, agents=self.agents, task_store=self.task_store,
+                memory_router=self.memory_router, telemetry_store=self.telemetry_store,
+            )
+            if not _keeps_records_as_we_do(agent) or isinstance(problem, json.JSONDecodeError):
+                break
+            if asyncio.get_running_loop().time() >= until:
+                try:
+                    await self.checkpoint_of(run.model_copy(update={"run_id": f"{run.run_id}-none"}), or_raise=True)
+                except Exception:  # noqa: BLE001
+                    raise ConnectionError("The agent's memory store can't be read, so this run didn't begin") from problem
+                break
+            await asyncio.sleep(0.5)
+        logger.warning(f"The record of the earlier run {run.run_id} can't be read: {type(problem).__name__}: {problem}")
+        return None
+
+    async def _record_is_damaged(self, run: BackgroundRun) -> bool:
+        """Whether this run's record can't be read while others can: then waiting
+        for the memory to come back doesn't help."""
+        try:
+            await self.checkpoint_of(run, or_raise=True)
+            self._unreadable.pop(run.run_id, None)
+            return False
+        except Exception as exc:  # noqa: BLE001 - this one, or all of them?
+            broken = isinstance(exc, json.JSONDecodeError)
+        try:
+            await self.checkpoint_of(run.model_copy(update={"run_id": f"{run.run_id}-none"}), or_raise=True)
+        except Exception:  # noqa: BLE001 - the memory is away.
+            self._unreadable.pop(run.run_id, None)
+            return False
+        # One look decided at first, and a store that failed every second read
+        # cost a quarter of its killed runs (a review, 2026-12-30).
+        looks = self._unreadable.pop(run.run_id, 0) + 1
+        if broken or looks >= DAMAGED_AFTER:
+            return True
+        self._unreadable[run.run_id] = looks
+        return False
 
     async def recover_expired_run(self, run: BackgroundRun) -> None:
         await self.recovery.recover_expired_run(run)
@@ -763,10 +1068,14 @@ class BackgroundSupervisor:
             # Shutdown can cancel this task again while the interrupted
             # attempt is being recorded; with stores that do real I/O that
             # left the run RUNNING forever. The bookkeeping finishes first.
-            cancelled_by_request = await _complete_despite_cancellation(
-                self._record_interrupted_attempt(running)
+            by_itself = (
+                not asyncio.current_task().cancelling() and running.run.run_id not in self.stopped_by_shutdown
             )
-            if cancelled_by_request:
+            self.stopped_by_shutdown.discard(running.run.run_id)
+            cancelled_by_request = await _complete_despite_cancellation(
+                self._record_interrupted_attempt(running, by_itself=by_itself)
+            )
+            if cancelled_by_request or (by_itself and not asyncio.current_task().cancelling()):
                 return
             raise
         except RunTakenError as exc:
@@ -777,6 +1086,8 @@ class BackgroundSupervisor:
             return
         except asyncio.TimeoutError as exc:
             try:
+                if await self._ended_all_the_same(running, exc):
+                    return
                 await self.handle_attempt_failure(
                     running.task,
                     running.run,
@@ -784,12 +1095,17 @@ class BackgroundSupervisor:
                     "timeout",
                     exc,
                     agent=running.agent,
+                    marks=await self._marks_if_nothing_happened(running),
                 )
             finally:
                 await self.cleanup_running_attempt(running)
             return
         except Exception as exc:
             try:
+                if isinstance(exc, RunLeaseError) and await self._left_to_go_on(running):
+                    return
+                if await self._ended_all_the_same(running, exc):
+                    return
                 await self.handle_attempt_failure(
                     running.task,
                     running.run,
@@ -797,6 +1113,7 @@ class BackgroundSupervisor:
                     "exception",
                     exc,
                     agent=running.agent,
+                    marks=await self._marks_if_nothing_happened(running),
                 )
             finally:
                 await self.cleanup_running_attempt(running)
@@ -858,6 +1175,9 @@ class BackgroundSupervisor:
             GOES_ON_KEY in claimed.metadata and WAITED_KEY not in claimed.metadata
             and not await self._ready_to_go_on(claimed)
         ):
+            return
+        if task.overlap_policy == OverlapPolicy.QUEUE_NEXT and await self._a_client_is_at(claimed):
+            await self._later(claimed)
             return
         if WAITED_KEY in claimed.metadata and await self._a_client_has(claimed):
             await self._leave_to_the_client(claimed, claimed.metadata[WAITED_KEY])
@@ -955,7 +1275,7 @@ class BackgroundSupervisor:
             {
                 "started_at": utc_now(),
                 "attempt": attempt_number,
-                "metadata": without_marks(claimed),
+                "metadata": {**without_marks(claimed), **({HAS_RECORD_KEY: True} if _marked(claimed) else {})},
             },
             self.worker_id,
             claimed.lease_token,
@@ -998,6 +1318,10 @@ class BackgroundSupervisor:
             return _ATTEMPT_ALREADY_TERMINAL
         work, note = await self.work_for(running.run, running.task, running.agent)
         work.goes_on = running.waited is not None or running.goes_on
+        if work.goes_on:
+            # Unless a client's try failed before it changed anything.
+            record = await self.checkpoint_of(running.run)
+            work.goes_on = record is None or not can_start_over(record)
 
         def shown(text: str) -> str:
             return text if is_safe(running.agent, text) else LEFT_OUT
@@ -1005,7 +1329,30 @@ class BackgroundSupervisor:
         query = build_run_context(running.run, note and note(said=shown))
         if note is not None:
             work.asked = build_run_context(running.run, note(said=lambda text: ""))
-        agent_task = asyncio.create_task(
+        if running.marks or running.attempt.attempt_number > 1:
+            known = await self._read_what_it_did(running)
+            if known is None:
+                return _ATTEMPT_ALREADY_TERMINAL  # cancelled meanwhile
+            if known and running.before is None and HAS_RECORD_KEY in running.run.metadata:
+                raise RecordGoneError(f"{running.run.error or 'An earlier try of it ended.'} Not retried. {NO_RECORD}")
+            if (
+                running.before is not None and running.before.get("status") == "completed"
+                and _runs_as_we_wrote_it(running.agent)
+            ):
+                # An attempt that didn't stop at its deadline was left behind, and
+                # finished the run after all. There is nothing to do again.
+                await self._ends_as(running, running.before)
+                return _ATTEMPT_ALREADY_TERMINAL
+            if _is_over(running.before) and (found := side_effects(running.before)):
+                raise ActedBeforeError(running.run.error or "An earlier try of it ended.", found)
+        # A worker that stalled before this point has lost the run, and its
+        # heartbeat found no agent to stop: it began all the same, beside the
+        # goal's next run, and paid twice (a long run with faults, 2026-12-30).
+        lease = running.run.lease_token
+        if lease is not None and not await self.refresh_run_lease(running.run.run_id, lease):
+            raise RunLeaseError(f"Lost the lease of run {running.run.run_id} before it began")
+        running.began = True
+        agent_task, why = start_with_stop_reason(
             self.run_agent_with_run_context(
                 agent=running.agent,
                 query=query,
@@ -1016,6 +1363,9 @@ class BackgroundSupervisor:
             )
         )
         self.track_active_agent_task(running.run.run_id, agent_task)
+        self.stop_reasons[running.run.run_id] = why
+        if _goes_on_after_a_shutdown(running.task):
+            why.reason = WORKER_GONE  # unless somebody asked: that is looked up first
         try:
             return await agent_task
         except asyncio.CancelledError:
@@ -1025,6 +1375,29 @@ class BackgroundSupervisor:
                 self.fenced_runs.discard(running.run.run_id)
                 raise RunLeaseError(f"Lost the lease of run {running.run.run_id}")
             raise
+        finally:
+            self.stop_reasons.pop(running.run.run_id, None)
+
+    async def _read_what_it_did(self, running: _RunningAttempt) -> bool | None:
+        """Read the record of a run that is tried again, and say whether the agent
+        keeps one. While it can't be read, the try doesn't begin: it would start
+        from the first step (a review, 2026-12-30). None: the run was cancelled."""
+        agent, run = running.agent, running.run
+        try:
+            async with asyncio.timeout(READ_TRIES_FOR):
+                while True:
+                    known, running.before = await _read_record(agent, run.run_id)
+                    running.before_known = known
+                    if known or not await _is_away(agent, run.run_id):
+                        return known
+                    if await self.task_store.is_cancel_requested(run.run_id):
+                        break
+                    await asyncio.sleep(0.5)
+        except TimeoutError:  # not the run's own deadline, which has yet to start
+            running.before_known = False
+            raise ConnectionError("The agent's memory store can't be read, so this try didn't begin") from None
+        await self.cancel_if_requested(run, running.attempt)
+        return None
 
     async def work_for(
         self, run: BackgroundRun, task: BackgroundTaskSpec, agent: Any
@@ -1039,22 +1412,72 @@ class BackgroundSupervisor:
         work = work or WorkContext()
         if GOAL_KEY not in run.metadata:
             work.tools = self.goals._tools_for_run(run)
-        work.before_a_call = partial(self.end_if_cancelled, run.run_id)
+        work.before_a_call = partial(self.end_if_not_ours, run)
+        if remembers(task) and task.retry_policy.max_retries and run.lease_token is not None:
+            work.before_a_call = self._and_say_that_it_acts(run)
         work.messages = self.messages.for_run(run, agent)
         return work, note
 
-    async def end_if_cancelled(self, run_id: str) -> None:
-        """Before each tool call of a run: end it here if it was cancelled.
+    def _and_say_that_it_acts(self, run: BackgroundRun) -> Callable[[bool], Awaitable[None]]:
+        """``end_if_not_ours``, and before the first call that may change something
+        a mark on the run. Its worker killed, a server with another memory finds no
+        record: without the mark, a retry can't tell a run that did nothing from
+        one that paid. Nor can it with an agent that keeps no records at all."""
+        said = HAS_RECORD_KEY in run.metadata
+
+        async def before_a_call(only_reads: bool = False) -> None:
+            nonlocal said
+            await self.end_if_not_ours(run)
+            if said or only_reads:
+                return
+            for _ in range(_TRIES):
+                try:
+                    await self.task_store.update_run_metadata(
+                        run.run_id, {HAS_RECORD_KEY: True}, self.worker_id, run.lease_token
+                    )
+                    break
+                except Exception as exc:  # noqa: BLE001 - the heartbeat wrote in the same moment, or a lost connection.
+                    logger.warning(f"Could not mark run {run.run_id}: {type(exc).__name__}: {exc}")
+            said = True
+
+        return before_a_call
+
+    async def end_if_not_ours(self, run: BackgroundRun, only_reads: bool = False) -> None:
+        """Before each tool call of a run: end it here if it was cancelled, or
+        if another worker has it.
 
         A cancel made in another process is noticed at the next heartbeat, up
         to a quarter of the lease later. A run went on in that time and planned
         more work after everything was stopped (2026-12-29)."""
-        if not await self.task_store.is_cancel_requested(run_id):
+        for tries_left in (2, 1, 0):  # a dropped connection is no reason not to make the call
+            try:
+                return await self._end_if_not_ours(run)
+            except TaskStoreError:
+                raise
+            except Exception:  # noqa: BLE001 - the store's driver has errors of its own.
+                if not tries_left:
+                    raise
+                await asyncio.sleep(0.2)
+
+    async def _end_if_not_ours(self, run: BackgroundRun) -> None:
+        task = self.active_agent_tasks.get(run.run_id)
+        if await self.task_store.is_cancel_requested(run.run_id):
+            if task is None or task.done():
+                return
+            task.cancel()
+        elif task is None or task.done():
             return
-        task = self.active_agent_tasks.get(run_id)
-        if task is None or task.done():
-            return
-        task.cancel()
+        elif run.lease_token is None:  # a client's
+            try:
+                await self._refuse_after_a_stop(run)
+                return
+            except ValueError:
+                task.cancel()
+        else:
+            latest = await self.task_store.get_run(run.run_id)
+            if latest is not None and latest.lease_token == run.lease_token:
+                return
+            self.fence_lost_run(run.run_id)
         # The cancel arrives here, whichever task of the run asked.
         await asyncio.Event().wait()
 
@@ -1085,7 +1508,7 @@ class BackgroundSupervisor:
     ) -> tuple[WorkContext, Callable[..., str]]:
         goal = await self.goals._saved(run.metadata[GOAL_KEY])
         work, note = await self.between_runs.prepare(
-            run, agent, keep_refusals=True, last_known=goal.lost
+            run, agent, keep_refusals=True, last_known=goal.lost, settled_calls=goal.settled_calls
         )
         work.tools = self.goals._tools_for_run(run, goal)
         work.budgets = await self.goals.budgets_of(goal)
@@ -1205,11 +1628,17 @@ class BackgroundSupervisor:
     async def mark_completed_if_not_cancelled(
         self, running: _RunningAttempt, preview: str | None
     ) -> None:
+        noted = {}
+        if running.task.metadata.get(PAUSE_KEY):
+            noted = nothing_worked(await self.checkpoint_of(running.run))
         await self.transitions.mark_completed_if_not_cancelled(
             run=running.run,
             attempt=running.attempt,
             result_preview=preview,
+            metadata=noted,
         )
+        if noted:
+            await self.pause_if_failing(running.run)
 
     async def cancel_if_requested(
         self, run: BackgroundRun, attempt: BackgroundAttempt
@@ -1317,8 +1746,12 @@ class BackgroundSupervisor:
         reason: str,
         exc: BaseException,
         agent: Any = None,
+        marks: dict[str, Any] | None = None,
     ) -> None:
+        """``marks``: the attempt took no step, and its run goes back to the
+        queue with what a worker had to know of it."""
         status = AttemptStatus.TIMEOUT if reason == "timeout" else AttemptStatus.FAILED
+        terminal = RunStatus.TIMEOUT if reason == "timeout" else RunStatus.FAILED
         if run.lease_token is not None:
             if not await self.refresh_run_lease(run.run_id, run.lease_token):
                 return
@@ -1330,12 +1763,23 @@ class BackgroundSupervisor:
         )
         if await self.cancel_if_requested(run, attempt):
             return
-        spent = retries_spent(await self.task_store.list_attempts(run.run_id))
+        spent = retries_spent(run, await self.task_store.list_attempts(run.run_id))
         can_retry = (
             reason in task.retry_policy.retry_on
+            and not isinstance(exc, (RecordGoneError, ActedBeforeError))
             and spent <= task.retry_policy.max_retries
         )
-        if can_retry and reason != "timeout":
+        # Its retry goes on with the record, and repeats nothing.
+        resumes = can_retry and await _resumes(agent, run.run_id)
+        if can_retry and HAS_RECORD_KEY in ((latest := await self.task_store.get_run(run.run_id)) or run).metadata:
+            if not (await _read_record(agent, run.run_id))[0] and not await _is_away(agent, run.run_id):
+                # The agent, or its memory store, keeps no records of its runs.
+                await self.mark_terminal(latest or run, terminal, f"{exc} Not retried. {NO_RECORD}")
+                return
+        # At a deadline too, once the agent has ended the run: it failed, and its
+        # time was up while it saved that. The retry paid twice, 6 times in some
+        # 900 runs of a random storm (2026-12-30).
+        if can_retry and not resumes and (reason != "timeout" or _is_over((await _read_record(agent, run.run_id))[1])):
             # A failed run cannot be resumed, so its retry starts over. That is
             # safe only if the run changed nothing outside itself: a refund the
             # failed attempt issued would be issued again. Such a run waits for
@@ -1344,7 +1788,7 @@ class BackgroundSupervisor:
             if found:
                 await self.mark_terminal(
                     run,
-                    RunStatus.FAILED,
+                    terminal,
                     not_retried(str(exc), found),
                     metadata={"side_effects": found},
                 )
@@ -1365,12 +1809,25 @@ class BackgroundSupervisor:
                     return
             if await self.cancel_if_requested(run, attempt):
                 return
+            latest = await self.task_store.get_run(run.run_id) or run
+            known = {**latest.metadata, **marks} if marks else None
+            if reason != "timeout" and HAS_RECORD_KEY in latest.metadata:
+                there, record = await _read_record(agent, run.run_id)
+                if there and record is not None and can_start_over(record):
+                    # Its next try starts from the first step, so it needs no
+                    # record: after a restart it failed for want of the one that
+                    # an agent with its memory in the process had lost.
+                    known = {k: v for k, v in (known or latest.metadata).items() if k != HAS_RECORD_KEY}
+            if resumes and not (marks and WAITED_KEY in marks):
+                known = goes_on(latest)  # the same run goes on, which a client can do as well
             retrying = await self.transition_or_cancel(
                 run=run,
                 attempt=attempt,
                 expected={RunStatus.RUNNING},
                 next_status=RunStatus.RETRYING,
-                patch={"error": str(exc)},
+                # With the first of the two writes: a worker that dies between
+                # them leaves the run to one that needs to know.
+                patch={"error": str(exc), **({"metadata": known} if known else {})},
             )
             if retrying is None:
                 return
@@ -1384,9 +1841,6 @@ class BackgroundSupervisor:
                 next_status=RunStatus.QUEUED,
                 patch={
                     **release_lease_patch(),
-                    # After a deadline the same run goes on, which a client can
-                    # do as well.
-                    **({"metadata": goes_on(retrying)} if reason == "timeout" and await _timed_out_run(agent, run.run_id) else {}),
                     "queued_at": utc_now() + timedelta(seconds=retry_delay),
                 },
             )
@@ -1394,8 +1848,8 @@ class BackgroundSupervisor:
                 return
             await self.emit_run("background_run_queued", queued)
             return
-        terminal = RunStatus.TIMEOUT if reason == "timeout" else RunStatus.FAILED
-        await self.mark_terminal(run, terminal, str(exc))
+        found = {"side_effects": exc.found} if isinstance(exc, ActedBeforeError) else None
+        await self.mark_terminal(run, terminal, str(exc), metadata=found)
 
     async def mark_terminal(
         self,
@@ -1449,6 +1903,12 @@ class BackgroundSupervisor:
         if task is not None and not task.done():
             logger.warning(f"Lost the lease of run {run_id}; stopping its agent")
             self.fenced_runs.add(run_id)
+            # The run is lost to this worker, not over. A laptop that slept
+            # longer than the lease took its own run back, stopped its agent,
+            # read "cancelled" in the record and failed the run for good
+            # (a review, 2026-12-30).
+            if (why := self.stop_reasons.get(run_id)) is not None:
+                why.reason = WORKER_GONE
             task.cancel()
 
     async def drain_cancelled_task(self, task: asyncio.Task) -> None:
@@ -1462,6 +1922,7 @@ class BackgroundSupervisor:
         if not pending:
             self.active_agent_tasks.clear()
             return
+        self.stopped_by_shutdown.update(self.active_agent_tasks)
         for task in pending:
             task.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
@@ -1471,6 +1932,78 @@ class BackgroundSupervisor:
         self, attempt: BackgroundAttempt, run: BackgroundRun
     ) -> None:
         await self.transitions.mark_attempt_cancelled(attempt, run)
+
+
+def _goes_on_after_a_shutdown(task: BackgroundTaskSpec) -> bool:
+    """A goal's run, or one of a task that remembers the run before. The run of
+    any other task ends with its worker, as it always has (its retries decide)."""
+    return GOAL_KEY in task.metadata or remembers(task)
+
+
+async def _read_record(agent: Any, run_id: str) -> tuple[bool, dict[str, Any] | None]:
+    """Whether the agent can tell, and its record of a run. (True, None): it
+    keeps records, and has none of this run."""
+    get_run = getattr(agent, "get_run", None)
+    if not callable(get_run):
+        return False, None
+    for tries_left in (2, 1, 0):  # one failed read is no reason to do without
+        try:
+            record = await get_run(run_id)
+            break
+        except Exception:  # noqa: BLE001 - it can't be read just now.
+            if not tries_left:
+                return False, None
+            await asyncio.sleep(0.1)
+    if record is None:
+        try:  # a store without records reads the same
+            await agent.memory_router.get_run_state(run_id)
+        except Exception:  # noqa: BLE001
+            return False, None
+    return record is None or isinstance(record, dict), record
+
+
+async def _is_away(agent: Any, run_id: str) -> bool:
+    """Whether the agent keeps a record of its runs and can't read it now. An app's
+    own agent may raise for a run that it doesn't know."""
+    if not _keeps_records_as_we_do(agent):
+        return False
+    try:
+        await agent.get_run(run_id)
+    except Exception:  # noqa: BLE001 - one that keeps none says None.
+        return True
+    return False
+
+
+def _keeps_records_as_we_do(agent: Any) -> bool:
+    from omnicoreagent.core.runtime.omnicore_agent import OmniCoreAgent
+
+    return isinstance(agent, OmniCoreAgent)
+
+
+def _is_over(record: dict[str, Any] | None) -> bool:
+    """Whether the agent has ended the run: a next try starts from the first step."""
+    return record is not None and record.get("status") in {"completed", "failed", "blocked", "cancelled", "abandoned"}
+
+
+def _runs_as_we_wrote_it(agent: Any) -> bool:
+    """Whether nothing of an app's comes after the agent's own last write."""
+    from omnicoreagent.core.runtime.omnicore_agent import OmniCoreAgent
+
+    return getattr(getattr(agent, "run", None), "__func__", None) is OmniCoreAgent.run
+
+
+def _is_news(record: dict[str, Any], before: dict[str, Any] | None) -> bool:
+    return before is None or record.get("updated_at") != before.get("updated_at")
+
+
+def can_start_over(record: dict[str, Any]) -> bool:
+    """Whether a run that failed is as if it had never begun: its next try can
+    start from the first step, and repeats nothing."""
+    return record["status"] == "failed" and not side_effects(record)
+
+
+def _marked(run: BackgroundRun) -> bool:
+    return WAITED_KEY in run.metadata or GOES_ON_KEY in run.metadata
 
 
 def without_marks(run: BackgroundRun) -> dict[str, Any]:
@@ -1485,11 +2018,20 @@ async def _timed_out_run(agent: Any, run_id: str) -> bool:
     get_run = getattr(agent, "get_run", None)
     if not callable(get_run):
         return False
-    try:
-        record = await get_run(run_id)
-    except Exception:  # noqa: BLE001 - no record to read means start the attempt as usual.
-        return False
-    return isinstance(record, dict) and record.get("status") == "timeout"
+    _, record = await _read_record(agent, run_id)
+    return record is not None and record.get("status") == "timeout"
+
+
+async def _resumes(agent: Any, run_id: str) -> bool:
+    """Whether the next try goes on with the agent's record of the run: it ran out
+    of time, or a question of it was answered and its next try didn't begin."""
+    if await _timed_out_run(agent, run_id):
+        return True
+    _, record = await _read_record(agent, run_id)
+    return (
+        record is not None and record.get("status") in {"awaiting_approval", "awaiting_budget", "interrupted"}
+        and not_resumable(record, run_id) is None
+    )
 
 
 async def _failed_run_side_effects(agent: Any, run_id: str) -> list[dict[str, str]]:
@@ -1498,13 +2040,8 @@ async def _failed_run_side_effects(agent: Any, run_id: str) -> list[dict[str, st
     get_run = getattr(agent, "get_run", None)
     if not callable(get_run):
         return []
-    try:
-        record = await get_run(run_id)
-    except Exception:  # noqa: BLE001 - no record to read: nothing known to protect.
-        return []
-    if not isinstance(record, dict):
-        return []
-    return side_effects(record)
+    _, record = await _read_record(agent, run_id)
+    return side_effects(record) if record is not None else []
 
 
 def _accepts_keyword(signature: inspect.Signature, name: str) -> bool:

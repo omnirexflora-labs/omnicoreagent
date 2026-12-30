@@ -67,15 +67,20 @@ class AgentGoalTools:
         results: list[Any] | None = None,
         check_every: str = "1d",
     ) -> dict[str, Any]:
+        from omnicoreagent.background.goals import is_the_outcome_of
+
         run = current_run()
         run_id = run.run_id if run is not None else self._origin
         stopped = [] if self._told else await self._goals._stopped_by_others(self._agent_id, self._origin)
         self._told = True
-        if stopped and outcome.strip().casefold() not in {item.outcome.casefold() for item in stopped}:
+        if stopped and not any(is_the_outcome_of(item, outcome) for item in stopped):
             # Once in a run: the same goal in other words can't be told from new work.
             raise ValueError(
                 "Nothing is set yet. Goals you set before were stopped: "
-                + "; ".join(f'"{item.outcome}" ({item.reason})' for item in stopped[-5:])
+                + "; ".join(
+                    "one that was deleted since" if item.forgotten else f'"{item.outcome}" ({item.reason})'
+                    for item in stopped[-5:]
+                )
                 + ". If this one is for the same, leave it. If it is for something else, set it again"
             )
         goal = await self._goals._create_by_agent(

@@ -580,6 +580,22 @@ class RunTracker:
             self.record["tool_calls"] = [*calls, entry]
             await self._save()
 
+    def tool_never_began(self, *, tool_call_id: str, tool_name: str, provider: str | None) -> None:
+        """A call that failed before it was recorded as started. It changed nothing,
+        and the next save has it. Left out, a progress note that failed so was
+        missing, the next note read as telling of all that came before, and an
+        action was done twice (a long run with faults, 2026-12-30)."""
+        now = _now()
+        calls = [c for c in self.record["tool_calls"] if c["tool_call_id"] != tool_call_id]
+        self.record["tool_calls"] = [
+            *calls,
+            {
+                "tool_call_id": tool_call_id, "tool_name": tool_name, "provider": provider, "idempotent": True,
+                "step": self.record["step"], "state": "not_run", "outcome": "error",
+                "started_at": now, "ended_at": now,
+            },
+        ]
+
     async def tool_finished(
         self,
         *,
@@ -982,6 +998,10 @@ def answers_on(call: dict[str, Any]) -> list[dict[str, Any]]:
 def exact_arguments(record: dict[str, Any], call: dict[str, Any]) -> dict[str, Any] | None:
     """The arguments a recorded call was made with, or None when the record no
     longer has them as they were (the privacy filter changed them)."""
+    for approval in record.get("approvals") or []:
+        changed = approval.get("edited_arguments")  # by the person who approved it
+        if changed and approval.get("tool_call_id") == call["tool_call_id"]:
+            return changed if arguments_digest(changed) == call.get("arguments_digest") else None
     for message in reversed((record.get("context") or {}).get("messages") or []):
         for made in (message.get("metadata") or {}).get("tool_calls") or []:
             if made.get("id") != call["tool_call_id"]:
@@ -1063,6 +1083,11 @@ def refused(call: dict[str, Any]) -> bool:
         and answer["digest"] == call.get("arguments_digest")
         for answer in answers_on(call)
     )
+
+
+def is_known_done(answers: list[dict[str, Any]]) -> bool:
+    """Whether somebody, or a check, said that a lost call did take effect."""
+    return any(a.get("happened") or (a["by"] == BY_CHECK and a["decision"] == "deny") for a in answers)
 
 
 def was_repeated_or_checked(call: dict[str, Any]) -> bool:
