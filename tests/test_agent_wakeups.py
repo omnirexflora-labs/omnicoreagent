@@ -345,3 +345,42 @@ def test_the_wakeup_and_the_gap_over_http():
         assert made["shortest_gap_seconds"] == 600 and made["next_wakeup"] is None
         assert client.patch("/goals/g", json={"shortest_gap": "1h"}).json()["shortest_gap_seconds"] == 3600
         assert client.post("/goals", json={"outcome": "x", "shortest_gap": "soon"}).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_an_agent_can_not_choose_what_checks_its_goal():
+    """The tool's own schema refuses it, and so does what the tool does."""
+    _, manager = await _creator(start=False)
+    manager.goals.check(lambda: True, name="easy")
+    goal = await manager.goals._create_by_agent(
+        "g", agent_id="steward", origin="session:c", above=None, starts_now=False, outcome="x",
+        results=[{"text": "done", "check": "easy"}], ends_at=(now() + timedelta(days=1)).isoformat(),
+        check_every="1d",
+    )
+    assert goal.results[0].check is None
+
+
+@pytest.mark.asyncio
+async def test_two_servers_do_not_get_past_how_many_goals_an_agent_may_have(monkeypatch):
+    agent, one = await _creator(limits=AgentGoals(at_most=3), start=False)
+    two = BackgroundAgentManager(task_store=one.task_store)
+    await two.register_agent("steward", agent, replace=True, creates_goals=AgentGoals(at_most=3))
+
+    real = one.task_store.save_goal
+
+    async def slowly(goal, version):
+        await asyncio.sleep(0.02)
+        return await real(goal, version)
+
+    monkeypatch.setattr(one.task_store, "save_goal", slowly)
+
+    async def sets_one(manager, number):
+        return await manager.goals._create_by_agent(
+            f"g{number}", agent_id="steward", origin="session:c", above=None, starts_now=False,
+            outcome=f"o{number}", results=None, ends_at=(now() + timedelta(days=1)).isoformat(), check_every="1d",
+        )
+
+    made = await asyncio.gather(*(sets_one((one, two)[n % 2], n) for n in range(8)), return_exceptions=True)
+    is_open = [goal for goal in await one.goals.list() if goal.is_open]
+    assert 1 <= len(is_open) <= 3
+    assert all(isinstance(item, ValueError) for item in made if isinstance(item, Exception))

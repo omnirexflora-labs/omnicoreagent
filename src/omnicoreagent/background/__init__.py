@@ -25,7 +25,14 @@ from omnicoreagent.background.errors import (
     TaskStoreError,
 )
 from omnicoreagent.background.messages import MessageState, SentMessage
-from omnicoreagent.background.goal_models import Goal, GoalNote, GoalResult, GoalStatus, ResultState
+from omnicoreagent.background.goal_models import (
+    Goal,
+    GoalMessage,
+    GoalNote,
+    GoalResult,
+    GoalStatus,
+    ResultState,
+)
 from omnicoreagent.background.manager import BackgroundAgentManager
 from omnicoreagent.background.models import (
     AgentStop,
@@ -73,6 +80,7 @@ __all__ = [
     "GoalClosedError",
     "GoalConflictError",
     "GoalNotFoundError",
+    "GoalMessage",
     "GoalNote",
     "GoalResult",
     "GoalStatus",

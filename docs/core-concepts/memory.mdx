@@ -203,9 +203,13 @@ HTTP, the server asks your app for it ([Who is asking](/docs/how-to-guides/omnis
 
 - It is optional. Without a `user_id`, your own code is asking: nothing is checked, and a
   session has no owner.
+- **A session that has no owner goes to the first user who names it, with what was said in it.**
+  Every session from before your app passed a `user_id` is one. Give them to their people with
+  `claim_session` before you switch it on.
 - A deletion is refused while a run is in progress in the session. It doesn't reach what is
   kept elsewhere: [telemetry traces](/docs/core-concepts/events) stay until their retention,
-  and files or data that tools saved are theirs to delete.
+  files or data that tools saved are theirs to delete, and
+  [goals](/docs/core-concepts/goals#delete-a-goal) are deleted with `manager.goals.delete_all("ada")`.
 - The runtime keeps whose a session is, and no profile of the person. To remember things about
   people across sessions, add a memory service of your choice as a tool or an MCP server.
 

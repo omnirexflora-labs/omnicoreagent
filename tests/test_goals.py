@@ -430,13 +430,53 @@ async def test_a_lost_call_is_remembered_for_the_whole_goal_and_a_no_holds():
 
 
 @pytest.mark.asyncio
-async def test_a_goal_whose_task_a_crash_kept_from_being_made_gets_one(tmp_path):
+async def test_a_goal_whose_task_a_crash_kept_from_being_made_gets_one(monkeypatch):
+    monkeypatch.setattr(goals_module, "MAKE_TASK_AFTER_SECONDS", 0.2)
     agent, manager = await _setup("working")
     try:
-        await manager.task_store.save_goal(Goal(goal_id="g", agent_id="steward", outcome="x"), None)
+        await manager.task_store.save_goal(
+            Goal(goal_id="g", agent_id="steward", outcome="x", timeout_seconds=7), None
+        )
         assert (await _until(manager, "g", runs=1)).status == GoalStatus.ACTIVE
+        assert (await manager.get_task("goal.g")).timeout_seconds == 7
     finally:
         await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_of_two_set_with_one_id_at_once_one_wins_whole(monkeypatch):
+    """The goal of one caller ran on the other's schedule (2026-12-29)."""
+    _, manager = await _setup(start=False)
+    store = manager.task_store
+    real = store.save_goal
+
+    async def slowly(goal, version):
+        await asyncio.sleep(0.02 if goal.outcome == "second" else 0)
+        return await real(goal, version)
+
+    monkeypatch.setattr(store, "save_goal", slowly)
+    made = await asyncio.gather(
+        manager.goals.create("g", outcome="first", check_every="1h", timeout_seconds=60),
+        manager.goals.create("g", outcome="second", check_every="2h", timeout_seconds=120),
+        return_exceptions=True,
+    )
+    assert [type(item) for item in made] == [Goal, GoalAlreadyExistsError]
+    task = await manager.get_task("goal.g")
+    assert (task.schedule.seconds, task.timeout_seconds) == (3600, 60)
+
+
+@pytest.mark.asyncio
+async def test_what_no_store_could_keep_is_refused_the_same_way_everywhere():
+    _, manager = await _setup(start=False)
+    for wrong in (
+        {"goal_id": "g" * 201}, {"check_every": 10**12}, {"shortest_gap": "9999999w"}, {"created_by": "steward"},
+    ):
+        with pytest.raises(ValueError):
+            await manager.goals.create(**{"goal_id": "g", "outcome": "x", **wrong})
+    assert await manager.goals.list() == [] and await manager.list_tasks() == []
+    await manager.goals.create("g" * 200, outcome="x")
+    with pytest.raises(ValueError):
+        await manager.send_message("hi", goal_id="g" * 200, message_id="m" * 256)
 
 
 @pytest.mark.asyncio

@@ -117,6 +117,10 @@ and one way to see what is done and what is left.
 The agent starts on a new goal at once, then wakes on its schedule. It needs a started
 manager, as every schedule does.
 
+If the process is killed in the middle of a run, start it again and that run goes on from where
+it was. Not at once: a new process first waits for the old one's
+[lease](/docs/core-concepts/background-agents#several-workers-one-store) to run out, about a minute and a half with the defaults.
+
 ## The outcome decides
 
 A goal is judged by its results, not by how busy the agent was or what it says about
@@ -201,6 +205,8 @@ people in: your app has to know who is calling before it passes a name on. A ser
 Ada can also [write to the agent](/docs/core-concepts/background-agents#send-the-agent-a-message)
 at any time: `await manager.send_message("No early flights", goal_id="trip", sender="ada")`. A
 message says something. It accepts and changes nothing.
+
+Every later run is shown it too, in `goal.told`: the latest 20, up to 500 characters each.
 
 ### The bar can't move by itself
 
@@ -357,6 +363,21 @@ stopped. The agent can only stop [a goal it set itself](#goals-the-agent-sets), 
 no tool to resume one. To stop everything an agent does at once, see
 [Stop an agent](/docs/core-concepts/background-agents#stop-an-agent).
 
+## Delete a goal
+
+A goal that is over is kept, so that you can read what came of it. Delete it when nobody needs
+it any more:
+
+```python
+await manager.goals.delete("trip", by="ada")   # and every goal under it
+await manager.goals.delete_all("ada")          # every goal she set or judges
+```
+
+This stops it if it is open, and removes its record, its runs, its messages and its
+conversation. Call it in a process where its agent is registered. For somebody who asks to be
+forgotten, `agent.delete_sessions("ada")` deletes
+[the conversations](/docs/core-concepts/memory#whose-conversation-it-is).
+
 ## How a goal ends
 
 | Status | |
@@ -397,8 +418,12 @@ curl -s -X POST localhost:8000/goals/trip/results/r2/reject \
 A goal's JSON has `done` and `left`, the ids of its results, beside the results themselves.
 Every route is in the [route table](/docs/how-to-guides/omniserve#background).
 
-To use checks over HTTP, build the server in Python and give it your manager:
-`OmniServe(agent, background_manager=manager)`.
+Leave `goal_id` out when your users set goals: the server makes one up and returns it. All
+goals share one list of names, so a second "trip" is refused.
+
+To use checks over HTTP, or to let the served agent [set goals itself](#goals-the-agent-sets),
+build the server in Python and give it your manager:
+`OmniServe(agent, background_manager=manager)`, with the agent registered on it.
 
 ## Good to know
 
@@ -409,6 +434,7 @@ To use checks over HTTP, build the server in Python and give it your manager:
   `manager.list_runs(task_id="goal.trip")`.
 - The record keeps the latest 50 notes and shows a run the latest 10. What has to last
   longer belongs in a [workspace file](/docs/core-concepts/workspace-files).
+- A goal's ID can have 200 characters at most.
 - Set `timeout_seconds` for an agent whose tools can hang.
 - `pause_after_failures` counts runs that failed. A run in which a tool returned an error,
   and the agent said so, completed.

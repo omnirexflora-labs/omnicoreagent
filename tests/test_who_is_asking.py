@@ -140,9 +140,55 @@ async def test_a_session_that_was_used_is_not_taken_by_its_id():
                 assert _say(client, "ben", session).status_code == 403, session
                 assert client.get(f"/sessions/{session}/history", **_as("ben")).status_code == 404
 
+        # The trace is her own: she may use the ID again.
+        with _client(agent) as client:
+            assert _say(client, "ada", "gone").status_code == 200
+
     await asyncio.to_thread(tries)
     await agent.claim_session("old", "ben")
     assert [item["session_id"] for item in await agent.list_sessions("ben")] == ["old"]
+
+
+def test_a_restart_does_not_lock_people_out_of_their_conversations(tmp_path, monkeypatch):
+    """By default whose a session is lives in memory, and traces are on disk."""
+    monkeypatch.setenv("OMNICOREAGENT_TELEMETRY_DIR", str(tmp_path))
+    for _ in range(2):
+        with _client(asyncio.run(_agent("hello"))) as client:
+            assert _say(client, "ada", "chat-1").status_code == 200, "it is hers"
+    with _client(asyncio.run(_agent("hello"))) as client:
+        assert _say(client, "ben", "chat-1").status_code == 403, "and nobody else's"
+
+
+def test_a_run_is_steered_and_interrupted_by_whose_it_is_alone():
+    agent = asyncio.run(_agent("hi"))
+    with _client(agent) as client:
+        run_id = _say(client, "ada", "a1").json()["run_id"]
+        for what, body in (("steer", {"message": "x"}), ("interrupt", {}), ("resume", {})):
+            assert client.post(f"/runs/{run_id}/{what}", json=body, **_as("ben")).status_code == 404, what
+            assert client.post(f"/runs/{run_id}/{what}", json=body, **_as("ada")).status_code == 409, what
+
+
+def test_a_name_that_is_your_codes_or_the_agents_sets_no_goal():
+    named = {"d": Identity("developer", can_set_goals=True), "s": Identity("steward", can_set_goals=True)}
+    server = OmniServe(asyncio.run(_agent()), OmniServeConfig(background_agent_id="steward"),
+                       identify=lambda request: named[request.headers["X-Test"]])
+    with TestClient(server.app) as client:
+        for who in named:
+            assert client.post("/goals", json={"outcome": "x"}, **_as(who)).status_code == 403
+
+
+def test_a_person_deletes_their_goals_and_nobody_elses():
+    agent = asyncio.run(_agent("on it", "on it", "on it"))
+    with _client(agent) as client:
+        for who in ("amy", "ben-goals"):
+            assert client.post("/goals", json={"goal_id": who, "outcome": "x"}, **_as(who)).status_code == 200
+        assert client.delete("/goals/amy", **_as("ben")).status_code == 404
+        assert client.delete("/goals?user_id=ada", **_as("ben")).status_code == 403
+        assert client.delete("/goals", **_as("ada")).json()["count"] == 1
+        assert client.get("/goals/amy", **_as("boss")).status_code == 404
+        assert client.delete("/goals/ben-goals", **_as("ben")).json()["status"] == "deleted"
+        assert client.get("/goals", **_as("boss")).json()["total"] == 0
+        assert client.delete("/goals", **_as("boss")).json()["count"] == 0
 
 
 def test_an_approval_needs_somebody_who_may_and_records_them(tmp_path):

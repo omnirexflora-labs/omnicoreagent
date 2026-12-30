@@ -64,6 +64,9 @@ class SerializedTaskStore(InMemoryTaskStore):
     async def delete_read_messages(self, before: datetime) -> None:
         await self._mutate(lambda: InMemoryTaskStore.delete_read_messages(self, before))
 
+    async def delete_messages(self, task_id: str) -> None:
+        await self._mutate(lambda: InMemoryTaskStore.delete_messages(self, task_id))
+
     async def save_notice(self, notice: Notice) -> None:
         await self._mutate(lambda: InMemoryTaskStore.save_notice(self, notice))
 
@@ -91,6 +94,9 @@ class SerializedTaskStore(InMemoryTaskStore):
 
     async def get_goal(self, goal_id: str) -> Goal | None:
         return await self._read(lambda: InMemoryTaskStore.get_goal(self, goal_id))
+
+    async def delete_goal(self, goal_id: str) -> None:
+        await self._mutate(lambda: InMemoryTaskStore.delete_goal(self, goal_id))
 
     async def list_goals(
         self,

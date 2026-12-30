@@ -741,6 +741,15 @@ async def test_task_store_contract_messages(store_kind, tmp_path):
         await store.delete_read_messages(datetime.now(timezone.utc) + timedelta(seconds=5))
         assert await store.save_message(Message(message_id="m0", task_id="a", text="x")), "forgotten"
         assert len(await store.list_messages()) == 3
+        both = await asyncio.gather(
+            *(store.save_message(Message(message_id="one", task_id="b", text="x")) for _ in range(5))
+        )
+        assert sorted(both) == [False] * 4 + [True], "sent at the same moment, it is kept once"
+
+        await store.mark_message_read("m1")
+        await store.delete_messages("b")
+        assert {item.task_id for item in await store.list_messages()} == {"a"}
+        assert await store.save_message(Message(message_id="m1", task_id="b", text="x")), "forgotten"
     finally:
         await store.close()
 
@@ -834,6 +843,11 @@ async def test_task_store_contract_goals(store_kind, tmp_path):
         again = (await store.get_goal("one")).model_copy(update={"status": GoalStatus.ACTIVE})
         await store.save_goal(again, 3)
         assert await ids(statuses={GoalStatus.ACTIVE}) == ["one", "two"]
+        await store.delete_goal("two")
+        await store.delete_goal("two")
+        assert await store.get_goal("two") is None
+        assert await ids() == ["one"] and await ids(parent_goal_id="one") == []
+        assert await store.save_goal(Goal(goal_id="two", agent_id="agent", outcome="new"), None)
     finally:
         await close_store(store)
 
@@ -910,6 +924,36 @@ def _summarize_exception(exc: Exception) -> str:
     message = str(exc).splitlines()[0]
     message = message.split(", Topology Description:", 1)[0]
     return f"{type(exc).__name__}: {message[:240]}"
+
+
+@pytest.mark.asyncio
+async def test_redis_finds_the_runs_that_waited_before_it_kept_a_list_of_them(tmp_path):
+    """The worker asks every two seconds, and asking read every task there ever
+    was: 203 ms with 2,000 finished goals (the 2026-12-29 review)."""
+    store = await create_store("redis", tmp_path)
+    try:
+        await store.save_agent(agent_spec())
+        for name in ("old", "new"):
+            await store.save_task(task_spec(name))
+            await store.create_run_with_overlap_guard(background_run(name), OverlapPolicy.ALLOW_PARALLEL)
+            run = await store.claim_next_run("worker", 30)
+            await store.transition_run(run.run_id, {RunStatus.CLAIMED}, RunStatus.RUNNING, {}, "worker", run.lease_token)
+            await store.transition_run(
+                run.run_id, {RunStatus.RUNNING}, RunStatus.AWAITING_BUDGET,
+                {"lease_owner": None, "lease_token": None, "lease_expires_at": None}, "worker", run.lease_token,
+            )
+            if name == "old":
+                client = await store._connection()
+                await client.delete(store.key("waiting"))
+        assert {run.task_id for run in await store.list_waiting_runs()} == {"old", "new"}
+
+        read = []
+        real = store._open_runs
+        store._open_runs = lambda task_id: read.append(task_id) or real(task_id)
+        assert len(await store.list_waiting_runs()) == 2
+        assert read == [], "found once"
+    finally:
+        await close_store(store)
 
 
 @pytest.mark.asyncio

@@ -949,12 +949,14 @@ page.
 | `session_policy` | `{"mode": "task"}` | the memory session: `task` (one per task, so its runs share a conversation), `run` (a new one per run), or `fixed` with a `session_id` |
 | `workspace_policy` | `background/{agent_id}/{task_id}/{run_id}` | the run folder's `namespace_template`; `write_run_json`, `write_events_jsonl` |
 | `remember_between_runs` | `False` | a wake-up note for each run, and no blind repeat of a call an earlier run lost ([above](#runs-that-remember-the-one-before)) |
+| `pause_after_failures` | none | pause the schedule once this many runs in a row have failed ([above](#pause-a-task-that-keeps-failing)) |
 | `enabled` | `True` | `False` stops the schedule and `run_now` |
 | `replace` | `False` | overwrite a task with the same id |
 
 `BackgroundAgentManager(...)` takes `task_store`, `memory_router`,
-`workspace`, `telemetry_store`, `governance_engine`, `worker_id` and
-`lease_seconds` (30). Change a task later with `update_task(task_id, patch)`.
+`workspace`, `telemetry_store`, `telemetry_stream`, `governance_engine`, `worker_id`,
+`lease_seconds` (30), `workers` (1), `run_history_days` (none: runs are kept) and
+[`on_attention`](#tell-your-app-when-a-person-is-needed). Change a task later with `update_task(task_id, patch)`.
 Every method is in the [BackgroundAgentManager reference](/docs/reference/background).
 
 ## When things go wrong

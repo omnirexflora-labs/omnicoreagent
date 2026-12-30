@@ -13,6 +13,7 @@ from omnicoreagent.background import (
     BackgroundRun,
     BackgroundScheduleState,
     BackgroundTaskSpec,
+    GoalMessage,
     GoalNote,
     GoalResult,
     GoalStatus,
@@ -201,11 +202,13 @@ class GoalResponse(BaseModel):
     ends_at: datetime | None
     check_every_seconds: int
     shortest_gap_seconds: int
+    timeout_seconds: int | None
     pause_after_failures: int | None
     next_wakeup: datetime | None = Field(description="The wake-up that the agent asked for")
     wakeup_reason: str | None
     budget: list[dict[str, Any]]
     notes: list[GoalNote]
+    told: list[GoalMessage] = Field(description="What people told the agent, as it read it")
     lost: list[dict[str, Any]] = Field(
         description="Tool calls that were cut off: nobody knows whether they happened"
     )

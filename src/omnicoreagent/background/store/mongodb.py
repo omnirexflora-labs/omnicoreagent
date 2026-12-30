@@ -283,21 +283,27 @@ class MongoDbTaskStore(AbstractTaskStore):
     # --- messages ---------------------------------------------------------
 
     async def save_message(self, message: Message) -> bool:
+        from pymongo.errors import DuplicateKeyError
+
         messages = await self._ready("messages")
-        saved = await messages.update_one(
-            {"_id": message.message_id},
-            {
-                "$setOnInsert": self._document(
-                    message,
-                    task_id=message.task_id,
-                    sent_at=_naive(message.sent_at),
-                    taken_by=message.taken_by,
-                    read_at=_naive(message.read_at),
-                )
-            },
-            upsert=True,
-        )
-        return saved.upserted_id is not None
+        # An insert, not an upsert: of two at the same moment one is refused,
+        # and an upsert answers that with an error too, but only sometimes.
+        try:
+            await messages.insert_one(
+                {
+                    "_id": message.message_id,
+                    **self._document(
+                        message,
+                        task_id=message.task_id,
+                        sent_at=_naive(message.sent_at),
+                        taken_by=message.taken_by,
+                        read_at=_naive(message.read_at),
+                    ),
+                }
+            )
+        except DuplicateKeyError:
+            return False
+        return True
 
     async def list_messages(self, task_id: str | None = None) -> list[Message]:
         messages = await self._ready("messages")
@@ -322,13 +328,20 @@ class MongoDbTaskStore(AbstractTaskStore):
         messages = await self._ready("messages")
         await messages.delete_many({"read_at": {"$ne": None, "$lt": _naive(before)}})
 
+    async def delete_messages(self, task_id: str) -> None:
+        messages = await self._ready("messages")
+        await messages.delete_many({"task_id": task_id})
+
     # --- notices ----------------------------------------------------------
 
     async def save_notice(self, notice: Notice) -> None:
+        from pymongo.errors import DuplicateKeyError
+
         notices = await self._ready("notices")
-        await notices.update_one(
-            {"_id": notice.key}, {"$setOnInsert": self._notice_document(notice)}, upsert=True
-        )
+        try:
+            await notices.insert_one({"_id": notice.key, **self._notice_document(notice)})
+        except DuplicateKeyError:
+            pass  # it is kept already, as it was
 
     def _notice_document(self, notice: Notice) -> dict[str, Any]:
         # What a claim asks for stands beside the data: inside it, no query
@@ -399,6 +412,10 @@ class MongoDbTaskStore(AbstractTaskStore):
     async def get_goal(self, goal_id: str) -> Goal | None:
         goals = await self._ready("goals")
         return self._model(await goals.find_one({"_id": goal_id}), Goal)
+
+    async def delete_goal(self, goal_id: str) -> None:
+        goals = await self._ready("goals")
+        await goals.delete_one({"_id": goal_id})
 
     async def list_goals(
         self,

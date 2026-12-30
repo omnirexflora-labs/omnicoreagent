@@ -471,7 +471,9 @@ class Notice(StrictModel):
 class Message(StrictModel):
     """Words for whoever works on a task or a goal (background/messages.py)."""
 
-    message_id: str = Field(default_factory=lambda: f"msg_{uuid4().hex}")
+    # As long as every store takes: one that took more kept a message that
+    # another refused with an error of its own.
+    message_id: str = Field(default_factory=lambda: f"msg_{uuid4().hex}", min_length=1, max_length=255)
     task_id: str
     text: str
     # Who sent it, as your app says it.
