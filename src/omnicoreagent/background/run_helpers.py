@@ -121,6 +121,13 @@ def result_preview(result: Any) -> str:
     return str(result)[:1000]
 
 
+def last_answer(record: dict[str, Any]) -> str:
+    """The answer that an agent's record of a finished run ends with."""
+    messages = (record.get("context") or {}).get("messages") or []
+    said = (m.get("content") for m in reversed(messages) if m.get("role") == "assistant")
+    return str(next((text for text in said if text), ""))[:1000]
+
+
 def not_retried(cause: str, found: list[dict[str, str]]) -> str:
     """The error of a run left for a person because of what it already did."""
     calls = ", ".join(

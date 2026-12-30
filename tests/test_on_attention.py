@@ -191,7 +191,8 @@ async def test_a_schedule_and_a_goal_that_stopped_for_failures_are_told():
         assert "Task t is paused. 1 run in a row failed." in item.question
         await manager.goals.create("g", outcome="x", pause_after_failures=1)
         _, goal = await _told(items, 2)
-        assert goal.kind == AttentionKind.GOAL_OVER and "ended without being met. 1 run in a row" in goal.question
+        assert goal.kind == AttentionKind.PAUSED
+        assert goal.question.startswith('The goal "x" is stopped until somebody resumes it. 1 run in a row')
     finally:
         await manager.shutdown()
 

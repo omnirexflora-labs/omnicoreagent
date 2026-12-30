@@ -50,9 +50,10 @@ class AttentionKind(str, Enum):
     BUDGET = "budget"
     # The agent claims a goal's results; the person who set it says yes or no.
     ACCEPT = "accept"
-    # A goal is met, ran out of time, or stopped because its runs failed.
+    # A goal is met, or ran out of time.
     GOAL_OVER = "goal_over"
-    # A task's schedule stopped by itself.
+    # A task's schedule, or a goal, stopped by itself: its runs failed, or the
+    # policy is another one. Somebody has to have it go on.
     PAUSED = "paused"
 
 
@@ -205,6 +206,12 @@ class Attendant:
                 return Attention(
                     kind=AttentionKind.ACCEPT, question=f"Is this done? {goal.outcome}. {claims}", **said
                 )
+            if goal.status == GoalStatus.STOPPED:
+                return Attention(
+                    kind=AttentionKind.PAUSED,
+                    question=f"The goal \"{goal.outcome}\" is stopped until somebody resumes it. {goal.reason}",
+                    **said,
+                )
             ended = "is met" if goal.met else f"ended without being met. {goal.reason}"
             return Attention(
                 kind=AttentionKind.GOAL_OVER, question=f"The goal \"{goal.outcome}\" {ended}", **said
@@ -212,8 +219,14 @@ class Attendant:
         state = await self._store.get_schedule_state(notice.task_id)
         if state is None or not state.paused or state.paused_reason != notice.state:
             return None
+        what, task = f"Task {notice.task_id}", await self._store.get_task(notice.task_id)
+        goal_id = task.metadata.get(GOAL_KEY) if task is not None else None
+        goal = await self._store.get_goal(goal_id) if goal_id else None
+        if goal is not None:
+            what = f"The goal \"{goal.outcome}\""
+            said.update(goal_id=goal_id, person=goal.judge)
         return Attention(
-            kind=AttentionKind.PAUSED, question=f"Task {notice.task_id} is paused. {notice.state}", **said
+            kind=AttentionKind.PAUSED, question=f"{what} is paused. {notice.state}", **said
         )
 
     async def _about_a_run(self, notice: Notice, said: dict[str, Any]) -> Attention | None:

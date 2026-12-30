@@ -59,8 +59,11 @@ from omnicoreagent.background.models import (
     ensure_utc,
     utc_now,
 )
+from omnicoreagent.background.stops import stopped
 from omnicoreagent.core.logging import logger
 from omnicoreagent.core.tools.local_tools_registry import Tool
+from omnicoreagent.governance.errors import PolicyDeniedError
+from omnicoreagent.governance.snapshots import require_current_policy_snapshot
 
 # How often a worker looks for goals whose end date passed, or to wake early.
 LOOK_EVERY_SECONDS = 5.0
@@ -100,6 +103,7 @@ class Goals:
         self._creators: dict[str, AgentGoals] = {}
         self._creating = asyncio.Lock()
         self._next_look = 0.0
+        self._left_to_others: set[str] = set()
         self._store_keeps_goals = True
 
     @property
@@ -166,18 +170,47 @@ class Goals:
         return await self._start(goal, timeout_seconds)
 
     async def get(self, goal_id: str) -> Goal:
-        """The goal as it stands: ``status``, ``done``, ``left``, ``notes``."""
+        """The goal as it stands: ``status``, ``done``, ``left``, ``notes``. When
+        an active goal can't go on for now, ``reason`` says what it waits for."""
+        goal = await self._saved(goal_id)
+        await self._say_what_holds_it([goal])
+        return goal
+
+    async def _saved(self, goal_id: str) -> Goal:
         goal = await self._store.get_goal(goal_id)
         if goal is None:
             raise GoalNotFoundError(f"Goal not found: {goal_id}")
         return goal
+
+    async def _say_what_holds_it(self, goals: list[Goal]) -> None:
+        """An active goal that waited a day for an answer read as if all was well."""
+        active = [goal for goal in goals if goal.status == GoalStatus.ACTIVE]
+        if not active:
+            return
+        waiting = {run.task_id: run for run in await self._store.list_waiting_runs()}
+        stops = {
+            agent_id: await self._store.get_agent_stop(agent_id)
+            for agent_id in {goal.agent_id for goal in active}
+        }
+        for goal in active:
+            stop, run = stops[goal.agent_id], waiting.get(goal.task_id)
+            if stop is not None:
+                goal.reason = stopped(stop)
+            elif run is not None:
+                goal.reason = run.result_preview
+            else:
+                state = await self._store.get_schedule_state(goal.task_id)
+                if state is not None and state.paused and not _rested(state):
+                    goal.reason = state.paused_reason or "Its schedule is paused"
 
     async def list(
         self, *, agent_id: str | None = None, status: GoalStatus | str | None = None
     ) -> list[Goal]:
         """Every goal, one agent's, or the ones with one status."""
         statuses = None if status is None else {GoalStatus(status)}
-        return await self._store.list_goals(agent_id=agent_id, statuses=statuses)
+        goals = await self._store.list_goals(agent_id=agent_id, statuses=statuses)
+        await self._say_what_holds_it(goals)
+        return goals
 
     async def accept(
         self, goal_id: str, result_id: str | None = None, *, by: str | None = None
@@ -265,6 +298,10 @@ class Goals:
             goal.changes = [*goal.changes, before][-CHANGES_KEPT:]
             goal.status, goal.wake_soon = GoalStatus.ACTIVE, True
 
+        current = await self._saved(goal_id)
+        _may_judge(current, by)
+        if current.status in {*OPEN_GOAL_STATUSES, GoalStatus.EXPIRED}:
+            await self._bind(current)
         goal = await self._change(goal_id, edit, when={*OPEN_GOAL_STATUSES, GoalStatus.EXPIRED})
         if goal.status == GoalStatus.ACTIVE:
             # A new schedule starts counting again, so the wake-up is asked for
@@ -326,7 +363,7 @@ class Goals:
 
     async def resume(self, goal_id: str, *, by: str | None = None) -> Goal:
         """Let a stopped goal go on, with the goals its stop stopped."""
-        above = (await self.get(goal_id)).parent_goal_id
+        above = (await self._saved(goal_id)).parent_goal_id
         parent = await self._store.get_goal(above) if above else None
         if parent is not None and not parent.is_open:
             raise GoalClosedError(
@@ -341,18 +378,58 @@ class Goals:
         def go_on_with_it(goal: Goal) -> None:
             goal.status, goal.stopped_with, goal.wake_soon = GoalStatus.ACTIVE, None, True
 
-        await self._manager._count_failures_from_now(f"goal.{goal_id}")
-        goal = await self._change(goal_id, go_on, when={GoalStatus.STOPPED})
-        for below in await self._store.list_goals(statuses={GoalStatus.STOPPED}):
-            if below.stopped_with == goal_id:
-                await self._manager._count_failures_from_now(below.task_id)
-                await self._change(below.goal_id, go_on_with_it, when={GoalStatus.STOPPED})
+        # Stopped with this one, or, when it is open, left behind by a resume
+        # that did not finish.
+        below = [
+            goal for goal in await self._store.list_goals(statuses={GoalStatus.STOPPED})
+            if goal.stopped_with == goal_id
+        ]
+        goal = await self._saved(goal_id)
+        _may_judge(goal, by)
+        unfinished = goal.status == GoalStatus.ACTIVE and (below or await self._held_by_policy(goal))
+        if not unfinished and goal.status != GoalStatus.STOPPED:
+            raise GoalClosedError(f"Goal {goal_id} is {goal.status.value}: nothing to resume")
+        await self._bind(goal)
+        await self._manager._count_failures_from_now(goal.task_id)
+        if unfinished:
+            await self._due(goal.task_id, utc_now())
+        else:
+            goal = await self._change(goal_id, go_on, when={GoalStatus.STOPPED})
+        for item in below:
+            await self._bind(item)
+            await self._manager._count_failures_from_now(item.task_id)
+            await self._change(item.goal_id, go_on_with_it, when={GoalStatus.STOPPED})
         return goal
+
+    async def _held_by_policy(self, goal: Goal) -> bool:
+        """Whether its schedule was paused because the policy is another one."""
+        state = await self._store.get_schedule_state(goal.task_id)
+        return state is not None and state.paused and "policy snapshot" in (state.paused_reason or "")
+
+    async def _bind(self, goal: Goal) -> None:
+        """Bring the goal's task under the policy in force now. A program binds
+        its tasks again when it registers them at each start; a goal is set
+        once, so whoever has it go on, or changes it, does that here."""
+        task = await self._store.get_task(goal.task_id)
+        if self._manager.governance_engine is None or task is None:
+            return
+        try:
+            require_current_policy_snapshot(
+                task.metadata, self._manager.governance_engine, surface=goal.task_id, required=True
+            )
+            return
+        except PolicyDeniedError:
+            pass
+        # Its own runs from before can't go on under this policy either.
+        for run in await self._store.list_active_runs(goal.task_id):
+            if run.status in {RunStatus.QUEUED, *WAITING_RUN_STATUSES}:
+                await self._manager._supervisor.cancel_run(run.run_id)
+        await self._manager.register_task(task, replace=True)
 
     async def check_now(self, goal_id: str) -> Goal:
         """Run the goal's checks now, and settle what they say. A worker does
         this before each of the goal's runs and after it."""
-        goal = await self.get(goal_id)
+        goal = await self._saved(goal_id)
         if not goal.is_open:
             return goal
         said = {
@@ -540,6 +617,22 @@ class Goals:
 
     # --- the worker --------------------------------------------------------
 
+    async def can_settle(self, goal_id: str) -> bool:
+        """Whether a run of the goal may start in this process. Without one of
+        its checks, nothing here could tell that the goal is met: the runs would
+        go on and spend. They are left to a worker that has it."""
+        goal = await self._store.get_goal(goal_id)
+        if goal is None or goal.status != GoalStatus.ACTIVE or self._can_check(goal):
+            return True
+        if goal_id not in self._left_to_others:
+            self._left_to_others.add(goal_id)
+            missing = sorted({i.check for i in goal.results if i.check and i.check not in self._checks})
+            logger.warning(
+                f"Goal {goal_id} is left to another worker: this one has no check named "
+                f"{', '.join(missing)}. Register it with @manager.goals.check"
+            )
+        return False
+
     async def why_not_run(self, run: BackgroundRun) -> str | None:
         """Why a run of a goal should not start, or None. Its checks run first,
         so an agent is not woken for a goal that is already met."""
@@ -644,6 +737,14 @@ class Goals:
 
             await self._change(goal.goal_id, its_time)
             return
+        state = await self._store.get_schedule_state(goal.task_id)
+        if state is not None and state.paused and _rested(state):
+            # The process died after it saved that the goal goes on.
+            await self._store.set_schedule_paused(goal.task_id, False)
+            now = await self._saved(goal.goal_id)
+            if now.status != GoalStatus.ACTIVE:
+                await self._rest(now)  # stopped just then
+                return
         await self._wake_if_asked(goal)
 
     # --- inside ------------------------------------------------------------
@@ -726,7 +827,7 @@ class Goals:
         for a change that is news though its status is not (a stop is not, to
         whoever asked for it)."""
         for _ in range(_SAVE_RETRIES):
-            goal = await self.get(goal_id)
+            goal = await self._saved(goal_id)
             before = goal.model_copy(deep=True)
             if goal.status not in when:
                 raise GoalClosedError(f"Goal {goal_id} is {goal.status.value}: set a new one")
@@ -785,9 +886,11 @@ class Goals:
         itself; one that has not started, or that waits for a person, goes."""
         state = await self._store.get_schedule_state(goal.task_id)
         if state is not None and not state.paused:
-            reason = f"The goal is {goal.status.value}"
+            reason = f"{_RESTED}{goal.status.value}"
             await self._store.set_schedule_paused(goal.task_id, True, reason=reason)
         for run in await self._store.list_active_runs(goal.task_id):
+            if run.run_id in self._manager._supervisor.active_agent_tasks:
+                continue  # in progress: a client resumed it, though it reads as waiting
             if run.status in {RunStatus.QUEUED, *WAITING_RUN_STATUSES}:
                 await self._manager._supervisor.cancel_run(run.run_id)
         if goal.status in {GoalStatus.MET, GoalStatus.EXPIRED}:
@@ -802,15 +905,17 @@ class Goals:
         if not goal.wake_soon or await self._store.list_active_runs(goal.task_id):
             return
         for _ in range(_SAVE_RETRIES):
-            current = await self.get(goal.goal_id)
+            current = await self._saved(goal.goal_id)
             if not current.wake_soon:
                 return
+            # In this order: a process that dies in between wakes the agent
+            # twice. The other way round, a rejection was read a day later.
+            await self._due(goal.task_id, utc_now())
             current.wake_soon = False
             try:
                 await self._store.save_goal(current, current.version)
             except GoalConflictError:
                 continue
-            await self._due(goal.task_id, utc_now())
             return
 
     async def _due(self, task_id: str, when: datetime) -> None:
@@ -848,6 +953,14 @@ class Goals:
         except Exception as exc:  # noqa: BLE001 - a check that fails cannot tell.
             logger.warning(f"Goal {goal.goal_id}: the check {item.check!r} failed: {type(exc).__name__}: {exc}")
             return None, None
+
+
+# Why ``_rest`` paused a goal's schedule. Its own pauses are the ones it undoes.
+_RESTED = "The goal is "
+
+
+def _rested(state: Any) -> bool:
+    return (state.paused_reason or "").startswith(_RESTED)
 
 
 # --- the rules ---------------------------------------------------------------

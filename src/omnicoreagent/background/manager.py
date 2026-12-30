@@ -209,6 +209,8 @@ class BackgroundAgentManager:
         spec = spec_from_agent(agent_id, agent)
         if creates_goals is not None:
             self.goals._let_create(agent_id, agent, creates_goals)
+        if hasattr(agent, "_resume_in_background"):
+            agent._resume_in_background = self._supervisor.resume_for_a_client
         self._agents[agent_id] = agent
         await self.task_store.save_agent(spec)
         if any(remembers(task) for task in await self.task_store.list_tasks(agent_id=agent_id)):

@@ -382,6 +382,14 @@ async def budgets_of(goal: Goal) -> list[dict[str, Any]]: ...
 
 The limits a run of this goal spends against: the goal's own, and those of every goal above it.
 
+### `can_settle`
+
+```python
+async def can_settle(goal_id: str) -> bool: ...
+```
+
+Whether a run of the goal may start in this process. Without one of its checks, nothing here could tell that the goal is met: the runs would go on and spend. They are left to a worker that has it.
+
 ### `change`
 
 ```python
@@ -422,7 +430,7 @@ Set a goal, and wake the agent to start on it.
 async def get(goal_id: str) -> Goal: ...
 ```
 
-The goal as it stands: `status`, `done`, `left`, `notes`.
+The goal as it stands: `status`, `done`, `left`, `notes`. When an active goal can't go on for now, `reason` says what it waits for.
 
 ### `list`
 
