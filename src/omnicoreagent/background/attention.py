@@ -70,7 +70,9 @@ class Attention(StrictModel):
     goal_id: str | None = None
     # Who set the goal, or judges it: the person to tell.
     person: str | None = None
-    # For an approval: ``approval_id``, ``tool_name`` and ``arguments`` of each.
+    # For an approval, of each: ``approval_id``, ``tool_name``, ``arguments``,
+    # ``expires_at``, the ``reason`` it is asked, and a ``warning`` when an
+    # earlier call may already have done it (``earlier_calls`` says which).
     approvals: list[dict[str, Any]] = Field(default_factory=list)
 
 
@@ -229,7 +231,11 @@ class Attendant:
         calls = ", ".join(
             f"{item['tool_name']} {json.dumps(item['arguments'], ensure_ascii=False)}" for item in approvals
         )
-        question = f"May {run.agent_id} do this? {calls or run.result_preview}"
+        # That it may have happened already is what a person has to know most: a
+        # reviewer said yes to a question that left it out, and the email went
+        # twice (2026-12-29).
+        warnings = dict.fromkeys(item["warning"] for item in approvals if item["warning"])
+        question = ". ".join([f"May {run.agent_id} do this? {calls or run.result_preview}", *warnings])
         return Attention(kind=AttentionKind.APPROVAL, question=question, approvals=approvals, **said)
 
     async def _pending(self, run: BackgroundRun) -> list[dict[str, Any]]:
@@ -239,7 +245,13 @@ class Attendant:
             logger.warning(f"Could not read run {run.run_id}: {type(exc).__name__}: {exc}")
             record = None
         return [
-            {key: item.get(key) for key in ("approval_id", "tool_name", "arguments", "expires_at")}
+            {
+                key: item.get(key)
+                for key in (
+                    "approval_id", "tool_name", "arguments", "expires_at",
+                    "reason", "warning", "earlier_calls",
+                )
+            }
             for item in (record or {}).get("approvals") or []
             if item.get("status") == "pending"
         ]

@@ -29,7 +29,8 @@ from omnicoreagent.background.models import (
 )
 from omnicoreagent.background.store.base import AbstractTaskStore
 from omnicoreagent.core.logging import logger
-from omnicoreagent.core.tools.uncertain_repeat import BY_CHECK, run_check, unsettled_calls
+from omnicoreagent.core.runs import ANSWERS, BY_CHECK, answers_on, settled
+from omnicoreagent.core.tools.uncertain_repeat import run_check, unsettled_calls
 from omnicoreagent.core.work import WorkContext
 
 # Where a task's own metadata says that its runs remember each other.
@@ -84,7 +85,7 @@ class BetweenRuns:
         note = wake_up_note(
             run,
             earlier[0] if earlier else None,
-            [call for call in left_open if not call.get("repeat_answer", {}).get("earlier_run")],
+            [call for call in left_open if call.get("happened") is not None or not settled(call)],
         )
         # One that did not happen is no repeat of anything: the run may do it.
         carried = [call for call in left_open if call.pop("happened", None) is not False]
@@ -127,7 +128,7 @@ async def ask_the_checks(calls: list[dict[str, Any]], local_tools: Any) -> None:
             getattr(tool, "check", None) is None
             or call.get("provider") != "local"
             or call.get("arguments") is None
-            or call.get("repeat_answer") is not None
+            or settled(call)
         ):
             continue
         try:
@@ -143,9 +144,10 @@ async def ask_the_checks(calls: list[dict[str, Any]], local_tools: Any) -> None:
         call["happened"] = happened
         if happened:
             # Still handed over: asked for again in this run, it is refused.
-            call["repeat_answer"] = {
-                "decision": "deny", "by": BY_CHECK, "digest": call.get("arguments_digest"),
-            }
+            call[ANSWERS] = [
+                *answers_on(call),
+                {"decision": "deny", "by": BY_CHECK, "digest": call.get("arguments_digest")},
+            ]
 
 
 def wake_up_note(

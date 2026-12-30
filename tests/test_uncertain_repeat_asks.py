@@ -183,6 +183,27 @@ async def test_a_yes_settles_it_and_later_payments_ask_nothing():
 
 
 @pytest.mark.asyncio
+async def test_a_yes_to_another_payment_does_not_settle_the_lost_one():
+    """Two reviewers said yes to Ben's email, and Ada's, which had been lost,
+    was sent a second time with no question (2026-12-29)."""
+    agent, ledger = await _agent(
+        [call("c1")], [call("c2", order_id="7", amount=1)], [call("c3", order_id="8", amount=1)],
+        [call("c4")], [call("c5")], "done",
+    )
+    await _lose_the_first_call(agent, ledger)
+
+    paused = await _answer(agent, await agent.resume("r1"), "approve")
+
+    assert paused["status"] == "awaiting_approval", "it paid 1042 again and asked nobody"
+    assert ledger == ["1042", "7", "8"], "the yes was to 7, and 8 needs no second question"
+    (approval,) = [a for a in paused["approvals"] if a["tool_call_id"] == "c4"]
+    assert "with the same arguments" in approval["reason"]
+    await agent.resolve_approval("r1", approval["approval_id"], decision="approve", approver="alice")
+    assert (await agent.resume("r1"))["status"] == "success"
+    assert ledger == ["1042", "7", "8", "1042", "1042"], "a yes to the same payment settles it"
+
+
+@pytest.mark.asyncio
 async def test_a_no_settles_it_too():
     """The same payment stays refused with no new question, another one runs,
     and the model hears why, with the person's note."""
@@ -378,13 +399,28 @@ async def test_skip_never_waits_and_never_runs_the_same_call_again():
 
 
 @pytest.mark.asyncio
+async def test_skip_holds_other_work_once_and_the_lost_call_for_good():
+    """The model is told to ask again if it is for different work."""
+    agent, ledger = await _agent(
+        [call("c1")], [call("c2", order_id="7", amount=1)], [call("c3", order_id="7", amount=1)],
+        [call("c4")], [call("c5")], "done", uncertain_repeat="skip",
+    )
+    await _lose_the_first_call(agent, ledger)
+
+    assert (await agent.resume("r1"))["status"] == "success"
+    assert ledger == ["1042", "7"]
+
+
+@pytest.mark.asyncio
 async def test_the_question_says_which_call_and_keeps_the_developers_hint_apart():
     agent, ledger = await _agent([call("c1")], [call("c2", order_id="1042", amount=41)])
     await _lose_the_first_call(agent, ledger)
 
     (approval,) = (await agent.resume("r1"))["approvals"]
 
-    assert approval["reason"].startswith("An earlier pay call with different arguments (started 20")
+    assert approval["reason"].startswith(
+        'An earlier pay call with different arguments, {"order_id": "1042", "amount": 42} (started 20'
+    )
     assert "idempotent" not in approval["reason"] + approval["warning"]
     assert "register it with idempotent=True" in approval["developer_hint"]
 

@@ -10,6 +10,7 @@ from typing import Any
 from uuid import uuid4
 
 from omnicoreagent.core.logging import logger
+from omnicoreagent.core.memory_store.in_memory import InMemoryStore
 
 from omnicoreagent.background.agent_goals import AgentGoals
 from omnicoreagent.background.attention import Attendant, Attention
@@ -41,7 +42,7 @@ from omnicoreagent.background.models import (
     coerce_model,
     utc_now,
 )
-from omnicoreagent.background.between_runs import REMEMBER_KEY, check_can_remember
+from omnicoreagent.background.between_runs import REMEMBER_KEY, check_can_remember, remembers
 from omnicoreagent.background.event_log import BackgroundEventLog
 from omnicoreagent.background.failures import PAUSE_KEY, SINCE_KEY, check_pause_after
 from omnicoreagent.background.goals import Goals
@@ -51,6 +52,7 @@ from omnicoreagent.background.run_helpers import (
 from omnicoreagent.background.scheduler import BackgroundScheduleDispatcher
 from omnicoreagent.background.stops import stopped, was_stopped
 from omnicoreagent.background.store.base import AbstractTaskStore
+from omnicoreagent.background.store.in_memory import InMemoryTaskStore
 from omnicoreagent.background.store.router import TaskStoreRouter
 from omnicoreagent.background.supervisor import BackgroundSupervisor
 from omnicoreagent.background.waiting import (
@@ -131,6 +133,7 @@ class BackgroundAgentManager:
         self.governance_engine = governance_engine
 
         self._agents: dict[str, Any] = {}
+        self._warned_of: set[str] = set()
         self._running = False
         self._worker_task: asyncio.Task | None = None
         self._stop_event = asyncio.Event()
@@ -208,6 +211,8 @@ class BackgroundAgentManager:
             self.goals._let_create(agent_id, agent, creates_goals)
         self._agents[agent_id] = agent
         await self.task_store.save_agent(spec)
+        if any(remembers(task) for task in await self.task_store.list_tasks(agent_id=agent_id)):
+            self._warn_if_it_forgets(agent_id)
         await self._maybe_register_reflection(agent_id, agent, replace=replace)
         return spec
 
@@ -551,6 +556,8 @@ class BackgroundAgentManager:
                 }
             )
         await self.task_store.save_task(task)
+        if remembers(task):
+            self._warn_if_it_forgets(task.agent_id)
         if existing is not None:
             state = await self.task_store.get_schedule_state(task.task_id)
             if state is not None and state.paused and "policy snapshot" in (state.paused_reason or ""):
@@ -559,6 +566,26 @@ class BackgroundAgentManager:
                 # the re-bound schedule stayed paused for good).
                 await self.task_store.set_schedule_paused(task.task_id, False)
         return task
+
+    def _warn_if_it_forgets(self, agent_id: str) -> None:
+        """Say so when an agent's work is saved and its memory is not.
+
+        The calls a run lost, what its goal has spent and what it waits for are
+        in the agent's memory store, which is in memory unless it is given
+        another. The first example of the goals page was set up like that: after
+        a crash an email was sent again, and nobody was asked (2026-12-29)."""
+        # An agent has no router until it first runs, unless it was given one.
+        router = getattr(self._agents.get(agent_id), "memory_router", False)
+        forgets = router is None or isinstance(getattr(router, "memory_store", None), InMemoryStore)
+        saved = type(self.task_store) is not InMemoryTaskStore
+        if saved and forgets and agent_id not in self._warned_of:
+            self._warned_of.add(agent_id)
+            logger.warning(
+                f"Agent {agent_id!r} keeps its memory in this process, and its tasks in a saved "
+                "store. After a restart it won't know which tool calls were cut off, so it can "
+                "repeat them, and its goals' budgets start again. Give the agent a saved memory "
+                "store too: OmniCoreAgent(memory_router=MemoryRouter('sql'))"
+            )
 
     async def update_task(
         self, task_id: str, patch: dict[str, Any]
