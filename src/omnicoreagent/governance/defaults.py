@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from copy import deepcopy
+
 from omnicoreagent.governance.hashing import attach_policy_hash
 from omnicoreagent.governance.models import (
     PolicyConstraints,
@@ -48,22 +50,27 @@ def _sandbox_ask_rules() -> list[PolicyRule]:
     ]
 
 
+# A goal's own tools write its record, and choose when it is worked on next
+# within the limits it was set with: allowed in every profile. Setting a goal is
+# new work, so each profile decides that for itself.
+_GOAL_PROGRESS = PolicyRule(
+    rule_id="allow_goal_progress", effect=PolicyEffect.ALLOW, capability="goal.progress"
+)
+_GOAL_WAKEUP = PolicyRule(
+    rule_id="allow_goal_wakeup", effect=PolicyEffect.ALLOW, capability="goal.wakeup.set"
+)
+_MAY_SET_GOALS = PolicyRule(
+    rule_id="allow_goal_creation", effect=PolicyEffect.ALLOW, capability="goal.create"
+)
+_ASKS_TO_SET_GOALS = PolicyRule(
+    rule_id="ask_goal_creation", effect=PolicyEffect.ASK, capability="goal.create"
+)
+# Not part of a policy's hash (governance/hashing.py says why).
+RULES_FOR_GOALS = (_GOAL_PROGRESS, _GOAL_WAKEUP, _MAY_SET_GOALS, _ASKS_TO_SET_GOALS)
+
+
 def _goal_rules() -> list[PolicyRule]:
-    """A goal's own tools write its record, and choose when it is worked on next
-    within the limits it was set with: allowed in every profile. Setting a goal
-    is new work, so each profile decides that for itself."""
-    return [
-        PolicyRule(
-            rule_id="allow_goal_progress",
-            effect=PolicyEffect.ALLOW,
-            capability="goal.progress",
-        ),
-        PolicyRule(
-            rule_id="allow_goal_wakeup",
-            effect=PolicyEffect.ALLOW,
-            capability="goal.wakeup.set",
-        ),
-    ]
+    return [deepcopy(_GOAL_PROGRESS), deepcopy(_GOAL_WAKEUP)]
 
 
 def _sandbox_allow_rules() -> list[PolicyRule]:
@@ -179,11 +186,7 @@ def _permissive_dev_policy() -> PolicyEnvelope:
                     effect=PolicyEffect.ALLOW,
                     capability="subagent.*",
                 ),
-                PolicyRule(
-                    rule_id="allow_goal_creation",
-                    effect=PolicyEffect.ALLOW,
-                    capability="goal.create",
-                ),
+                deepcopy(_MAY_SET_GOALS),
                 PolicyRule(
                     rule_id="allow_background_execution",
                     effect=PolicyEffect.ALLOW,
@@ -270,11 +273,7 @@ def _interactive_dev_policy() -> PolicyEnvelope:
                     effect=PolicyEffect.ASK,
                     capability="subagent.*",
                 ),
-                PolicyRule(
-                    rule_id="ask_goal_creation",
-                    effect=PolicyEffect.ASK,
-                    capability="goal.create",
-                ),
+                deepcopy(_ASKS_TO_SET_GOALS),
                 PolicyRule(
                     rule_id="ask_background_execution",
                     effect=PolicyEffect.ASK,

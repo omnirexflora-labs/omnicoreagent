@@ -23,7 +23,7 @@ from typing import Any
 
 from pydantic import Field
 
-from omnicoreagent.background.goal_models import Goal, GoalStatus
+from omnicoreagent.background.goal_models import GOAL_KEY, Goal, GoalStatus
 from omnicoreagent.background.models import (
     WAITING_RUN_STATUSES,
     BackgroundRun,
@@ -94,7 +94,7 @@ class Attendant:
         await self._save(
             Notice(
                 key=f"run:{run.run_id}:{run.attempt}", agent_id=run.agent_id, task_id=run.task_id,
-                run_id=run.run_id, goal_id=run.metadata.get("goal_id"), state=status.value,
+                run_id=run.run_id, goal_id=run.metadata.get(GOAL_KEY), state=status.value,
             )
         )
 

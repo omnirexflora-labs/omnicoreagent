@@ -21,6 +21,10 @@ NOTES_KEPT = 50
 CHANGES_KEPT = 20
 RESULTS_AT_MOST = 50
 
+# Where a goal's background task says which goal it works on. The other names
+# in a task's metadata are the app's: a CRM's own "goal_id" there cancelled
+# every run of its task (the 2026-12-29 review).
+GOAL_KEY = "omnicoreagent.goal_id"
 # Who set a goal when your own code did, and what your code may act as.
 DEVELOPER = "developer"
 

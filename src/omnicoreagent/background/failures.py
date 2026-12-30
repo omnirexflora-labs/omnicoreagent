@@ -14,8 +14,8 @@ from typing import Any
 from omnicoreagent.background.models import BackgroundRun, BackgroundTaskSpec, RunStatus
 
 # On the task's own metadata: how many in a row, and since when they count.
-PAUSE_KEY = "pause_after_failures"
-SINCE_KEY = "failures_count_since"
+PAUSE_KEY = "omnicoreagent.pause_after_failures"
+SINCE_KEY = "omnicoreagent.failures_count_since"
 
 _FAILED = {RunStatus.FAILED, RunStatus.TIMEOUT}
 _ERROR_SHOWN = 300

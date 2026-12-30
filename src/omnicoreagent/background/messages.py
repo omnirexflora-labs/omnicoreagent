@@ -23,7 +23,7 @@ import time
 from typing import Any
 
 from omnicoreagent.background.errors import GoalClosedError, TaskNotFoundError
-from omnicoreagent.background.goal_models import Goal, GoalStatus
+from omnicoreagent.background.goal_models import GOAL_KEY, Goal, GoalStatus
 from omnicoreagent.background.models import (
     TERMINAL_RUN_STATUSES,
     WAITING_RUN_STATUSES,
@@ -148,7 +148,7 @@ class Messages:
         return f"the goal is {goal.status.value}. {goal.reason}"
 
     async def _goal_of(self, task: BackgroundTaskSpec) -> Goal | None:
-        goal_id = task.metadata.get("goal_id")
+        goal_id = task.metadata.get(GOAL_KEY)
         return await self._store.get_goal(goal_id) if goal_id else None
 
     # --- the worker --------------------------------------------------------
