@@ -171,7 +171,13 @@ async def test_the_session_that_comes_back_still_finds_its_result(tmp_path):
     (saved,) = _results(agent)
     _age(agent, 8)
     agent._tool_result_retention_next = 0.0
-    agent.llm_connection = Script([call("c2", tool="read_artifact", artifact_id=saved)], "still there")
+
+    class Slowly(Script):
+        async def llm_call(self, *args, **kwargs):
+            await asyncio.wait({agent._tool_result_clean_up})
+            return await super().llm_call(*args, **kwargs)
+
+    agent.llm_connection = Slowly([call("c2", tool="read_artifact", artifact_id=saved)], "still there")
     result = await agent.run("what was in it?", session_id="s1")
     await agent._tool_result_clean_up
     assert result["response"] == "still there" and saved in _results(agent)
@@ -344,23 +350,50 @@ async def test_a_restarted_server_with_a_database_removes_what_it_saved_before(t
     assert (await agent.prune_tool_results())["removed"] == 1
 
 
-def test_a_memory_is_named_by_its_database_and_never_by_its_password():
-    from types import SimpleNamespace as Store
-
-    from omnicoreagent.core.memory_store.in_memory import InMemoryStore
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", sorted(BACKENDS))
+async def test_the_database_itself_says_which_memory_it_is(kind, tmp_path):
+    """Its address doesn't: two servers can each have a file at the same path, or a
+    database at localhost, and one removed what a run of the other waited for."""
     from omnicoreagent.core.runs import which_memory
 
-    def named(**known):
-        return which_memory(Store(memory_store=Store(**known)))
+    one, again = BACKENDS[kind](tmp_path), BACKENDS[kind](tmp_path)
+    name = await which_memory(one)
+    assert name == await which_memory(one) and len(name) >= 32
+    if kind == "in_memory":
+        assert name != await which_memory(again)
+    else:
+        assert name == await which_memory(again)
 
-    one = named(db_url="postgresql://ada:secret@db:5432/app")
-    assert one == named(db_url="postgresql+psycopg2://bo:other@db:5432/app?sslmode=require")
-    assert one != named(db_url="postgresql://ada:secret@db:5432/other") and "secret" not in one
-    assert named(redis_url="redis://:pw@cache:6379/0") != named(redis_url="redis://:pw@cache:6379/1")
-    assert named(uri="mongodb://m", db_name="a") != named(uri="mongodb://m", db_name="b")
-    mine = InMemoryStore()
-    assert which_memory(mine) == which_memory(mine) != which_memory(InMemoryStore())
-    assert named(db_url="sqlite:///:memory:") != named(db_url="sqlite:///:memory:")
+
+@pytest.mark.asyncio
+async def test_two_files_at_one_path_are_two_memories(tmp_path):
+    from omnicoreagent.core.runs import which_memory
+
+    store = BACKENDS["sql"](tmp_path)
+    name = await which_memory(store)
+    await store.close()
+    kept = [path for path in tmp_path.iterdir() if ".db" in path.name]
+    assert kept
+    for path in kept:  # The other server's disk has nothing at that path yet.
+        path.rename(path.with_name("a_" + path.name))
+    assert name != await which_memory(BACKENDS["sql"](tmp_path))
+
+
+@pytest.mark.asyncio
+async def test_a_store_that_cannot_keep_a_name_never_shares_one():
+    from omnicoreagent.core.runs import which_memory
+
+    class Old:
+        """Written for 0.8.2."""
+
+    class Away:
+        async def claim_session(self, session_id, user_id):
+            raise ConnectionError("away")
+
+    old, away = Old(), Away()
+    assert await which_memory(old) == await which_memory(old) != await which_memory(Old())
+    assert await which_memory(away) != await which_memory(away), "a guess must not stay"
 
 
 @pytest.mark.asyncio

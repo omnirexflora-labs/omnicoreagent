@@ -153,3 +153,12 @@ async def test_a_long_session_is_read_to_its_end(kind, tmp_path):
     messages = await store.get_messages(session, "a")
     assert len(messages) == (1102 if kind == "mongodb" else 22)
     assert "the last" in [m["content"] for m in messages]
+
+
+@pytest.mark.asyncio
+async def test_one_damaged_entry_does_not_cost_a_session_its_history(tmp_path):
+    session, store = f"s_{os.urandom(4).hex()}", BACKENDS["redis"](tmp_path)
+    await store.store_message("user", "my order is 77", {"agent_name": "desk"}, session)
+    client = await store._get_client()
+    await client.zadd(f"omnicoreagent_memory:{session}", {'"no message"': 1.0})
+    assert [m["content"] for m in await store.get_messages(session, "desk")] == ["my order is 77"]

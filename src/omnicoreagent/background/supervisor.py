@@ -240,12 +240,15 @@ class BackgroundSupervisor:
         self.active_agent_tasks: dict[str, asyncio.Task] = {}
         # Why each of them is cancelled, for the agent's own record.
         self.stop_reasons: dict[str, Any] = {}
+        self.running_attempts: dict[str, _RunningAttempt] = {}
         # Runs whose agents ``shutdown`` stopped, before the task that waits for them.
         self.stopped_by_shutdown: set[str] = set()
         self.shutting_down = False
         # How often it has begun: whoever waited for a run since before then
         # would wait for a worker that is gone.
         self.shutdowns = 0
+        # Since the last one, nothing has been started here.
+        self.has_shut_down = False
         # Whether a worker loop has ever run here, and so will again.
         self.has_worker = False
         # Runs this worker stopped because it lost their lease.
@@ -253,10 +256,13 @@ class BackgroundSupervisor:
 
     def begin_shutdown(self) -> None:
         """Before anything is stopped: the runs in progress are to go on later."""
-        self.shutting_down = True
+        self.shutting_down = self.has_shut_down = True
         self.shutdowns += 1
-        for why in self.stop_reasons.values():
-            why.reason = why.reason or WORKER_GONE
+        for run_id, why in self.stop_reasons.items():
+            # One that ends here is not marked: its record said "interrupted", so
+            # with a retry left it went on all the same (a review, 2026-12-30).
+            if why.reason is None and self._goes_on_later(self.running_attempts[run_id]):
+                why.reason = WORKER_GONE
 
     def _goes_on_later(self, running: _RunningAttempt) -> bool:
         """Whether a run that is stopped now, by nobody's cancel, goes on with the
@@ -291,23 +297,28 @@ class BackgroundSupervisor:
             if timeout_seconds and timeout_seconds > 0
             else None
         )
-        shutdowns = self.shutdowns
+        # Asked in the middle of a shutdown, it isn't begun after it.
+        shutdowns = self.shutdowns - self.shutting_down
         while True:
-            latest = await self.task_store.get_run(run_id)
+            latest = await self.read_run_around_a_shutdown(run_id)
             if not latest:
                 raise RunNotFoundError(f"Run not found: {run_id}")
             if latest.status in SETTLED_RUN_STATUSES:
                 return latest
             if self.shutdowns != shutdowns:
                 if self.shutting_down:
-                    await asyncio.sleep(poll_interval_seconds)
                     continue
                 return latest  # left to the next worker: nothing starts here again
 
             if latest.status == RunStatus.QUEUED and is_run_due(latest):
                 execution_task = self.get_or_start_inline_execution_task(run_id)
                 if deadline is None:
-                    executed = await execution_task
+                    try:
+                        executed = await execution_task
+                    except asyncio.CancelledError:
+                        if self._not_by_a_shutdown(shutdowns):
+                            raise
+                        continue
                     if not executed:
                         return await self.task_store.get_run(run_id) or latest
                     continue
@@ -325,6 +336,10 @@ class BackgroundSupervisor:
                         continue
                 except asyncio.TimeoutError:
                     return await self.task_store.get_run(run_id) or latest
+                except asyncio.CancelledError:
+                    if self._not_by_a_shutdown(shutdowns):
+                        raise
+                    continue
 
             if deadline is None and latest.status == RunStatus.QUEUED:
                 return latest
@@ -339,6 +354,25 @@ class BackgroundSupervisor:
                     poll_interval_seconds,
                 )
             )
+
+    async def read_run_around_a_shutdown(self, run_id: str) -> BackgroundRun | None:
+        """For whoever waits for a run: not while a shutdown is on its way, which
+        closes the store, and once more where it closed under this very read."""
+        shutdowns = self.shutdowns - self.shutting_down
+        for last in (False, True):
+            while self.shutting_down:
+                await asyncio.sleep(0.02)
+            try:
+                return await self.task_store.get_run(run_id)
+            except Exception:
+                if last or self.shutdowns == shutdowns:
+                    raise
+
+    def _not_by_a_shutdown(self, shutdowns: int) -> bool:
+        """Whether the caller itself is cancelled. When a shutdown stopped the run
+        that it waits for, it gets the run back, and no CancelledError."""
+        me = asyncio.current_task()
+        return self.shutdowns == shutdowns or (me is not None and me.cancelling() > 0)
 
     def get_or_start_inline_execution_task(self, run_id: str) -> asyncio.Task:
         existing = self.inline_execution_tasks.get(run_id)
@@ -1432,6 +1466,7 @@ class BackgroundSupervisor:
         )
         self.track_active_agent_task(running.run.run_id, agent_task)
         self.stop_reasons[running.run.run_id] = why
+        self.running_attempts[running.run.run_id] = running
         if self._goes_on_later(running):
             why.reason = WORKER_GONE  # unless somebody asked: that is looked up first
         try:
@@ -1445,6 +1480,7 @@ class BackgroundSupervisor:
             raise
         finally:
             self.stop_reasons.pop(running.run.run_id, None)
+            self.running_attempts.pop(running.run.run_id, None)
 
     async def _read_what_it_did(self, running: _RunningAttempt) -> bool | None:
         """Read the record of a run that is tried again, and say whether the agent

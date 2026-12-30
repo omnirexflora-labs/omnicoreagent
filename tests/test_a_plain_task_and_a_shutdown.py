@@ -293,7 +293,7 @@ async def test_a_question_asked_before_the_shutdown_still_waits(store, looks_soo
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("options", [{}, {"remember_between_runs": True}])
+@pytest.mark.parametrize("options", [{}, {"remember_between_runs": True}, {"retry_policy": {"max_retries": 1, "initial_delay_seconds": 0}}])
 async def test_a_script_without_a_worker_is_not_blocked_by_its_last_run(options, store):
     """``run_now(wait=True, timeout_seconds=)`` and ``shutdown()``, as a cron job does.
     Queued again, the run waited for a worker that never comes, and every later one
@@ -341,7 +341,8 @@ async def test_whoever_waits_for_the_run_is_answered(waits, store):
 
 
 @pytest.mark.asyncio
-async def test_an_apps_own_run_is_not_begun_again(store):
+@pytest.mark.parametrize("retries", [0, 1])
+async def test_an_apps_own_run_is_not_begun_again(retries, store):
     """Its ``run`` charges a customer and then has ours do the rest. The record says
     nothing of the charge, so the next worker would make it again."""
     from omnicoreagent import OmniCoreAgent
@@ -353,24 +354,27 @@ async def test_an_apps_own_run_is_not_begun_again(store):
             charged.append(kwargs["run_id"])
             return await super().run(query, **kwargs)
 
-    agent = await _agent("x", "y")
+    sent = []
+    agent = await _agent([call("c1", tool="send", to="ada")], "x", "y", tools=_sends(sent))
     agent.__class__ = Billing
-    _model(agent, 30)
+    _model(agent, None, 30)
     first = await _manager(agent, store)
-    await _register(first)
+    await _register(first, retry_policy={"max_retries": retries, "initial_delay_seconds": 0})
     await first.start()
     run_id = (await first.run_now("t")).run_id
 
-    async def thinks():
-        return (await agent.get_run(run_id) or {}).get("status") == "running"
+    async def has_sent():
+        calls = (await agent.get_run(run_id) or {}).get("tool_calls") or [{}]
+        return calls[0].get("outcome") == "success"
 
-    await _seen(thinks)
+    await _seen(has_sent)
     await first.shutdown()
     second = await _manager(agent, store)
     await second.start()
     try:
         ended = await _over(second, run_id)
-        assert ended.status == RunStatus.FAILED and "worker shutdown" in ended.error and charged == [run_id]
+        assert ended.status == RunStatus.FAILED and "worker shutdown" in ended.error
+        assert (charged, sent) == ([run_id], ["ada"])
     finally:
         await second.shutdown()
 
@@ -408,5 +412,99 @@ async def test_a_memory_that_is_away_at_the_shutdown_costs_no_run(how, store, mo
         ended = await _over(second, run_id)
         assert (ended.status, ended.result_preview) == (RunStatus.COMPLETED, "all sent"), ended.error
         assert sent == ["ada"]
+    finally:
+        await second.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["during it", "after it"])
+@pytest.mark.parametrize("waits", ["wait_for_run", "run_until_terminal"])
+async def test_whoever_begins_to_wait_too_late_is_answered(waits, when, store):
+    """Nobody here goes on with the run. The wait never ended (a review, 2026-12-30)."""
+    sent = []
+    agent = await _agent([call("c1", tool="send", to="ada")], "done", tools=_sends(sent))
+    _model(agent, None, 30)
+    manager = await _manager(agent, store)
+    await _register(manager)
+    await manager.start()
+    run_id = await _begins(manager, "t", sent)
+    if when == "during it":
+        ends = asyncio.create_task(manager.shutdown())
+        await asyncio.sleep(0)
+        left = await asyncio.wait_for(getattr(manager, waits)(run_id), 5)
+        await ends
+    elif waits == "wait_for_run":
+        await manager.shutdown()
+        left = await asyncio.wait_for(manager.wait_for_run(run_id), 5)
+    else:  # Asked for after the shutdown, it runs the run here, as documented.
+        await manager.shutdown()
+        _model(agent, None)
+        left = await asyncio.wait_for(manager.run_until_terminal(run_id), 5)
+        assert left.status == RunStatus.COMPLETED and sent == ["ada"]
+        return
+    assert left.status == RunStatus.QUEUED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timeout", [None, 20])
+async def test_a_caller_that_runs_it_itself_gets_the_run_and_no_cancelled_error(timeout, store):
+    sent = []
+    agent = await _agent([call("c1", tool="send", to="ada")], "done", tools=_sends(sent))
+    _model(agent, None, 30)
+    manager = await _manager(agent, store)
+    await _register(manager)
+    caller = asyncio.create_task(manager.run_now("t", wait=True, timeout_seconds=timeout))
+
+    async def has_sent():
+        return sent
+
+    await _seen(has_sent)
+    await manager.shutdown()
+    left = await asyncio.wait_for(caller, 5)
+    assert left.status == RunStatus.FAILED and "worker shutdown" in left.error
+
+
+@pytest.mark.asyncio
+async def test_a_caller_that_is_cancelled_itself_still_is(store):
+    agent = await _agent("done")
+    _model(agent, 30)
+    manager = await _manager(agent, store)
+    await _register(manager)
+    caller = asyncio.create_task(manager.run_now("t", wait=True))
+    await asyncio.sleep(0.3)
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_first_save_that_lands_after_the_shutdown_cut_it(store):
+    """The database had the write already when the run was cancelled. The run's own
+    next save met it, took it for another process's, and left "running" there."""
+    agent = await _agent("done")
+    memory = agent.memory_router.memory_store
+    save, saving = memory.save_run_state, asyncio.Event()
+
+    async def save_run_state(record, expected_version):
+        version = await save(record, expected_version)
+        if not saving.is_set():
+            saving.set()
+            await asyncio.sleep(30)  # the answer is on its way
+        return version
+
+    memory.save_run_state = save_run_state
+    first = await _manager(agent, store)
+    await _register(first)
+    await first.start()
+    run_id = (await first.run_now("t")).run_id
+    await asyncio.wait_for(saving.wait(), 5)
+    await first.shutdown()
+    assert (await agent.get_run(run_id))["status"] == "interrupted"
+    second = await _manager(agent, store)
+    await second.start()
+    try:
+        ended = await _over(second, run_id)
+        assert (ended.status, ended.result_preview) == (RunStatus.COMPLETED, "done"), ended.error
     finally:
         await second.shutdown()

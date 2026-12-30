@@ -33,6 +33,7 @@ from omnicoreagent.core.runs import (
     note_side_effects,
     resume_cause,
     supports_run_state,
+    which_memory,
 )
 from omnicoreagent.core.sessions import (
     NotYourSessionError,
@@ -1132,6 +1133,8 @@ class OmniCoreAgent:
                 # race removed the winner's sandbox (found merging the P6
                 # tracks, 2026-10-07).
                 await self._remove_run_sandboxes(run_id)
+            if run_tracker.artifact_memory is None:
+                run_tracker.artifact_memory = await which_memory(self.memory_router)
             self._clean_tool_results_when_due()
             # Keeps the heartbeat fresh during long model or tool calls.
             keep_alive = asyncio.create_task(run_tracker.keep_alive())

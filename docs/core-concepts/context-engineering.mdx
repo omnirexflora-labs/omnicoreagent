@@ -225,7 +225,8 @@ These stay, however old they are:
 - **another agent's results**, and any file that isn't a saved result
 - **a result that doesn't say whose it is**: saved by 0.8.2 or earlier, or with `include_metadata` off
 - **what a process with another memory saved.** Its runs can't be seen from here. With the memory in the process
-  (the default), that is everything saved before the last restart, so give an agent that cleans up a database
+  (the default), that is everything saved before the last restart, so give an agent that cleans up a database. (Each database keeps a name of its own, so two
+  servers with separate ones are told apart also where both are at `localhost`.)
 
 An agent can look back at a conversation from last month and ask for a result that is gone. It is told that an old
 one may have been removed, and can call the tool again. Choose a number that is longer than people take to come back.

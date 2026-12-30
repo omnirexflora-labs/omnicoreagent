@@ -24,7 +24,8 @@ from omnicoreagent.core.workspace.artifacts import SavedResult, artifact_ids_in,
 _OPEN = ("running", "interrupted", "awaiting_approval", "awaiting_budget", "timeout", "interrupted", "running")
 _AT_MOST = 1_000_000
 # So many are removed at a time, and what is in use is looked at again once that
-# was longer ago than this: a session may come back meanwhile.
+# was longer ago than this: a session may come back meanwhile. Or than a few
+# looks take, where looking is slow.
 _BATCH = 20
 _LOOK_AGAIN_SECONDS = 1.0
 
@@ -32,7 +33,7 @@ _LOOK_AGAIN_SECONDS = 1.0
 async def remove_old_results(agent: Any, days: float, *, unmarked: bool = False) -> dict[str, Any]:
     """Remove this agent's tool results older than ``days``. Raises when it can't
     tell what is in use."""
-    offloader, here = agent.agent.tool_offloader, which_memory(agent.memory_router)
+    offloader, here = agent.agent.tool_offloader, await which_memory(agent.memory_router)
     before = datetime.now(timezone.utc) - timedelta(days=days)
     old: list[SavedResult] = await asyncio.to_thread(offloader.saved_before, before)
     counts = {"removed": 0, "in_use": 0, "unmarked": 0}
@@ -46,13 +47,15 @@ async def remove_old_results(agent: Any, days: float, *, unmarked: bool = False)
             ours.append(result)
         else:
             counts["unmarked"] += 1
-    looked = None
+    looked, look_again = None, 0.0
     while ours:
         batch, ours = ours[:_BATCH], ours[_BATCH:]
-        if looked is None or time.monotonic() - looked > _LOOK_AGAIN_SECONDS:
+        if looked is None or time.monotonic() - looked > look_again:
+            begun = time.monotonic()
             sessions, ids = await _in_use(agent.memory_router)
             over = await _goals_over(agent, before)
             looked = time.monotonic()
+            look_again = max(_LOOK_AGAIN_SECONDS, 3 * (looked - begun))
         free = [
             result for result in batch
             if result.owner not in sessions and result.artifact_id not in ids

@@ -14,10 +14,8 @@ advance one run.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import inspect
 import json
-import os
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -121,29 +119,34 @@ def supports_run_state(store: Any) -> bool:
 
 
 
+# Kept as a session's owner is, which every store saves once and for all.
+_MEMORY_NAME = "omnicoreagent.name-of-this-memory"
 
-def which_memory(memory: Any) -> str:
+
+async def which_memory(memory: Any) -> str:
     """A name for the memory store behind a router: the same one for every process
-    that uses the same database, and one of its own for a store in the process.
-    Without the address, which has a password in it."""
+    that uses the same database. The database keeps it. Its address doesn't do:
+    two servers can each have a database of their own at ``localhost``, or a file
+    at the same path, and one removed what a run of the other waited for (a
+    review, 2026-12-30). A store that can't keep it gets a name of this process."""
     store = getattr(memory, "memory_store", None) or memory
-    address = getattr(store, "db_url", None) or getattr(store, "redis_url", None) or getattr(store, "uri", None)
-    if isinstance(address, str) and ":memory:" not in address and "://" in address:
-        scheme, rest = address.split("://", 1)
-        where = rest.rsplit("@", 1)[-1].partition("?")[0]
-        if scheme.startswith("sqlite"):
-            where = os.path.abspath(where.removeprefix("/"))
-        kind = scheme.partition("+")[0].replace("postgresql", "postgres").replace("rediss", "redis")
-        name = "|".join([kind, where, str(getattr(store, "db_name", "")), str(getattr(store, "collection_name", ""))])
-        return hashlib.sha256(name.encode("utf-8")).hexdigest()[:16]
-    mine = getattr(store, "_name_of_its_own", None)
-    if not isinstance(mine, str):
-        mine = uuid4().hex[:16]
+    known = getattr(store, "_name_of_this_memory", None)
+    if isinstance(known, str):
+        return known
+    name = uuid4().hex
+    if inspect.iscoroutinefunction(getattr(store, "claim_session", None)):
         try:
-            store._name_of_its_own = mine
-        except AttributeError:  # one with __slots__: a new name each time, and its files stay
+            name = await store.claim_session(_MEMORY_NAME, name)
+        except NotImplementedError:
             pass
-    return mine
+        except Exception as exc:  # noqa: BLE001 - asked again by the next run; what this one saves stays.
+            logger.warning(f"Could not read which memory this is: {type(exc).__name__}: {exc}")
+            return name
+    try:
+        store._name_of_this_memory = name
+    except AttributeError:  # one with __slots__: a new name each time, and its files stay
+        pass
+    return name
 
 
 def _now() -> str:
@@ -228,8 +231,9 @@ class RunTracker:
         self.artifact_session: str = lead.artifact_session if lead is not None else session_id
         # And the agent whose ``retention_days`` decides when they go.
         self.artifact_agent: str = lead.artifact_agent if lead is not None else agent_name
-        # And the memory that says which runs are still in progress.
-        self.artifact_memory: str = lead.artifact_memory if lead is not None else which_memory(store)
+        # And the memory that says which runs are still in progress. Read once
+        # the run is on the record (``which_memory``).
+        self.artifact_memory: str | None = lead.artifact_memory if lead is not None else None
         # Awaited before each tool call, a worker's too (core/work.py).
         self.before_a_call = lead.before_a_call if lead is not None else None
         # Messages sent to the work this run is part of (core/work.py). Its
@@ -403,9 +407,11 @@ class RunTracker:
 
     async def _merge_external(self) -> bool:
         """Merge fields other writers own into this record; False on takeover."""
-        if self._version is None:
-            return False  # creating: the record exists, nothing to merge
         stored = await self.store.get_run_state(self.run_id)
+        if self._version is None and (stored is None or stored.get("owner") != self.owner):
+            return False  # creating: the record exists, nothing to merge
+        # The first save was cancelled, and landed all the same. The record then
+        # said "running" for a run that a deploy had stopped (a review, 2026-12-30).
         if stored is None or stored.get("owner") not in {None, self.owner, self._loaded_owner}:
             return False
         mine = {m["id"]: m for m in self.record.get("inbox", [])}

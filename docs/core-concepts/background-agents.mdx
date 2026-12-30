@@ -959,7 +959,7 @@ if it had changed nothing yet.) `list_attempts` shows the lost attempt with the 
   `interrupted` and the run is `queued`. What it had done isn't done again, and a deploy costs it no more than a
   kill does. One that hadn't taken its first step goes back to the queue as it was.
   Whoever waits for the run in that process (`wait_for_run`, `run_until_terminal`, `run_now(wait=True)`) gets it back
-  as `queued`.
+  as it is then: `queued`, or how it ended.
 
   Three kinds of runs end instead, as `failed` with the error `worker shutdown`. With retries left they start over,
   unless a call may have changed something ([above](#retries-and-timeouts)):

@@ -113,7 +113,6 @@ class RedisMemoryStore(AbstractMemoryStore):
         """
         # Counters left in the 0.5.x shape are looked for once per key.
         self._legacy_budgets_moved: set[str] = set()
-        self.redis_url = redis_url
         if redis_url is None:
             logger.debug("RedisMemoryStore skipped - redis_url not provided")
             self._connection_manager = None
@@ -235,11 +234,15 @@ class RedisMemoryStore(AbstractMemoryStore):
             for msg_json in raw_messages:
                 try:
                     msg = json.loads(msg_json)
+                    if not isinstance(msg, dict):
+                        # One damaged entry doesn't cost the session its history.
+                        logger.warning(f"Passed over an entry of session {session_id} that is no message")
+                        continue
                     if msg.get("status", "active") != "active":
                         continue
                     if (
                         agent_name
-                        and msg.get("msg_metadata", {}).get("agent_name") != agent_name
+                        and (msg.get("msg_metadata") or {}).get("agent_name") != agent_name
                     ):
                         continue
                     result.append(msg)

@@ -675,6 +675,7 @@ class BackgroundAgentManager:
         await load_model_client()
         self._stop_event.clear()
         self._running = self._supervisor.has_worker = True
+        self._supervisor.has_shut_down = False
         self._worker_task = asyncio.create_task(self._worker_loop())
         if self.workers > 1:
             self._execute_tasks = [
@@ -1048,12 +1049,13 @@ class BackgroundAgentManager:
         )
         shutdowns = self._supervisor.shutdowns
         while True:
-            latest = await self.task_store.get_run(run_id)
+            latest = await self._supervisor.read_run_around_a_shutdown(run_id)
             if not latest:
                 raise RunNotFoundError(f"Run not found: {run_id}")
             if latest.status in SETTLED_RUN_STATUSES:
                 return latest
-            if self._supervisor.shutdowns != shutdowns and not self._supervisor.shutting_down:
+            gone = self._supervisor.shutdowns != shutdowns or self._supervisor.has_shut_down
+            if gone and not self._supervisor.shutting_down:
                 return latest  # nobody here goes on with it
             if deadline is not None and asyncio.get_running_loop().time() >= deadline:
                 return latest
