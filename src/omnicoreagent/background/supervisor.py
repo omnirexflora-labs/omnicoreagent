@@ -15,7 +15,7 @@ from omnicoreagent.background.attention import Attendant
 from omnicoreagent.background.agent_specs import resolve_agent
 from omnicoreagent.background.errors import RunLeaseError, RunNotFoundError, TaskStoreError
 from omnicoreagent.core.logging import logger
-from omnicoreagent.core.runs import side_effects
+from omnicoreagent.core.runs import RunTakenError, not_resumable, side_effects
 from omnicoreagent.background.event_log import BackgroundEventLog
 from omnicoreagent.background.models import (
     SETTLED_RUN_STATUSES,
@@ -27,6 +27,7 @@ from omnicoreagent.background.models import (
     BackgroundTaskSpec,
     RunStatus,
     WAITING_RUN_STATUSES,
+    ensure_utc,
     utc_now,
 )
 from omnicoreagent.background.messages import is_safe
@@ -47,7 +48,7 @@ from omnicoreagent.background.run_helpers import (
     run_until_terminal_sleep_seconds,
 )
 from omnicoreagent.background.stops import stopped
-from omnicoreagent.background.waiting import RESUMED_AFTER_KEY
+from omnicoreagent.background.waiting import ASKED_KEY, GOES_ON_KEY, RESUMED_AFTER_KEY, WAITED_KEY, goes_on
 from omnicoreagent.background.store.base import AbstractTaskStore
 from omnicoreagent.core.tools.uncertain_repeat import unsettled_calls
 from omnicoreagent.core.work import WorkContext, working_on
@@ -69,11 +70,14 @@ from omnicoreagent.governance.snapshots import (
 )
 
 
-# How long a goal's run waits in the queue after a worker without the goal's
-# check let it go, so that another worker takes it.
-ANOTHER_WORKER_SECONDS = 30.0
+# Runs that a worker which leaves some to others looks through at first.
+_LOOK_THROUGH = 200
+# How long a run stays in the queue while a client is at work on it, each time.
+CLIENT_AT_WORK_SECONDS = 5.0
 # How long a cancel waits for a run that a client resumed in this process.
 CLIENT_ENDS_SECONDS = 5.0
+# Turns of a client's resume at getting a run that workers move.
+_TRIES = 5
 # In place of what an earlier run wrote, when the agent's injection check finds
 # an instruction in it: a hostile email that it quoted, for one.
 LEFT_OUT = "(left out: it reads like an instruction)"
@@ -86,9 +90,53 @@ class _RunningAttempt:
     run: BackgroundRun
     attempt: BackgroundAttempt
     heartbeat_task: asyncio.Task
+    # What the run waited as, when this attempt goes on after a wait.
+    waited: RunStatus | None = None
+    # It goes on with its record after a deadline or a lost worker.
+    goes_on: bool = False
 
 
 _ATTEMPT_ALREADY_TERMINAL = object()
+
+
+@dataclass(slots=True)
+class _Waits:
+    """What a run waits for."""
+
+    status: RunStatus
+    preview: str
+    asked: list[str]
+    event: str
+
+
+def _for_approval(approvals: list[dict[str, Any]]) -> _Waits:
+    tools = ", ".join(sorted({item.get("tool_name") or "?" for item in approvals}))
+    return _Waits(
+        RunStatus.AWAITING_APPROVAL, f"Waiting for approval: {tools}",
+        [item["approval_id"] for item in approvals if item.get("approval_id")],
+        "background_run_awaiting_approval",
+    )
+
+
+def _for_budget(request: dict[str, Any]) -> _Waits:
+    shortfall = request.get("shortfall")
+    if isinstance(shortfall, float):
+        # Not 0.0013307500000000001 (the 0.5.0rc4 gate).
+        shortfall = f"{shortfall:.6g}"
+    needs = f"{request.get('scope')} {request.get('meter')} (needs {shortfall} more)"
+    return _Waits(
+        RunStatus.AWAITING_BUDGET, f"Waiting for budget: {needs}",
+        [request["request_id"]] if request.get("request_id") else [],
+        "background_run_awaiting_budget",
+    )
+
+
+def waits_for(record: dict[str, Any]) -> _Waits:
+    """What a waiting run's own record says it waits for."""
+    if record["status"] == "awaiting_approval":
+        return _for_approval([a for a in record.get("approvals") or [] if a["status"] == "pending"])
+    pending = [r for r in record.get("budget_requests") or [] if r["status"] == "pending"]
+    return _for_budget(pending[-1] if pending else {})
 
 
 class BackgroundSupervisor:
@@ -267,10 +315,28 @@ class BackgroundSupervisor:
         await asyncio.gather(*pending, return_exceptions=True)
         self.inline_execution_tasks.clear()
 
+    async def claim_one(self) -> BackgroundRun | None:
+        if not self.goals.left_to_others:
+            return await self.task_store.claim_next_run(self.worker_id, self.lease_seconds)
+        # A worker without a goal's check doesn't take the goal's runs. It took
+        # them and let them go again, and one of six had not run after three
+        # minutes beside a worker that had it (the second review, 2026-12-29).
+        looked_at, limit = 0, _LOOK_THROUGH
+        while True:
+            claimable = await self.task_store.list_claimable_runs(limit=limit)
+            for run in claimable[looked_at:]:
+                if GOAL_KEY in run.metadata and not await self.goals.can_settle(run.metadata[GOAL_KEY]):
+                    continue
+                try:
+                    return await self.task_store.claim_run(run.run_id, self.worker_id, self.lease_seconds)
+                except (RunLeaseError, TaskStoreError):
+                    continue  # another worker was quicker
+            if len(claimable) < limit:
+                return None
+            looked_at, limit = len(claimable), limit * 5
+
     async def execute_one(self) -> bool:
-        claimed = await self.task_store.claim_next_run(
-            self.worker_id, self.lease_seconds
-        )
+        claimed = await self.claim_one()
         if not claimed:
             return False
         try:
@@ -325,6 +391,16 @@ class BackgroundSupervisor:
         if not run:
             raise RunNotFoundError(f"Run not found: {run_id}")
         await self.task_store.request_cancel(run_id)
+        for tries_left in range(_TRIES - 1, -1, -1):
+            try:
+                return await self._end_cancelled(run_id)
+            except TaskStoreError:
+                # It moved in between: a worker queued or took it. That is no
+                # answer to whoever asked for it to end.
+                if not tries_left:
+                    raise
+
+    async def _end_cancelled(self, run_id: str) -> None:
         latest = await self.task_store.get_run(run_id)
         if not latest:
             return
@@ -386,14 +462,139 @@ class BackgroundSupervisor:
             await self.close_goal_run(run.run_id)
         return True
 
+    async def as_its_record_says(
+        self, run: BackgroundRun, record: dict[str, Any], *, just_ran: bool = False
+    ) -> bool:
+        """Bring a waiting run to where a client's ``agent.resume`` left it: over,
+        or at its next question, which is told as every question is."""
+        if await self.end_as_its_record(run, record):
+            return True
+        if record["status"] not in {"awaiting_approval", "awaiting_budget"}:
+            return False
+        waiting = waits_for(record)
+        known = run.metadata.get(ASKED_KEY)
+        if known is None and not just_ran:
+            return False  # parked by a version that didn't keep them
+        if not set(waiting.asked) - set(known or []):
+            return False
+        asked = run.model_copy(
+            update={"metadata": {**run.metadata, ASKED_KEY: waiting.asked}, "result_preview": waiting.preview}
+        )
+        await self.attendant.about_run(asked, waiting.status)
+        parked = await self.task_store.transition_run(
+            run.run_id, set(WAITING_RUN_STATUSES), waiting.status,
+            {"result_preview": waiting.preview, "metadata": asked.metadata}, None, None,
+        )
+        await self.emit_run(waiting.event, parked)
+        return True
+
+    async def back_to_its_wait(self, run: BackgroundRun, waited: str) -> BackgroundRun | None:
+        """Take a run that was queued after its wait out of the workers' hands,
+        because a client has it. None: somebody else moved it first."""
+        try:
+            back = await self.task_store.transition_run(
+                run.run_id, {run.status}, RunStatus(waited),
+                {
+                    **release_lease_patch(),
+                    "metadata": without_marks(run),
+                },
+                *((None, None) if run.status == RunStatus.QUEUED else (self.worker_id, run.lease_token)),
+            )
+            if await self.task_store.is_cancel_requested(run.run_id):
+                # Asked for just before, of a run that a worker had: that worker
+                # was to end it. It waited for good, and held its task.
+                await self.cancel_run(run.run_id)
+                back = await self.task_store.get_run(run.run_id)
+            return back
+        except (TaskStoreError, RunLeaseError):
+            return None
+
+    async def _leave_to_the_client(self, run: BackgroundRun, waited: str) -> None:
+        """Back to its wait, and on to where the client has brought it by now.
+        While the client is at work, the next look sees to it."""
+        back = await self.back_to_its_wait(run, waited)
+        record = await self.checkpoint_of(back) if back is not None else None
+        if record is None or back.status not in WAITING_RUN_STATUSES:
+            return
+        try:
+            await self.as_its_record_says(back, record)
+        except TaskStoreError:
+            logger.debug(f"Run {run.run_id} moved on meanwhile; the next look sees to it")
+
+    async def _a_client_has(self, run: BackgroundRun) -> bool:
+        record = await self.checkpoint_of(run)
+        return record is not None and not_resumable(record, run.run_id) is not None
+
+    async def _ready_to_go_on(self, claimed: BackgroundRun) -> bool:
+        """Whether a run that is queued to go on after a deadline or a lost
+        worker can. A client may have gone on with its record meanwhile. While
+        it is at work, the run stays in the queue; what the client finished or
+        was asked is where the run is now."""
+        record = await self.checkpoint_of(claimed)
+        if record is None or record["status"] == "timeout" or not_resumable(record, claimed.run_id) is None:
+            return True
+        if record["status"] == "running":
+            await self.transition_or_cancel_without_attempt(
+                run=claimed, expected={RunStatus.CLAIMED}, next_status=RunStatus.QUEUED,
+                patch={**release_lease_patch(), "queued_at": utc_now() + timedelta(seconds=CLIENT_AT_WORK_SECONDS)},
+            )
+        else:
+            await self._where_a_client_left_it(claimed, record)
+        return False
+
+    async def _where_a_client_left_it(self, run: BackgroundRun, record: dict[str, Any]) -> None:
+        asks = record["status"] == RunStatus.AWAITING_BUDGET.value
+        waits = RunStatus.AWAITING_BUDGET if asks else RunStatus.AWAITING_APPROVAL
+        back = await self.back_to_its_wait(run, waits.value)
+        if back is None or back.status not in WAITING_RUN_STATUSES:
+            return
+        try:
+            await self.as_its_record_says(back, record, just_ran=True)
+        except TaskStoreError:
+            logger.debug(f"Run {run.run_id} moved on meanwhile; the next look sees to it")
+
+    async def _for_the_client(self, run_id: str) -> BackgroundRun | None:
+        """A run that a client goes on with. One that a worker has queued since
+        its answer is taken back from the queue, which only one side can do: it
+        ran for the client, and then a second time (2026-12-29)."""
+        for _ in range(_TRIES):
+            run = await self.task_store.get_run(run_id)
+            if run is None:
+                return None
+            if run.status == RunStatus.QUEUED and WAITED_KEY in run.metadata:
+                run = await self.back_to_its_wait(run, run.metadata[WAITED_KEY])
+                if run is None:
+                    continue
+            if run.status == RunStatus.CANCELLED:
+                raise ValueError(f"Run {run_id} was cancelled")
+            if run.status in {RunStatus.CLAIMED, RunStatus.RUNNING}:
+                if run.lease_expires_at is not None and ensure_utc(run.lease_expires_at) <= utc_now():
+                    # Its worker is gone. Queued again first, so that no other
+                    # one runs it beside the client.
+                    try:
+                        await self.recover_expired_run(run)
+                    except (TaskStoreError, RunLeaseError):
+                        pass  # another worker was quicker
+                    continue
+                raise RunTakenError(
+                    f"Run {run_id} is going on already: a background worker took it up. "
+                    f"manager.wait_for_run({run_id!r}) says how it ends"
+                )
+            return run
+        raise RunTakenError(f"Run {run_id} keeps changing hands; try again")
+
     async def resume_for_a_client(
         self, run_id: str, go_on: Callable[[], Awaitable[dict[str, Any]]]
     ) -> dict[str, Any]:
-        """``agent.resume`` of a run that waits here for a person. It goes on
-        with what a worker would give it (its goal's tools, its messages, the
-        look for a stop before each call), and the wait ends when it does."""
-        run = await self.task_store.get_run(run_id)
-        if run is None or run.status not in WAITING_RUN_STATUSES:
+        """``agent.resume`` of a run that waits here for a person, or for its
+        next try after a deadline or a lost worker. It goes on with what a worker would give it (its goal's tools, its messages, its
+        deadline, the look for a stop before each call), and the wait ends when
+        it does, or starts again with its next question."""
+        run = await self._for_the_client(run_id)
+        if run is None or not (
+            run.status in WAITING_RUN_STATUSES
+            or (run.status == RunStatus.QUEUED and GOES_ON_KEY in run.metadata)
+        ):
             return await go_on()
         task = await self.task_store.get_task(run.task_id)
         agent = self.agents.get(run.agent_id)
@@ -402,7 +603,7 @@ class BackgroundSupervisor:
         work, _ = await self.work_for(run, task, agent)
         with working_on(work):
             # A task of its own, so that a stop ends the run and not its caller.
-            going_on = asyncio.create_task(go_on())
+            going_on = asyncio.create_task(run_with_timeout(go_on(), task.timeout_seconds))
         self.track_active_agent_task(run_id, going_on)
         try:
             return await going_on
@@ -412,10 +613,26 @@ class BackgroundSupervisor:
                 raise
             raise ValueError(f"Run {run_id} was stopped") from None
         finally:
-            record = await self.checkpoint_of(run)
-            latest = await self.task_store.get_run(run_id)
-            if record is not None and latest is not None and latest.status in WAITING_RUN_STATUSES:
-                await self.end_as_its_record(latest, record)
+            await self._after_the_client(run)
+
+    async def _after_the_client(self, run: BackgroundRun) -> None:
+        record = await self.checkpoint_of(run)
+        latest = await self.task_store.get_run(run.run_id)
+        if latest is not None and latest.status == RunStatus.QUEUED and WAITED_KEY in latest.metadata:
+            # A worker's look came between the answer and this resume.
+            latest = await self.back_to_its_wait(latest, latest.metadata[WAITED_KEY])
+        elif latest is not None and latest.status == RunStatus.QUEUED and GOES_ON_KEY in latest.metadata:
+            # Unless the client got nowhere, or past a deadline of its own: then
+            # the next try is still to come.
+            if record is not None and record["status"] not in {"running", "timeout", "interrupted"}:
+                await self._where_a_client_left_it(latest, record)
+            return
+        if record is None or latest is None or latest.status not in WAITING_RUN_STATUSES:
+            return  # a worker that has it sees the same record, and lets it go
+        try:
+            await self.as_its_record_says(latest, record, just_ran=True)
+        except TaskStoreError:
+            logger.debug(f"Run {run.run_id} moved on meanwhile; the next look sees to it")
 
     async def on_terminal(self, run: BackgroundRun, status: RunStatus, error: str | None) -> None:
         try:
@@ -487,7 +704,7 @@ class BackgroundSupervisor:
     async def recover_expired_run(self, run: BackgroundRun) -> None:
         await self.recovery.recover_expired_run(run)
 
-    async def release_claimed_before_start(self, run_id: str, wait_seconds: float = 0) -> None:
+    async def release_claimed_before_start(self, run_id: str) -> None:
         latest = await self.task_store.get_run(run_id)
         if (
             not latest
@@ -500,10 +717,7 @@ class BackgroundSupervisor:
             run=latest,
             expected={RunStatus.CLAIMED},
             next_status=RunStatus.QUEUED,
-            patch={
-                **release_lease_patch(),
-                **({"queued_at": utc_now() + timedelta(seconds=wait_seconds)} if wait_seconds else {}),
-            },
+            patch=release_lease_patch(),
         )
         if released is None:
             return
@@ -555,6 +769,12 @@ class BackgroundSupervisor:
             if cancelled_by_request:
                 return
             raise
+        except RunTakenError as exc:
+            try:
+                await self._leave_it_to(running, exc)
+            finally:
+                await self.cleanup_running_attempt(running)
+            return
         except asyncio.TimeoutError as exc:
             try:
                 await self.handle_attempt_failure(
@@ -589,6 +809,27 @@ class BackgroundSupervisor:
         finally:
             await self.cleanup_running_attempt(running)
 
+    async def _leave_it_to(self, running: _RunningAttempt, exc: RunTakenError) -> None:
+        """The agent's record of this run is in other hands. After a wait those
+        are a client's, whose approved call was done and then marked as failed:
+        the run goes back to its wait, and the next look sees how it ended."""
+        if running.waited is None and not running.goes_on:
+            await self.handle_attempt_failure(
+                running.task, running.run, running.attempt, "exception", exc, agent=running.agent
+            )
+            return
+        await self.task_store.update_attempt(
+            running.attempt.attempt_id,
+            {"status": AttemptStatus.INTERRUPTED, "finished_at": utc_now(), "error": str(exc)},
+            self.worker_id,
+            running.run.lease_token,
+        )
+        if running.waited is None:
+            # Queued again: whoever takes it next sees how the client got on.
+            await self.recovery.requeue_run(running.run, resumed=True)
+            return
+        await self._leave_to_the_client(running.run, running.waited)
+
     async def resolve_claimed_target(
         self, claimed: BackgroundRun
     ) -> tuple[BackgroundTaskSpec, Any] | None:
@@ -613,11 +854,17 @@ class BackgroundSupervisor:
         if stop is not None:
             await self.mark_terminal(claimed, RunStatus.CANCELLED, f"Not run: {stopped(stop)}")
             return
+        if (
+            GOES_ON_KEY in claimed.metadata and WAITED_KEY not in claimed.metadata
+            and not await self._ready_to_go_on(claimed)
+        ):
+            return
+        if WAITED_KEY in claimed.metadata and await self._a_client_has(claimed):
+            await self._leave_to_the_client(claimed, claimed.metadata[WAITED_KEY])
+            return
         if GOAL_KEY in claimed.metadata:
             if not await self.goals.can_settle(claimed.metadata[GOAL_KEY]):
-                await self.release_claimed_before_start(
-                    claimed.run_id, wait_seconds=ANOTHER_WORKER_SECONDS
-                )
+                await self.release_claimed_before_start(claimed.run_id)
                 return
             over = await self.goals.why_not_run(claimed)
             if over is not None:
@@ -705,7 +952,11 @@ class BackgroundSupervisor:
             claimed.run_id,
             {RunStatus.CLAIMED},
             RunStatus.RUNNING,
-            {"started_at": utc_now(), "attempt": attempt_number},
+            {
+                "started_at": utc_now(),
+                "attempt": attempt_number,
+                "metadata": without_marks(claimed),
+            },
             self.worker_id,
             claimed.lease_token,
         )
@@ -736,6 +987,8 @@ class BackgroundSupervisor:
             run=run,
             attempt=attempt,
             heartbeat_task=heartbeat_task,
+            waited=claimed.metadata.get(WAITED_KEY),
+            goes_on=GOES_ON_KEY in claimed.metadata,
         )
 
     async def execute_agent_attempt(self, running: _RunningAttempt) -> Any:
@@ -744,6 +997,7 @@ class BackgroundSupervisor:
             await self.mark_terminal(running.run, RunStatus.CANCELLED, "cancelled")
             return _ATTEMPT_ALREADY_TERMINAL
         work, note = await self.work_for(running.run, running.task, running.agent)
+        work.goes_on = running.waited is not None or running.goes_on
 
         def shown(text: str) -> str:
             return text if is_safe(running.agent, text) else LEFT_OUT
@@ -887,38 +1141,14 @@ class BackgroundSupervisor:
     async def park_for_approval(self, running: _RunningAttempt, result: dict) -> None:
         """The agent paused for approval: the attempt is done, the run waits
         (without a lease) until resume_run queues it again."""
-        tools = ", ".join(
-            sorted({a.get("tool_name") or "?" for a in result.get("approvals") or []})
-        )
-        await self.park(
-            running,
-            status=RunStatus.AWAITING_APPROVAL,
-            preview=f"Waiting for approval: {tools}",
-            event_name="background_run_awaiting_approval",
-        )
+        await self.park(running, _for_approval(result.get("approvals") or []))
 
     async def park_for_budget(self, running: _RunningAttempt, result: dict) -> None:
         """The agent paused because a budget ran out: the run waits for a
         top-up (agent.grant_budget) and resume_run, or a denial."""
-        request = result.get("budget_request") or {}
-        shortfall = request.get("shortfall")
-        if isinstance(shortfall, float):
-            # Not 0.0013307500000000001 (the 0.5.0rc4 gate).
-            shortfall = f"{shortfall:.6g}"
-        needs = (
-            f"{request.get('scope')} {request.get('meter')} "
-            f"(needs {shortfall} more)"
-        )
-        await self.park(
-            running,
-            status=RunStatus.AWAITING_BUDGET,
-            preview=f"Waiting for budget: {needs}",
-            event_name="background_run_awaiting_budget",
-        )
+        await self.park(running, _for_budget(result.get("budget_request") or {}))
 
-    async def park(
-        self, running: _RunningAttempt, *, status: RunStatus, preview: str, event_name: str
-    ) -> None:
+    async def park(self, running: _RunningAttempt, waits: _Waits) -> None:
         if await self.cancel_if_requested(running.run, running.attempt):
             return
         await self.task_store.update_attempt(
@@ -927,16 +1157,18 @@ class BackgroundSupervisor:
             self.worker_id,
             running.run.lease_token,
         )
-        await self.attendant.about_run(running.run, status)
+        run = running.run
+        metadata = {**run.metadata, ASKED_KEY: waits.asked}
+        await self.attendant.about_run(run.model_copy(update={"metadata": metadata}), waits.status)
         waiting = await self.transition_or_cancel(
-            run=running.run,
+            run=run,
             attempt=running.attempt,
             expected={RunStatus.RUNNING},
-            next_status=status,
-            patch={**release_lease_patch(), "result_preview": preview},
+            next_status=waits.status,
+            patch={**release_lease_patch(), "result_preview": waits.preview, "metadata": metadata},
         )
         if waiting is not None:
-            await self.emit_run(event_name, waiting)
+            await self.emit_run(waits.event, waiting)
 
     async def transition_or_cancel(
         self,
@@ -1152,6 +1384,9 @@ class BackgroundSupervisor:
                 next_status=RunStatus.QUEUED,
                 patch={
                     **release_lease_patch(),
+                    # After a deadline the same run goes on, which a client can
+                    # do as well.
+                    **({"metadata": goes_on(retrying)} if reason == "timeout" and await _timed_out_run(agent, run.run_id) else {}),
                     "queued_at": utc_now() + timedelta(seconds=retry_delay),
                 },
             )
@@ -1236,6 +1471,10 @@ class BackgroundSupervisor:
         self, attempt: BackgroundAttempt, run: BackgroundRun
     ) -> None:
         await self.transitions.mark_attempt_cancelled(attempt, run)
+
+
+def without_marks(run: BackgroundRun) -> dict[str, Any]:
+    return {key: value for key, value in run.metadata.items() if key not in {WAITED_KEY, GOES_ON_KEY}}
 
 
 async def _timed_out_run(agent: Any, run_id: str) -> bool:

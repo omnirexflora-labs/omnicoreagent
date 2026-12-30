@@ -957,6 +957,78 @@ async def test_redis_finds_the_runs_that_waited_before_it_kept_a_list_of_them(tm
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("store_kind", SHARED_CONTRACT_BACKENDS)
+async def test_task_store_contract_claims_a_run_far_behind_in_the_queue(store_kind, tmp_path):
+    """A worker that leaves some goals to others wants one behind them: 50 such
+    goals kept it from its own work for good (the last review, 2026-12-29)."""
+    store = await create_store(store_kind, tmp_path)
+    try:
+        await store.save_agent(agent_spec())
+        await store.save_task(task_spec("t"))
+        runs = [
+            await store.create_run_with_overlap_guard(background_run("t"), OverlapPolicy.ALLOW_PARALLEL)
+            for _ in range(60)
+        ]
+        last = (await store.list_claimable_runs(limit=100))[-1]
+        assert len(runs) == 60 and (await store.claim_run(last.run_id, "w", 30)).status == RunStatus.CLAIMED
+    finally:
+        await close_store(store)
+
+
+@pytest.mark.asyncio
+async def test_redis_keeps_no_list_of_what_is_gone(tmp_path):
+    """The lists only point at records, so nothing showed that they grew."""
+    store = await create_store("redis", tmp_path)
+    try:
+        await store.save_agent(agent_spec())
+        await store.save_task(task_spec("t"))
+        await store.create_run_with_overlap_guard(background_run("t"), OverlapPolicy.ALLOW_PARALLEL)
+        run = await store.claim_next_run("worker", 30)
+        await store.transition_run(run.run_id, {RunStatus.CLAIMED}, RunStatus.RUNNING, {}, "worker", run.lease_token)
+        await store.transition_run(
+            run.run_id, {RunStatus.RUNNING}, RunStatus.AWAITING_BUDGET,
+            {"lease_owner": None, "lease_token": None, "lease_expires_at": None}, "worker", run.lease_token,
+        )
+        client = await store._connection()
+        assert await client.scard(store.key("waiting")) == 1
+        await store.transition_run(run.run_id, {RunStatus.AWAITING_BUDGET}, RunStatus.QUEUED, {}, None, None)
+        assert await client.scard(store.key("waiting")) == 0
+
+        for goal_id, parent in (("top", None), ("under", "top")):
+            await store.save_goal(Goal(
+                goal_id=goal_id, agent_id="agent", outcome="o", parent_goal_id=parent), None)
+        assert await client.scard(store.key("goals_under", "top")) == 1
+        await store.delete_goal("under")
+        assert await client.scard(store.key("goals_under", "top")) == 0
+    finally:
+        await close_store(store)
+
+
+@pytest.mark.asyncio
+async def test_a_pause_is_tried_again_when_the_schedule_fires_in_between(tmp_path, monkeypatch):
+    """A stop held, and still answered with an error (PostgreSQL, 2026-12-29)."""
+    store = await create_store("sql", tmp_path)
+    try:
+        await store.save_agent(agent_spec())
+        await store.save_task(task_spec("t"))
+        real, tries = store._set_schedule_paused, []
+
+        def beaten_twice(*args):
+            tries.append(args)
+            if len(tries) < 3:
+                raise TaskStoreError("Schedule state changed concurrently")
+            return real(*args)
+
+        monkeypatch.setattr(store, "_set_schedule_paused", beaten_twice)
+        assert (await store.set_schedule_paused("t", True)).paused and len(tries) == 3
+        monkeypatch.setattr(store, "_set_schedule_paused", lambda *args: (_ for _ in ()).throw(TaskStoreError("always")))
+        with pytest.raises(TaskStoreError, match="always"):
+            await store.set_schedule_paused("t", True)
+    finally:
+        await close_store(store)
+
+
+@pytest.mark.asyncio
 async def test_redis_task_store_contract_persists_across_reconnect():
     skip_if_backend_unavailable("redis")
     prefix = f"test:omnicoreagent:background:{uuid4().hex}"

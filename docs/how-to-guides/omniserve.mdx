@@ -452,7 +452,7 @@ several). Its workspace held
 
 Under governance the agent's policy also decides what an operator asks here:
 creating, changing, pausing, resuming or deleting a task is
-`background.task.<action>`, starting or cancelling a run is
+`background.task.<action>`, deleting a goal is `background.task.delete` too, starting or cancelling a run is
 `background.run.<action>`. The policy above allows `create` and `start` only,
 so a `DELETE` is refused with a `403` (below). Allow them for the operators
 you trust ([policy reference](/docs/reference/policy)).
@@ -705,7 +705,7 @@ Mounted unless background is turned off (`OMNICOREAGENT_BACKGROUND_ENABLED=false
 | `GET` | `/goals/{goal_id}` | What is done and what is left |
 | `PATCH` | `/goals/{goal_id}` | Change a goal; only what you send changes |
 | `DELETE` | `/goals/{goal_id}` | [Delete a goal](/docs/core-concepts/goals#delete-a-goal) and every goal under it |
-| `DELETE` | `/goals` | Delete every goal that a person set or judges: `?user_id=`, or with [`identify=`](#who-is-asking) those of who is asking |
+| `DELETE` | `/goals` | Delete every goal that a person set or judges: `?user_id=`, or with [`identify=`](#who-is-asking) those of who is asking. A `409` names those that couldn't be deleted yet; the others are gone |
 | `POST` | `/goals/{goal_id}/messages` | [Send a message](/docs/core-concepts/background-agents#send-the-agent-a-message) to whoever works on it: `{"text", "sender"?, "message_id"?}` |
 | `POST` | `/goals/{goal_id}/stop` | Stop a goal and every goal under it: `{"by"?, "reason"?}` |
 | `POST` | `/goals/{goal_id}/resume` | Let a stopped goal go on: `{"by"?}` |

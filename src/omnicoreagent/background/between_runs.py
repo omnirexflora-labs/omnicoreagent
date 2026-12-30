@@ -30,7 +30,7 @@ from omnicoreagent.background.models import (
 )
 from omnicoreagent.background.store.base import AbstractTaskStore
 from omnicoreagent.core.logging import logger
-from omnicoreagent.core.runs import ANSWERS, BY_CHECK, answers_on, settled
+from omnicoreagent.core.runs import ANSWERS, BY_CHECK, answers_on, refused, settled, was_repeated_or_checked
 from omnicoreagent.core.tools.uncertain_repeat import run_check, unsettled_calls
 from omnicoreagent.core.work import WorkContext
 
@@ -82,13 +82,13 @@ class BetweenRuns:
             earlier, getattr(agent, "memory_router", None), keep_refusals
         )
         if left_open is None:
-            left_open = [dict(call) for call in last_known or []]
+            left_open = [{k: v for k, v in call.items() if k != "happened"} for call in last_known or []]
         await ask_the_checks(left_open, getattr(agent, "local_tools", None))
         note = partial(
             wake_up_note,
             run,
             earlier[0] if earlier else None,
-            [call for call in left_open if call.get("happened") is not None or not settled(call)],
+            [call for call in left_open if call.get("happened") is not None or not was_repeated_or_checked(call)],
         )
         # One that did not happen is no repeat of anything: the run may do it.
         carried = [
@@ -222,6 +222,8 @@ def _lost(call: dict[str, Any], said: Callable[[str], str]) -> str:
         False: "it did not happen.",
         None: "nobody knows whether it happened. Find out if you can before you do it again.",
     }[call.get("happened")]
+    if call.get("happened") is None and refused(call):
+        outcome = "nobody knows whether it happened, and it was refused to do it again. Don't, in other words either."
     return f"{call['tool_name']}{shown}: {outcome}"
 
 

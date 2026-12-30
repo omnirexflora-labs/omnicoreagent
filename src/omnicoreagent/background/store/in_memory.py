@@ -43,10 +43,19 @@ from omnicoreagent.background.store.base import (
 
 
 _ALLOWED_TRANSITIONS: dict[RunStatus, set[RunStatus]] = {
-    RunStatus.QUEUED: {RunStatus.CLAIMED, RunStatus.CANCELLED, RunStatus.SKIPPED},
+    # Back to its wait when a client went on with it, or it asks again.
+    RunStatus.QUEUED: {
+        RunStatus.CLAIMED,
+        RunStatus.CANCELLED,
+        RunStatus.SKIPPED,
+        RunStatus.AWAITING_APPROVAL,
+        RunStatus.AWAITING_BUDGET,
+    },
     RunStatus.CLAIMED: {
         RunStatus.QUEUED,
         RunStatus.RUNNING,
+        RunStatus.AWAITING_APPROVAL,
+        RunStatus.AWAITING_BUDGET,
         RunStatus.CANCELLED,
         RunStatus.FAILED,
     },
@@ -63,6 +72,9 @@ _ALLOWED_TRANSITIONS: dict[RunStatus, set[RunStatus]] = {
     # It ends without going back in the queue when a client's own agent.resume ended it.
     RunStatus.AWAITING_APPROVAL: {
         RunStatus.QUEUED,
+        # Its next question, when a client's resume brought it there.
+        RunStatus.AWAITING_APPROVAL,
+        RunStatus.AWAITING_BUDGET,
         RunStatus.COMPLETED,
         RunStatus.FAILED,
         RunStatus.TIMEOUT,
@@ -70,6 +82,9 @@ _ALLOWED_TRANSITIONS: dict[RunStatus, set[RunStatus]] = {
     },
     RunStatus.AWAITING_BUDGET: {
         RunStatus.QUEUED,
+        # Its next question, when a client's resume brought it there.
+        RunStatus.AWAITING_APPROVAL,
+        RunStatus.AWAITING_BUDGET,
         RunStatus.COMPLETED,
         RunStatus.FAILED,
         RunStatus.TIMEOUT,

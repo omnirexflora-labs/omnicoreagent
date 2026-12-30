@@ -430,7 +430,7 @@ Set a goal, and wake the agent to start on it.
 async def delete(goal_id: str, *, by: str | None = None) -> None: ...
 ```
 
-Delete a goal for good, with every goal under it: its record, its runs, its messages and its conversation. An open one is stopped first. Call it where its agent is registered, which has the conversation.
+Delete a goal for good, with every goal under it: its record, its runs, its messages, its conversation and what it has spent. An open one is stopped first. Call it where its agent is registered, which has the conversation.
 
 ### `delete_all`
 
@@ -438,7 +438,7 @@ Delete a goal for good, with every goal under it: its record, its runs, its mess
 async def delete_all(user_id: str) -> int: ...
 ```
 
-Delete every goal that a person set or judges, for somebody who asks to be forgotten (`agent.delete_sessions` does their conversations). Returns how many.
+Delete every goal that a person set or judges, for somebody who asks to be forgotten (`agent.delete_sessions` does their conversations). Returns how many. One that can't be deleted never keeps the others: every open one is stopped first, and `GoalNotDeletedError` names what is left.
 
 ### `get`
 

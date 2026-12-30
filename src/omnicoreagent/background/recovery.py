@@ -19,6 +19,7 @@ from omnicoreagent.background.models import (
 from omnicoreagent.background.run_helpers import not_retried, release_lease_patch, retries_spent
 from omnicoreagent.background.store.base import AbstractTaskStore
 from omnicoreagent.background.transitions import BackgroundRunTransitions
+from omnicoreagent.background.waiting import goes_on
 from omnicoreagent.core.runs import lease_expired, not_resumable, side_effects
 
 # How the agent's own record can say a run ended, other than at a deadline.
@@ -180,7 +181,7 @@ class BackgroundRunRecovery:
             run=retrying,
             expected={RunStatus.RETRYING},
             next_status=RunStatus.QUEUED,
-            patch=release_lease_patch(),
+            patch={**release_lease_patch(), **({"metadata": goes_on(retrying)} if resumed else {})},
         )
         if recovered is None:
             return

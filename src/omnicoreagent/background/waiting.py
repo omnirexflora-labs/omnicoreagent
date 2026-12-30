@@ -7,6 +7,7 @@ from typing import Any
 
 from omnicoreagent.background.errors import (
     AgentNotFoundError,
+    RunCancellationRequestedError,
     RunNotFoundError,
     TaskStoreError,
 )
@@ -28,6 +29,13 @@ REFUSED_AGAIN_SECONDS = 300.0
 
 # What a run's metadata says once a worker, not a client, queued it again.
 RESUMED_AFTER_KEY = "resumed_after"
+# On a run that was queued after its wait, until it starts: what it waited as.
+WAITED_KEY = "omnicoreagent.waited_as"
+# On one that is queued to go on with its record after a deadline or a lost
+# worker, until it starts. A client can have gone on with that record.
+GOES_ON_KEY = "omnicoreagent.goes_on"
+# The questions of its record that a waiting run was parked with.
+ASKED_KEY = "omnicoreagent.asked"
 
 
 class WaitingRuns:
@@ -45,7 +53,8 @@ class WaitingRuns:
         self._refused: dict[str, float] = {}
 
     async def look(self) -> bool:
-        """One turn of the worker loop: a look when one is due."""
+        """One turn of the worker loop: a look when one is due. Where every
+        wait is left to the app, it still sees what a client has finished."""
         now = time.monotonic()
         if now < self._next_look:
             return False
@@ -70,6 +79,9 @@ class WaitingRuns:
             try:
                 if await self._resume_if_decided(run):
                     queued += 1
+            except RunCancellationRequestedError:
+                # Whoever asked for it is gone, or was a worker that is.
+                await self.manager._supervisor.cancel_run(run.run_id)
             except AgentNotFoundError:
                 continue  # another worker's agent: that worker looks after it
             except (TaskStoreError, RunNotFoundError):
@@ -97,6 +109,8 @@ class WaitingRuns:
         # An expired approval is a no, and the run is told so when it goes on.
         # A budget request never expires.
         decided = decided_waiting(record, grace_seconds=GRACE_SECONDS, include_expired=True)
+        if not self.manager.resume_decided_runs:
+            return await self.manager._supervisor.as_its_record_says(run, record)
         if decided is not None:
             await self.manager._requeue_waiting(run, resumed_after=decided["decision"])
             return True
@@ -104,7 +118,12 @@ class WaitingRuns:
             # A client went on with it (``agent.resume``), and its process died.
             await self.manager._requeue_waiting(run, resumed_after="interrupted")
             return True
-        return await self.manager._supervisor.end_as_its_record(run, record)
+        return await self.manager._supervisor.as_its_record_says(run, record)
+
+
+def goes_on(run: BackgroundRun) -> dict[str, Any]:
+    """The metadata of a run that is queued to go on with its record."""
+    return {**run.metadata, GOES_ON_KEY: True}
 
 
 def went_on_without_the_client(run: BackgroundRun) -> bool:

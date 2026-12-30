@@ -401,6 +401,62 @@ async def test_a_run_that_fails_gives_its_message_to_the_next():
 
 
 @pytest.mark.asyncio
+async def test_a_message_that_every_run_fails_on_is_given_up():
+    """It was handed to each new conversation, and no later run worked again.
+    One run goes without it, to see whether it is the message."""
+    agent, manager = await _one_conversation_a_run()
+    try:
+        await manager.send_message("a poisoned one", task_id="t")
+        for with_it in (True, True, True, False, True):
+            agent.llm_connection.turns[:] = [RuntimeError("400 too long")] * 9 if with_it else ["went well"]
+            run = await _next(manager)
+            assert run.status == (RunStatus.FAILED if with_it else RunStatus.COMPLETED)
+            assert _times(agent, "a poisoned one") == int(with_it)
+        agent.llm_connection.turns[:] = ["works again"]
+        assert (await _next(manager)).status == RunStatus.COMPLETED
+        assert _times(agent, "a poisoned one") == 0
+        assert await manager.task_store.list_messages() == []
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed", [3, 4, 7, 9])
+async def test_a_model_that_is_down_loses_no_message(failed):
+    """Three failed runs were once enough to drop it."""
+    agent, manager = await _one_conversation_a_run()
+    try:
+        await manager.send_message("Ada moved to Friday", task_id="t")
+        for _ in range(failed):
+            agent.llm_connection.turns[:] = [RuntimeError("503")] * 9
+            assert (await _next(manager)).status == RunStatus.FAILED
+        read = 0
+        for _ in range(3):
+            agent.llm_connection.turns[:] = ["ok"]
+            assert (await _next(manager)).status == RunStatus.COMPLETED
+            read += _times(agent, "Ada moved to Friday")
+        assert read == 1
+    finally:
+        await manager.shutdown()
+
+
+async def _next(manager):
+    """The next run of the task, which the message may have queued already."""
+    queued = await manager.task_store.list_active_runs("t") or [await manager.run_now("t")]
+    return await manager.run_until_terminal(queued[0].run_id, 20)
+
+
+async def _one_conversation_a_run():
+    agent = await _agent()
+    manager = BackgroundAgentManager(task_store="in_memory")
+    await manager.register_agent("steward", agent)
+    await manager.register_task(
+        task_id="t", agent_id="steward", query="q", schedule={"type": "manual"}, session_policy={"mode": "run"}
+    )
+    return agent, manager
+
+
+@pytest.mark.asyncio
 async def test_a_message_is_marked_as_read_only_once_the_runs_record_has_it(monkeypatch):
     """In the other order, a process that dies in between loses it."""
     agent, manager = await _setup("a", start=False)

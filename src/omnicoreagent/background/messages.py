@@ -32,6 +32,7 @@ from omnicoreagent.background.models import (
     Message,
     RunStatus,
     StrictModel,
+    ensure_utc,
     utc_now,
 )
 from omnicoreagent.background.stops import stopped
@@ -46,6 +47,9 @@ WOKEN_KEY = "woken_by_message"
 
 _AGAIN_SECONDS = 5.0
 _AGAIN_AT_MOST = 600.0
+# After this many failed runs with it, one run goes without a message, to see
+# whether the message is what fails them.
+_FAILED_BEFORE_ONE_WITHOUT = 3
 
 
 class MessageState(str, Enum):
@@ -230,9 +234,49 @@ class Messages:
 
     async def _arrived(self, message: Message, run: BackgroundRun) -> bool:
         if _on_its_own(run) and run.status != RunStatus.COMPLETED:
-            return False  # the next run has another conversation, without it
+            return await self._fails_every_run(message)  # the next has another conversation
         record = await self._manager._supervisor.checkpoint_of(run)
         return any(item.get("id") == message.message_id for item in (record or {}).get("inbox") or [])
+
+    async def _fails_every_run(self, message: Message) -> bool:
+        """Whether a message is what ends the runs that read it, and is given
+        up: one failed every later run, 13 in a row. A model that is down does
+        that too, so it takes a run that went well without it, between two
+        failures with it."""
+        failed, without = await self._since(message)
+        if not (failed and without):
+            return False
+        logger.warning(
+            f"Message {message.message_id} for {message.task_id} is given up: every run that read it "
+            "failed, and one without it completed"
+        )
+        return True
+
+    async def goes_without(self, message: Message) -> bool:
+        """Whether the run that starts now leaves this message to the next."""
+        failed, without = await self._since(message)
+        every = _FAILED_BEFORE_ONE_WITHOUT + 1
+        return not without and failed % every == _FAILED_BEFORE_ONE_WITHOUT
+
+    async def _since(self, message: Message) -> tuple[int, bool]:
+        """How many runs in a row failed since a message was sent, up to now,
+        and whether one before them went without it and completed."""
+        ended = sorted(
+            (
+                run for run in await self._store.list_runs(message.task_id)
+                if run.status in {RunStatus.FAILED, RunStatus.TIMEOUT, RunStatus.COMPLETED}
+                and run.started_at is not None and ensure_utc(run.started_at) >= ensure_utc(message.sent_at)
+                and run.finished_at is not None
+            ),
+            key=lambda run: ensure_utc(run.finished_at),
+        )
+        failed, without = 0, False
+        for run in ended:
+            if run.status != RunStatus.COMPLETED:
+                failed += 1
+            elif failed >= _FAILED_BEFORE_ONE_WITHOUT:
+                failed, without = 0, True
+        return failed, without
 
 
 class RunMessages:
@@ -248,6 +292,11 @@ class RunMessages:
         store = self._messages._store
         taken = []
         for message in await self._messages._unread(self._run.task_id, self._run.run_id):
+            if (
+                _on_its_own(self._run) and message.taken_by != self._run.run_id
+                and await self._messages.goes_without(message)
+            ):
+                continue
             if not message.checked and not is_safe(self._agent, message.text):
                 logger.warning(f"Message {message.message_id} was refused by the prompt-injection check")
                 await store.mark_message_read(message.message_id)

@@ -89,6 +89,42 @@ async def test_an_approval_is_told_with_what_an_app_needs_to_answer_it():
 
 
 @pytest.mark.asyncio
+async def test_a_look_between_the_notice_and_its_state_tells_it_all_the_same():
+    items = []
+
+    async def tell(item):
+        items.append(item)
+
+    agent, manager = await _setup([call("p1")], "paid", tell=tell, start=False, **_pays())
+    attendant = manager._supervisor.attendant
+    real = attendant.about_run
+
+    async def slowly(*args):
+        await real(*args)
+        await asyncio.sleep(0.2)
+
+    attendant.about_run = slowly
+    await manager.start()
+    try:
+        await manager.goals.create("g", outcome="The order is paid", created_by="ada")
+        await _told(items)
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_question_that_was_answered_before_it_was_told_is_not_told():
+    items = []
+    agent, manager = await _setup([call("p1")], "paid", tell=items.append, start=False, **_pays())
+    await manager.goals.create("g", outcome="The order is paid", created_by="ada")
+    run = await manager.run_now("goal.g", wait=True)
+    (approval,) = (await agent.get_run(run.run_id))["approvals"]
+    await agent.resolve_approval(run.run_id, approval["approval_id"], decision="approve", approver="ada")
+    assert await manager._supervisor.attendant.deliver() == 0 and items == []
+    await manager.shutdown()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("policy_asks_too", [False, True])
 async def test_the_question_says_that_it_may_have_happened_already(policy_asks_too):
     """Without that, somebody says yes, and the order is paid twice."""

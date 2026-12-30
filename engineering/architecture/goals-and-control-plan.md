@@ -107,6 +107,20 @@ would. It took 83 lines of code of its own to carry one small goal safely throug
     agent has the conversation, so it is made where the agent is registered.
 36. **Names are taken as given** in Python, where your own code is asking, and on a server
     without `identify=`.
+37. **A lost call in other words is asked about again.** The model rarely repeats a call letter
+    for letter: after a no, "Hello Ada" went out in place of "Hi Ada". Arguments are compared by
+    value and by their words, and what other work shares with the lost call says nothing. It is
+    a guess, told as one in the docs. Only a tool's `check` knows.
+    A guess may cost a person a question, never drop work: where nobody is asked (`skip`), only
+    the lost call and the first other one are refused, as on 0.8.2, and a check that said yes is
+    asked about the next one too.
+38. **One side goes on with a run that waited.** A client's `agent.resume` takes it back from the
+    queue, or is told that a worker has it. Either one marks where the run stands for the other.
+    That holds after a crash and a deadline as well, and a cancel in between ends the run.
+39. **A deletion says what it left** (`GoalNotDeletedError`), and one goal that can't be deleted
+    never keeps the others. Files that the agent made are its work, and stay.
+40. **A no about a lost call lasts for a goal, and for one run of a plain task.** A recurring task
+    does the same work again on purpose, and a no that lasted would end it for good.
 
 ## What a crash can leave, and what puts it right
 
@@ -114,7 +128,7 @@ would. It took 83 lines of code of its own to carry one small goal safely throug
 |---|---|
 | after the goal is saved, before its task is made | the next look makes the task |
 | after a rejection, a resume or a new end date, before the schedule goes on | the next look has it go on |
-| after some of the goals under one were resumed | the next resume, or the next look, brings back the rest |
+| after some of the goals under one were resumed | the next resume brings back the rest |
 | after the goal is saved, before its schedule is moved up | it wakes at its first regular check |
 | during a run | the run is recovered from its checkpoint, as any background run |
 | after a run, before its goal is brought up to date | the next run reads the same record and runs the checks first |

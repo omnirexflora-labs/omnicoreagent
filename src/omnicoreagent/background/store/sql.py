@@ -80,6 +80,7 @@ T = TypeVar("T")
 # this many blocked or contended runs ahead of it means the next poll can
 # take its turn.
 _CLAIM_CANDIDATES = 50
+_PAUSE_TRIES = 5
 # Old runs read, or removed, at once by a clean-up.
 _CLEANUP_PAGE = 500
 
@@ -92,10 +93,19 @@ _UNFINISHED = {
 _LEASED = {RunStatus.CLAIMED, RunStatus.RUNNING, RunStatus.RETRYING}
 
 _ALLOWED_TRANSITIONS: dict[RunStatus, set[RunStatus]] = {
-    RunStatus.QUEUED: {RunStatus.CLAIMED, RunStatus.CANCELLED, RunStatus.SKIPPED},
+    # Back to its wait when a client went on with it, or it asks again.
+    RunStatus.QUEUED: {
+        RunStatus.CLAIMED,
+        RunStatus.CANCELLED,
+        RunStatus.SKIPPED,
+        RunStatus.AWAITING_APPROVAL,
+        RunStatus.AWAITING_BUDGET,
+    },
     RunStatus.CLAIMED: {
         RunStatus.QUEUED,
         RunStatus.RUNNING,
+        RunStatus.AWAITING_APPROVAL,
+        RunStatus.AWAITING_BUDGET,
         RunStatus.CANCELLED,
         RunStatus.FAILED,
     },
@@ -112,6 +122,9 @@ _ALLOWED_TRANSITIONS: dict[RunStatus, set[RunStatus]] = {
     # It ends without going back in the queue when a client's own agent.resume ended it.
     RunStatus.AWAITING_APPROVAL: {
         RunStatus.QUEUED,
+        # Its next question, when a client's resume brought it there.
+        RunStatus.AWAITING_APPROVAL,
+        RunStatus.AWAITING_BUDGET,
         RunStatus.COMPLETED,
         RunStatus.FAILED,
         RunStatus.TIMEOUT,
@@ -119,6 +132,9 @@ _ALLOWED_TRANSITIONS: dict[RunStatus, set[RunStatus]] = {
     },
     RunStatus.AWAITING_BUDGET: {
         RunStatus.QUEUED,
+        # Its next question, when a client's resume brought it there.
+        RunStatus.AWAITING_APPROVAL,
+        RunStatus.AWAITING_BUDGET,
         RunStatus.COMPLETED,
         RunStatus.FAILED,
         RunStatus.TIMEOUT,
@@ -796,7 +812,15 @@ class SqlTaskStore(AbstractTaskStore):
     async def set_schedule_paused(
         self, task_id: str, paused: bool, *, reason: str | None = None
     ) -> BackgroundScheduleState:
-        return await self._call(self._set_schedule_paused, task_id, paused, reason)
+        for tries_left in range(_PAUSE_TRIES - 1, -1, -1):
+            try:
+                return await self._call(self._set_schedule_paused, task_id, paused, reason)
+            except TaskStoreError:
+                # The schedule fired in between. A person's stop held, and still
+                # answered with this error, on PostgreSQL (2026-12-29).
+                if not tries_left:
+                    raise
+        raise AssertionError("not reached")
 
     def _set_schedule_paused(
         self, task_id: str, paused: bool, reason: str | None
@@ -1222,6 +1246,16 @@ class SqlTaskStore(AbstractTaskStore):
             claimable.append((run, row.version))
         return claimable
 
+    def _its_turn(self, connection, run: BackgroundRun) -> bool:
+        """What ``_claimable`` asks of each run, for one of them: a worker can
+        want one that is far behind in the queue."""
+        tasks = self._tables.tasks
+        row = connection.execute(tasks.select().where(tasks.c.task_id == run.task_id)).first()
+        if row is None or (run.queued_at is not None and _aware(run.queued_at) > _now()):
+            return False
+        policy = self._model(BackgroundTaskSpec, row).overlap_policy
+        return policy != OverlapPolicy.QUEUE_NEXT or not self._has_earlier_work(connection, run)
+
     def _has_earlier_work(self, connection, run: BackgroundRun) -> bool:
         """Is another unfinished run of this task ahead of this one?"""
         runs = self._tables.runs
@@ -1268,8 +1302,7 @@ class SqlTaskStore(AbstractTaskStore):
             run, version = self._require_run(connection, run_id)
             if run.status != RunStatus.QUEUED:
                 raise RunLeaseError(f"Run {run_id} is not queued")
-            claimable = {item.run_id for item, _ in self._claimable(connection, _CLAIM_CANDIDATES)}
-            if run_id not in claimable:
+            if not self._its_turn(connection, run):
                 raise RunLeaseError(f"Run {run_id} is blocked by overlap policy")
             claimed = self._leased(run, worker_id, lease_seconds, claim=True)
             try:

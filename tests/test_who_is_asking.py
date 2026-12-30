@@ -8,12 +8,14 @@ read any session by its ID and approve as anybody (0.8.2, 2026-12-29). With
 from __future__ import annotations
 
 import asyncio
+from functools import partial
 
 import pytest
 from fastapi.testclient import TestClient
 
 from omnicoreagent import Identity, OmniServe, OmniServeConfig, run_context
 from omnicoreagent.core.tools.local_tools_registry import ToolRegistry
+from omnicoreagent.core.sessions import user_mark
 from omnicoreagent.serve.identity import _DECISIONS, _OPEN_TO_ALL, _THEIRS
 from test_goals import _agent
 from test_run_suspend import DELETE, WRITE_AND_DELETE, RecordingModel
@@ -133,16 +135,22 @@ async def test_a_session_that_was_used_is_not_taken_by_its_id():
     await agent.run("from your own code", session_id="old")
     await agent.run("hi", session_id="gone", user_id="ada")
     await agent.delete_session("gone")
+    await agent.run("hi", session_id="between", user_id="ada")
+    await agent.delete_session("between")
+    await agent.run("a clean-up of yours", session_id="between")
+    await agent.delete_session("between")
 
     def tries():
         with _client(agent) as client:
-            for session in ("old", "gone", "goal:new", "background:steward:t"):
+            for session in ("old", "gone", "between", "goal:new", "background:steward:t"):
                 assert _say(client, "ben", session).status_code == 403, session
                 assert client.get(f"/sessions/{session}/history", **_as("ben")).status_code == 404
 
         # The trace is her own: she may use the ID again.
+        # So she may after your own code ran in it last, naming nobody.
         with _client(agent) as client:
             assert _say(client, "ada", "gone").status_code == 200
+            assert _say(client, "ada", "between").status_code == 200
 
     await asyncio.to_thread(tries)
     await agent.claim_session("old", "ben")
@@ -157,6 +165,23 @@ def test_a_restart_does_not_lock_people_out_of_their_conversations(tmp_path, mon
             assert _say(client, "ada", "chat-1").status_code == 200, "it is hers"
     with _client(asyncio.run(_agent("hello"))) as client:
         assert _say(client, "ben", "chat-1").status_code == 403, "and nobody else's"
+
+
+def test_an_id_that_two_people_had_lets_neither_read_the_other(tmp_path, monkeypatch):
+    """Ben used it first, and your code opened it for Ada after a restart."""
+    monkeypatch.setenv("OMNICOREAGENT_TELEMETRY_DIR", str(tmp_path))
+    with _client(asyncio.run(_agent("hello"))) as client:
+        assert _say(client, "ben", "room-1").status_code == 200
+    agent = asyncio.run(_agent("ADA-SECRET"))
+    with _client(agent) as client:
+        client.portal.call(partial(agent.run, "x", session_id="room-1", user_id="ada"))
+    with _client(asyncio.run(_agent("hello"))) as client:
+        assert _say(client, "ben", "room-1").status_code == 403
+        assert client.get("/events/room-1/list", **_as("ben")).status_code == 404
+
+
+def test_a_trace_does_not_say_that_two_sessions_are_one_persons():
+    assert user_mark("s1", "ada") != user_mark("s2", "ada") != user_mark("s2", "ben")
 
 
 def test_a_run_is_steered_and_interrupted_by_whose_it_is_alone():
@@ -177,16 +202,25 @@ def test_a_name_that_is_your_codes_or_the_agents_sets_no_goal():
             assert client.post("/goals", json={"outcome": "x"}, **_as(who)).status_code == 403
 
 
-def test_a_person_deletes_their_goals_and_nobody_elses():
+def test_a_person_deletes_their_goals_and_nobody_elses(monkeypatch):
     agent = asyncio.run(_agent("on it", "on it", "on it"))
-    with _client(agent) as client:
+    server = OmniServe(agent, OmniServeConfig(request_timeout=10), identify=identify)
+    with TestClient(server.app) as client:
         for who in ("amy", "ben-goals"):
             assert client.post("/goals", json={"goal_id": who, "outcome": "x"}, **_as(who)).status_code == 200
         assert client.delete("/goals/amy", **_as("ben")).status_code == 404
         assert client.delete("/goals?user_id=ada", **_as("ben")).status_code == 403
         assert client.delete("/goals", **_as("ada")).json()["count"] == 1
         assert client.get("/goals/amy", **_as("boss")).status_code == 404
+        asked, real = [], server.app.state.background_manager.goals.delete
+
+        async def delete(goal_id, *, by=None):
+            asked.append(by)
+            await real(goal_id, by=by)
+
+        monkeypatch.setattr(server.app.state.background_manager.goals, "delete", delete)
         assert client.delete("/goals/ben-goals", **_as("ben")).json()["status"] == "deleted"
+        assert asked == ["ben"], "the runtime is told who asks, and checks it too"
         assert client.get("/goals", **_as("boss")).json()["total"] == 0
         assert client.delete("/goals", **_as("boss")).json()["count"] == 0
 

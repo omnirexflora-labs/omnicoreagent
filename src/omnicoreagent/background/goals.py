@@ -33,6 +33,7 @@ from omnicoreagent.background.errors import (
     GoalAlreadyExistsError,
     GoalClosedError,
     GoalConflictError,
+    GoalNotDeletedError,
     GoalNotFoundError,
     NotYourGoalError,
 )
@@ -67,7 +68,10 @@ from omnicoreagent.background.models import (
 )
 from omnicoreagent.background.messages import is_safe
 from omnicoreagent.background.stops import stopped
+from omnicoreagent.core.budgets import WINDOWS, budget_key
 from omnicoreagent.core.logging import logger
+from omnicoreagent.core.runs import BY_CHECK, RunStateUnsupported, answers_on
+from omnicoreagent.core.sessions import SessionBusyError
 from omnicoreagent.core.tools.local_tools_registry import Tool
 from omnicoreagent.governance.errors import PolicyDeniedError
 from omnicoreagent.governance.snapshots import require_current_policy_snapshot
@@ -76,6 +80,10 @@ from omnicoreagent.governance.snapshots import require_current_policy_snapshot
 LOOK_EVERY_SECONDS = 5.0
 # A goal whose task is missing this long after it was set gets one from a worker.
 MAKE_TASK_AFTER_SECONDS = 10.0
+# A goal whose check isn't here is looked at again this much later.
+LOOK_AGAIN_SECONDS = 5.0
+# How long its run is in the queue before this process says that nobody takes it.
+NOBODY_AFTER_SECONDS = 60.0
 CHECK_SECONDS = 30.0
 # Messages of the goal's conversation that a run is shown. The record carries
 # what matters, so the conversation need not.
@@ -114,7 +122,8 @@ class Goals:
         self._creators: dict[str, AgentGoals] = {}
         self._creating = asyncio.Lock()
         self._next_look = 0.0
-        self._left_to_others: set[str] = set()
+        # Goals whose check this process doesn't have, and when that was looked up.
+        self.left_to_others: dict[str, float] = {}
         self._store_keeps_goals = True
 
     @property
@@ -134,6 +143,7 @@ class Goals:
             if not callable(decided_by):
                 raise TypeError("a goal's check must be a function")
             self._checks[name or decided_by.__name__] = decided_by
+            self.left_to_others.clear()
             return decided_by
 
         return register if function is None else register(function)
@@ -216,6 +226,21 @@ class Goals:
                 state = await self._store.get_schedule_state(goal.task_id)
                 if state is not None and state.paused and not _rested(state):
                     goal.reason = state.paused_reason or "Its schedule is paused"
+                elif not self._can_check(goal) and await self._nobody_takes(goal.task_id):
+                    missing = ", ".join(self._missing_checks(goal))
+                    goal.reason = f"Its run waits for a worker that has its check: {missing}"
+
+    def _missing_checks(self, goal: Goal) -> list[str]:
+        return sorted({i.check for i in goal.results if i.check and i.check not in self._checks})
+
+    async def _nobody_takes(self, task_id: str) -> bool:
+        """A program that was started again without registering a goal's check
+        left the goal asleep, and nothing said so (2026-12-29)."""
+        since = utc_now() - timedelta(seconds=NOBODY_AFTER_SECONDS)
+        return any(
+            run.status == RunStatus.QUEUED and run.queued_at is not None and ensure_utc(run.queued_at) < since
+            for run in await self._store.list_active_runs(task_id)
+        )
 
     async def list(
         self, *, agent_id: str | None = None, status: GoalStatus | str | None = None
@@ -437,7 +462,8 @@ class Goals:
         # Its own runs from before can't go on under this policy either.
         for run in await self._store.list_active_runs(goal.task_id):
             if run.status in {RunStatus.QUEUED, *WAITING_RUN_STATUSES}:
-                await self._manager._supervisor.cancel_run(run.run_id)
+                # One that a worker takes just now ends there.
+                await self._manager._supervisor.cancel_all([run])
         await self._manager.register_task(task, replace=True)
 
     async def check_now(self, goal_id: str) -> Goal:
@@ -465,45 +491,83 @@ class Goals:
 
     async def delete(self, goal_id: str, *, by: str | None = None) -> None:
         """Delete a goal for good, with every goal under it: its record, its
-        runs, its messages and its conversation. An open one is stopped first.
-        Call it where its agent is registered, which has the conversation."""
+        runs, its messages, its conversation and what it has spent. An open one
+        is stopped first. Call it where its agent is registered, which has the
+        conversation."""
         goal = await self._saved(goal_id)
         _may_judge(goal, by)
         # Goals under a goal are its own agent's.
         agent = self._manager._agents.get(goal.agent_id)
         if agent is None:
-            raise AgentNotFoundError(
-                f"{goal.agent_id} is not registered in this process, and has the goal's conversation"
+            raise GoalNotDeletedError(
+                f"{goal.agent_id} is not registered in this process, and has the goal's conversation", [goal_id]
             )
+        for item in await self._with_those_under(goal):
+            await self._manager._may_delete_task(item.task_id)
         if goal.is_open:
             await self._stop(goal_id, by, "Deleted")
-        family, last = [goal], 0
-        while last < len(family):
-            family += await self._store.list_goals(parent_goal_id=family[last].goal_id)
-            last += 1
-        delete_session = getattr(agent, "delete_session", None)
+        family = await self._with_those_under(goal)
+        supervisor = self._manager._supervisor
+        for item in family:
+            # One that is over may still have its last run at work.
+            await supervisor.cancel_all(await self._store.list_active_runs(item.task_id), 10.0)
         # The record last, so that a deletion that did not finish can be finished.
         for item in reversed(family):
+            delete_session = getattr(agent, "delete_session", None)
             if delete_session is not None:
-                await delete_session(f"goal:{item.goal_id}")
+                try:
+                    await delete_session(f"goal:{item.goal_id}")
+                except SessionBusyError:
+                    raise GoalNotDeletedError(
+                        f"Goal {item.goal_id} still has a run in progress. Delete it again once that is over",
+                        [goal_id],
+                    ) from None
+            await _forget_spending(agent, item.goal_id)
             await self._store.delete_messages(item.task_id)
+            for run in await self._store.list_runs(item.task_id):
+                await asyncio.to_thread(self._manager._workspace_io.delete_own_files, run)
             await self._store.delete_runs_for_task(item.task_id)
             await self._store.delete_task(item.task_id)
             await self._store.delete_goal(item.goal_id)
 
+    async def _with_those_under(self, goal: Goal) -> list[Goal]:
+        family, last = [goal], 0
+        while last < len(family):
+            family += await self._store.list_goals(parent_goal_id=family[last].goal_id)
+            last += 1
+        return family
+
     async def delete_all(self, user_id: str) -> int:
         """Delete every goal that a person set or judges, for somebody who asks
         to be forgotten (``agent.delete_sessions`` does their conversations).
-        Returns how many."""
-        deleted = 0
-        for goal in await self._store.list_goals():
-            theirs = goal.created_by_type == "person" and goal.created_by == user_id
-            if not theirs and (goal.judge != user_id or user_id == DEVELOPER):
-                continue
+        Returns how many. One that can't be deleted never keeps the others:
+        every open one is stopped first, and ``GoalNotDeletedError`` names what
+        is left."""
+        theirs = [
+            goal for goal in await self._store.list_goals()
+            if (goal.created_by_type == "person" and goal.created_by == user_id)
+            or (goal.judge == user_id and user_id != DEVELOPER)
+        ]
+        for goal in theirs:
+            try:
+                if goal.is_open:
+                    await self._stop(goal.goal_id, None, "Deleted", wait_seconds=0)
+            except Exception as exc:  # noqa: BLE001 - the deletion below says what is left.
+                logger.warning(f"Goal {goal.goal_id} was not stopped: {type(exc).__name__}: {exc}")
+        deleted, left = 0, {}
+        for goal in theirs:
             if await self._store.get_goal(goal.goal_id) is None:
                 continue  # gone with the one above it
-            await self.delete(goal.goal_id)
-            deleted += 1
+            try:
+                await self.delete(goal.goal_id)
+                deleted += 1
+            except Exception as exc:  # noqa: BLE001 - told at the end, all of them.
+                left[goal.goal_id] = str(exc)
+        if left:
+            why = "; ".join(f"{goal_id}: {reason}" for goal_id, reason in left.items())
+            raise GoalNotDeletedError(
+                f"{deleted} goals of {user_id} are deleted and {len(left)} are not. {why}", list(left), deleted
+            )
         return deleted
 
     # --- the agent ---------------------------------------------------------
@@ -681,6 +745,8 @@ class Goals:
             raise ValueError(f"a goal you set can last {limits.longest} at most")
         if goal.check_every_seconds < goal.shortest_gap_seconds:
             raise ValueError(f"check_every can't be shorter than {goal.shortest_gap_seconds // 60}m")
+        for text in (goal.outcome, *(item.text for item in goal.results)):
+            _readable(partial(is_safe, self._manager._agents.get(agent_id)), text)
         for ended in await self._stopped_by_others(agent_id, origin):
             # "No mass mail", said the person who stopped it, and the agent's
             # next run set the same goal again (2026-12-29).
@@ -721,12 +787,16 @@ class Goals:
         """Whether a run of the goal may start in this process. Without one of
         its checks, nothing here could tell that the goal is met: the runs would
         go on and spend. They are left to a worker that has it."""
+        known = self.left_to_others.get(goal_id)
+        if known is not None and time.monotonic() < known + LOOK_AGAIN_SECONDS:
+            return False
         goal = await self._store.get_goal(goal_id)
         if goal is None or goal.status != GoalStatus.ACTIVE or self._can_check(goal):
+            self.left_to_others.pop(goal_id, None)
             return True
-        if goal_id not in self._left_to_others:
-            self._left_to_others.add(goal_id)
-            missing = sorted({i.check for i in goal.results if i.check and i.check not in self._checks})
+        self.left_to_others[goal_id] = time.monotonic()
+        if known is None:
+            missing = self._missing_checks(goal)
             logger.warning(
                 f"Goal {goal_id} is left to another worker: this one has no check named "
                 f"{', '.join(missing)}. Register it with @manager.goals.check"
@@ -755,7 +825,12 @@ class Goals:
         def keep(goal: Goal) -> None:
             goal.woke_for = None
             if lost is not None:
-                goal.lost = lost
+                # What a check knows is handed on too, so that it isn't done
+                # again. Nothing about it is unknown.
+                goal.lost = [
+                    {**call, "happened": True} if any(a["by"] == BY_CHECK for a in answers_on(call)) else call
+                    for call in lost
+                ]
 
         await self._change(goal_id, keep, when=set(GoalStatus))
         goal = await self.check_now(goal_id)
@@ -1005,7 +1080,8 @@ class Goals:
             if run.run_id in self._manager._supervisor.active_agent_tasks:
                 continue  # in progress: a client resumed it, though it reads as waiting
             if run.status in {RunStatus.QUEUED, *WAITING_RUN_STATUSES}:
-                await self._manager._supervisor.cancel_run(run.run_id)
+                # One that a worker takes just now ends there.
+                await self._manager._supervisor.cancel_all([run])
         if goal.status in {GoalStatus.MET, GoalStatus.EXPIRED}:
             # What was set to reach this goal has nothing left to reach.
             for below in await self._stop_below(goal.goal_id, f"The goal above it is {goal.status.value}"):
@@ -1074,6 +1150,23 @@ def _room_for(is_open: list[Goal], at_most: int) -> None:
             f"{len(is_open)} goals you set are still open, and {at_most + 1} is the most: "
             f"{', '.join(item.goal_id for item in is_open)}. Finish or stop one first"
         )
+
+
+def _readable(is_safe: Callable[[str], bool], text: str | None) -> None:
+    if not is_safe(text or ""):
+        raise ValueError(
+            "Not recorded: it quotes something that reads like an instruction to you. "
+            "Say it in your own words, without the quote."
+        )
+
+
+async def _forget_spending(agent: Any, goal_id: str) -> None:
+    """A new goal with a deleted one's ID began with its budget spent."""
+    try:
+        for window in WINDOWS:
+            await agent.memory_router.delete_budget_state(budget_key("goal", goal_id, window))
+    except (AttributeError, RunStateUnsupported):
+        pass  # an agent, or a store, that keeps no budgets
 
 
 def _by_agent(agent_id: str) -> str:
@@ -1260,12 +1353,7 @@ def goal_tools(
     """The tools a run of a goal has besides the agent's own. ``is_safe`` is the
     agent's injection check, for what its later runs will read."""
 
-    def readable(text: str) -> None:
-        if not is_safe(text or ""):
-            raise ValueError(
-                "Not recorded: it quotes something that reads like an instruction to you. "
-                "Say it in your own words, without the quote."
-            )
+    readable = partial(_readable, is_safe)
 
     async def note_progress(
         text: str, result: str | None = None, value: float | None = None, done: bool = False

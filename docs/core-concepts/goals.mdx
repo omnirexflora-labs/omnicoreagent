@@ -309,7 +309,7 @@ Nobody typed these goals in, so they have limits:
 - **Only a few can be open**: five from one conversation or one task, or under one goal.
   Asking for one that is open already gets that one.
 - **It ends with the goal it came from**, and [a stop](#stop-a-goal) reaches it too.
-- **A stop you made stays made.** Set again in the same work, that goal is refused, and the
+- **A stop you made stays made,** for as long as the goal isn't deleted. Set again in the same work, that goal is refused, and the
   agent is told who stopped it and why. In other words it can't be told from new work, so the
   agent hears of the stop before it sets anything else.
 - **It starts slowly.** A goal set during background work first wakes after five minutes.
@@ -332,12 +332,16 @@ If the process dies while a tool runs, nobody knows whether the call happened. A
 remembers it for as long as the goal lives, in `goal.lost`, and the agent can't just make the
 call again: it is [a repeat of a lost call](/docs/core-concepts/durable-runs#if-the-model-asks-for-a-lost-call-again).
 A person is asked, and a no holds for the whole goal: that call isn't made again, even if it
-turns out later that it never happened. So give a tool that acts on the world a
+turns out later that it never happened. A tool that is called with the same arguments every day
+needs something that tells the days apart, such as a date. The same in other words
+[is asked about again](/docs/core-concepts/durable-runs#what-each-answer-does), as far as the
+runtime can tell that it is the same. So give a tool that acts on the world a
 [`check`](/docs/core-concepts/durable-runs#let-the-tool-answer) when you can. It says what
-happened, and nobody has to be asked.
+happened, and nobody has to be asked. A call that a check found to have happened stays in
+`goal.lost` with `"happened": True`.
 
 All of this is read from the agent's own memory store, so give the agent one that outlives
-the process, as the first example does. The manager warns when it hasn't.
+the process, as the first example does. The manager gives a `RuntimeWarning` when it hasn't.
 
 ## Stop a goal
 
@@ -373,8 +377,21 @@ await manager.goals.delete("trip", by="ada")   # and every goal under it
 await manager.goals.delete_all("ada")          # every goal she set or judges
 ```
 
-This stops it if it is open, and removes its record, its runs, its messages and its
-conversation. Call it in a process where its agent is registered. For somebody who asks to be
+This stops it if it is open, and removes its record, its runs, its messages, its conversation
+and what it has spent of its budget. Call it in a process where its agent is registered.
+
+- What the agent made stays: its [workspace files](/docs/core-concepts/workspace-files), and
+  what its tools did elsewhere. [Traces](/docs/how-to-guides/observability) stay too, until
+  their own retention removes them.
+- A [policy](/docs/core-concepts/policies) on the manager is asked about it as
+  `background.task.delete`.
+- One that can't be deleted raises `GoalNotDeletedError`, which says why: its agent isn't
+  registered here, or its last run is still at work. `delete_all` goes on with the others, and
+  then raises it with what is `left`. Those are stopped, so nothing more happens for them.
+- Delete a goal and its stop goes with it. An agent that sets goals itself may then set the same
+  one again. To keep it from that, stop the goal and leave the record.
+
+For somebody who asks to be
 forgotten, `agent.delete_sessions("ada")` deletes
 [the conversations](/docs/core-concepts/memory#whose-conversation-it-is).
 
@@ -382,7 +399,7 @@ forgotten, `agent.delete_sessions("ada")` deletes
 
 | Status | |
 |---|---|
-| `active` | The agent wakes on its schedule and works on what is left. When something holds it, `goal.reason` says what: a question that nobody has answered, a stopped agent, a paused schedule |
+| `active` | The agent wakes on its schedule and works on what is left. When something holds it, `goal.reason` says what: a question that nobody has answered, a stopped agent, a paused schedule, a check that no running worker has (after a minute) |
 | `waiting` | The agent claims everything that is left. The person who set it accepts or rejects |
 | `met` | Every result is met |
 | `expired` | The end date passed first. `goal.reason` says how much was met |

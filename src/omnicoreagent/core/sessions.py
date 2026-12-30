@@ -7,6 +7,8 @@ import hashlib
 from collections.abc import Iterator
 from contextlib import contextmanager
 
+from omnicoreagent.core.runs import RunTakenError
+
 
 class SessionBusyError(RuntimeError):
     """A message was refused because its session already has a run in progress.
@@ -66,7 +68,7 @@ class SessionsInUse:
         holder = self._runs.get(session_id)
         if holder == run_id:
             # The same run started twice is not a second message.
-            raise ValueError(f"Run {run_id} is already running")
+            raise RunTakenError(f"Run {run_id} is already running")
         if holder is not None:
             raise SessionBusyError(session_id, holder)
         self._runs[session_id] = run_id
@@ -82,6 +84,6 @@ class SessionsInUse:
 
 
 def user_mark(session_id: str, user_id: str) -> str:
-    """Tells whether a session's trace is a user's, without naming them: a trace
-    can be exported to services that shouldn't learn who your users are."""
+    """Tells whether a session's trace is a user's, and doesn't name them in it.
+    Whoever has the trace and a list of your users can still work it out."""
     return hashlib.sha256(f"{session_id}\n{user_id}".encode()).hexdigest()[:16]

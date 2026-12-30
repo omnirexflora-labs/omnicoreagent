@@ -91,10 +91,19 @@ _UNFINISHED = {
 _LEASED = {RunStatus.CLAIMED, RunStatus.RUNNING, RunStatus.RETRYING}
 
 _ALLOWED_TRANSITIONS: dict[RunStatus, set[RunStatus]] = {
-    RunStatus.QUEUED: {RunStatus.CLAIMED, RunStatus.CANCELLED, RunStatus.SKIPPED},
+    # Back to its wait when a client went on with it, or it asks again.
+    RunStatus.QUEUED: {
+        RunStatus.CLAIMED,
+        RunStatus.CANCELLED,
+        RunStatus.SKIPPED,
+        RunStatus.AWAITING_APPROVAL,
+        RunStatus.AWAITING_BUDGET,
+    },
     RunStatus.CLAIMED: {
         RunStatus.QUEUED,
         RunStatus.RUNNING,
+        RunStatus.AWAITING_APPROVAL,
+        RunStatus.AWAITING_BUDGET,
         RunStatus.CANCELLED,
         RunStatus.FAILED,
     },
@@ -111,6 +120,9 @@ _ALLOWED_TRANSITIONS: dict[RunStatus, set[RunStatus]] = {
     # It ends without going back in the queue when a client's own agent.resume ended it.
     RunStatus.AWAITING_APPROVAL: {
         RunStatus.QUEUED,
+        # Its next question, when a client's resume brought it there.
+        RunStatus.AWAITING_APPROVAL,
+        RunStatus.AWAITING_BUDGET,
         RunStatus.COMPLETED,
         RunStatus.FAILED,
         RunStatus.TIMEOUT,
@@ -118,6 +130,9 @@ _ALLOWED_TRANSITIONS: dict[RunStatus, set[RunStatus]] = {
     },
     RunStatus.AWAITING_BUDGET: {
         RunStatus.QUEUED,
+        # Its next question, when a client's resume brought it there.
+        RunStatus.AWAITING_APPROVAL,
+        RunStatus.AWAITING_BUDGET,
         RunStatus.COMPLETED,
         RunStatus.FAILED,
         RunStatus.TIMEOUT,
@@ -1012,19 +1027,26 @@ class RedisTaskStore(AbstractTaskStore):
                 if task is None:
                     continue
                 policies[run.task_id] = task.overlap_policy
-            if policies[run.task_id] == OverlapPolicy.QUEUE_NEXT:
-                order = _run_order_key(run)
-                earlier = [
-                    item
-                    for item in await self._open_runs(run.task_id)
-                    if item.run_id != run.run_id
-                    and item.status in _UNFINISHED
-                    and _run_order_key(item) < order
-                ]
-                if earlier:
-                    continue
+            if policies[run.task_id] == OverlapPolicy.QUEUE_NEXT and await self._has_earlier_work(run):
+                continue
             claimable.append(run)
         return claimable
+
+    async def _has_earlier_work(self, run: BackgroundRun) -> bool:
+        """Is another unfinished run of this task ahead of this one?"""
+        order = _run_order_key(run)
+        return any(
+            item.run_id != run.run_id and item.status in _UNFINISHED and _run_order_key(item) < order
+            for item in await self._open_runs(run.task_id)
+        )
+
+    async def _its_turn(self, run: BackgroundRun) -> bool:
+        """What ``_claimable`` asks of each run, for one of them: a worker can
+        want one that is far behind in the queue."""
+        task = await self.get_task(run.task_id)
+        if task is None or (run.queued_at is not None and _aware(run.queued_at) > _now()):
+            return False
+        return task.overlap_policy != OverlapPolicy.QUEUE_NEXT or not await self._has_earlier_work(run)
 
     async def claim_next_run(
         self, worker_id: str, lease_seconds: int
@@ -1044,7 +1066,7 @@ class RedisTaskStore(AbstractTaskStore):
             raise RunNotFoundError(f"Run not found: {run_id}")
         if run.status != RunStatus.QUEUED:
             raise RunLeaseError(f"Run {run_id} is not queued")
-        if run_id not in {item.run_id for item in await self._claimable(_CLAIM_CANDIDATES)}:
+        if not await self._its_turn(run):
             raise RunLeaseError(f"Run {run_id} is blocked by overlap policy")
         return await self._claim(run_id, worker_id, lease_seconds)
 

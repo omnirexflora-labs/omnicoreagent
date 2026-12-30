@@ -24,6 +24,7 @@ from typing import Any
 from uuid import uuid4
 
 from omnicoreagent.core.credentials import scrub_credentials
+from omnicoreagent.core.likeness import likeness
 from omnicoreagent.core.logging import logger
 from omnicoreagent.core.metrics import COUNTERS
 from omnicoreagent.governance.hashing import arguments_digest
@@ -47,6 +48,10 @@ _CURRENT: ContextVar["RunTracker | None"] = ContextVar("omnicoreagent_run", defa
 
 class RunStateConflict(Exception):
     """A run record changed since it was read, or already exists."""
+
+
+class RunTakenError(RunStateConflict, ValueError):
+    """Somebody else has this run: another process, or another caller here."""
 
 
 class RunSuspended(Exception):
@@ -594,15 +599,18 @@ class RunTracker:
             await self._save()
 
     async def note_repeat_answer(
-        self, lost_call_ids: list[str], *, decision: str, by: str, digest: str | None
+        self, lost_call_ids: list[str], *, decision: str, by: str, digest: str | None,
+        alone: bool = False,
     ) -> None:
         """These calls were lost, and ``by`` might have repeated them: whether it
-        was let run, and the digest of the arguments that the answer is about."""
+        was let run, and the digest of the arguments that the answer is about.
+        ``alone``: nobody was asked."""
         async with self._lock:
             for call in [*self.record["tool_calls"], *(self.record.get("carried") or [])]:
                 if call["tool_call_id"] in lost_call_ids:
                     call[ANSWERS] = [
-                        *answers_on(call), {"decision": decision, "by": by, "digest": digest}
+                        *answers_on(call),
+                        {"decision": decision, "by": by, "digest": digest, **({"alone": True} if alone else {})},
                     ]
             await self._save()
 
@@ -988,9 +996,14 @@ def exact_arguments(record: dict[str, Any], call: dict[str, Any]) -> dict[str, A
     return None
 
 
+def arguments_of(record: dict[str, Any], call: dict[str, Any]) -> dict[str, Any] | None:
+    """What a call of this run, or one that was handed to it, was made with."""
+    return call.get("arguments") if call.get("from_run") else exact_arguments(record, call)
+
+
 def shown_arguments(record: dict[str, Any], call: dict[str, Any]) -> str:
     """A lost call's arguments, to put in a sentence for a person."""
-    arguments = call.get("arguments") if call.get("from_run") else exact_arguments(record, call)
+    arguments = arguments_of(record, call)
     if arguments is None:
         return ""
     text = json.dumps(arguments, default=str, ensure_ascii=False)
@@ -1006,6 +1019,56 @@ def settled(call: dict[str, Any], answers: list[dict[str, Any]] | None = None) -
         and (answer["by"] == BY_CHECK or digest is None or answer["digest"] == digest)
         for answer in (answers_on(call) if answers is None else answers)
     )
+
+
+def nearest_first(
+    record: dict[str, Any], lost: list[dict[str, Any]], now: dict[str, Any] | None
+) -> list[dict[str, Any]]:
+    """Lost calls, the likest to the one being made first, then the latest. A
+    person who was asked to pay Ada was told of Cy's lost payment, the latest
+    one, and paid Ada twice (the second review, 2026-12-29)."""
+    now = now or {}
+    asked = arguments_of(record, now) if now else None
+
+    def how_near(item: tuple[int, dict[str, Any]]) -> tuple[bool, float, int]:
+        place, call = item
+        same = now.get("arguments_digest") is not None and (
+            call.get("arguments_digest") == now.get("arguments_digest")
+        )
+        near = likeness(arguments_of(record, call), asked).values()
+        # The number of arguments that are the same says more than how alike
+        # the rest of the text is.
+        return same, sum(1 for value in near if value == 1.0) + sum(near) / 100, place
+
+    return [call for _, call in sorted(enumerate(lost), key=how_near, reverse=True)]
+
+
+def others_too(record: dict[str, Any], lost: list[dict[str, Any]]) -> str:
+    """The lost calls that a question doesn't name first, for the person asked."""
+    if not lost:
+        return ""
+    shown = [shown_arguments(record, call).removeprefix(", ") for call in lost[:3]]
+    shown = [text for text in shown if text]
+    more = len(lost) - len(shown)
+    named = "; ".join([*shown, *([f"{more} more"] if more else [])])
+    return f" {'This one was' if len(lost) == 1 else 'These were'} cut off too: {named}."
+
+
+def refused(call: dict[str, Any]) -> bool:
+    """Whether somebody said no to doing a lost call again. What came of the
+    first one is as unknown as before."""
+    return any(
+        answer["decision"] == "deny"
+        and answer["by"] != BY_CHECK
+        and answer["digest"] == call.get("arguments_digest")
+        for answer in answers_on(call)
+    )
+
+
+def was_repeated_or_checked(call: dict[str, Any]) -> bool:
+    """Whether nothing is left to doubt about a lost call: a check knows, or it
+    was done again with somebody's yes."""
+    return settled(call) and not refused(call)
 
 
 def earlier_calls(
@@ -1049,7 +1112,7 @@ def earlier_calls(
             )
     # The ones an earlier run of the same task or goal left behind.
     for call in record.get("carried") or []:
-        if call.get("tool_name") == tool_name and not settled(call):
+        if call.get("tool_name") == tool_name and not was_repeated_or_checked(call):
             found.append(
                 {
                     "tool_call_id": call.get("tool_call_id"),
@@ -1062,16 +1125,21 @@ def earlier_calls(
             )
     unknown = [call for call in found if call["outcome"] == "unknown"]
     if unknown:
+        ids = {call["tool_call_id"] for call in unknown}
+        held = [
+            call for call in [*calls, *(record.get("carried") or [])]
+            if call.get("tool_call_id") in ids
+        ]
+        nearest, *rest = nearest_first(record, held, by_id.get(tool_call_id))
         which = "the same arguments"
-        if not any(call["same_arguments"] for call in unknown):
-            latest = unknown[-1]["tool_call_id"]
-            held = [*calls, *(record.get("carried") or [])]
-            lost = next(call for call in held if call.get("tool_call_id") == latest)
-            which = f"different arguments{shown_arguments(record, lost)}"
-        where = "an earlier run" if all(call.get("from_run") for call in unknown) else "this run"
+        if arguments_digest is None or nearest.get("arguments_digest") != arguments_digest:
+            which = f"different arguments{shown_arguments(record, nearest)}"
+        where = "an earlier run" if nearest.get("from_run") else "this run"
         return found, (
             f"An earlier {tool_name} call in {where}, with {which}, may already "
             "have taken effect: its outcome is unknown. Check before you approve this one."
+            + ("" if not refused(nearest) else " Somebody already said no to doing it again.")
+            + others_too(record, rest)
         )
     if found:
         return found, (

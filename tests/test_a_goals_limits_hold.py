@@ -8,11 +8,14 @@ quoted a hostile email got every later run refused, and the goal stopped.
 from __future__ import annotations
 
 import asyncio
+import json
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from omnicoreagent import MemoryRouter, OmniCoreAgent, ToolRegistry
 from omnicoreagent.background import BackgroundAgentManager, GoalStatus, RunStatus
+from omnicoreagent.background.goal_models import GoalMessage, GoalNote
 from omnicoreagent.core.model_protocol import ToolRequest
 from test_agent_wakeups import _creator, sets
 from test_goals import _agent, _look_often, _until, note  # noqa: F401
@@ -140,6 +143,53 @@ async def test_a_named_sub_agent_spends_from_the_goals_budget(own_store):
         await manager.shutdown()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("whose", ["the goal's", "its own"])
+async def test_a_grant_reaches_a_sub_agent_of_a_sub_agent(whose):
+    """Each with a store of its own: the lead's was told and the middle one's,
+    and the last one never went on (the 2026-12-29 review)."""
+    tools = ToolRegistry()
+
+    @tools.register_tool("look", idempotent=True)
+    def look(n: int) -> dict:
+        """Looks."""
+        return {"n": n}
+
+    async def make(name, *turns, **more):
+        config = {"guardrail_mode": "off", "enable_workspace_files": False}
+        if name == "kid" and whose == "its own":
+            config["governance_config"] = {
+                "budgets": {"request": [{"meter": "model_calls", "limit": 2, "on_exhausted": "pause"}]}
+            }
+        agent = OmniCoreAgent(
+            name=name, system_instruction="x", memory_router=MemoryRouter("in_memory"),
+            model_config={"provider": "openai", "model": "gpt-5.4-mini", "api_key": "k"},
+            agent_config=config, **more,
+        )
+        await agent.initialize()
+        agent.llm_connection = Script(*turns)
+        return agent
+
+    looks = [[ToolRequest(f"l{n}", "look", f'{{"n": {n}}}')] for n in range(6)]
+    kid = await make("kid", *looks, "looked", local_tools=tools)
+    mid = await make("mid", [ToolRequest("d1", "delegate_kid", '{"query": "look"}')], "mid done", sub_agents=[kid])
+    lead = await make("steward", [ToolRequest("d1", "delegate_mid", '{"query": "look"}')], "done", sub_agents=[mid])
+    manager = BackgroundAgentManager(task_store="in_memory")
+    await manager.register_agent("steward", lead)
+    limits = [{"meter": "model_calls", "limit": 4}] if whose == "the goal's" else None
+    try:
+        await manager.goals.create("g", outcome="o", budget=limits)
+        run = await manager.run_now("goal.g", wait=True)
+        assert run.status == RunStatus.AWAITING_BUDGET and len(kid.llm_connection.calls) == 2
+        await lead.grant_budget(run.run_id, amount=20, approver="ada")
+        await manager.resume_run(run.run_id)
+        run = await manager.run_until_terminal(run.run_id, 20)
+        assert (run.status, run.result_preview) == (RunStatus.COMPLETED, "done"), run.error
+        assert [len(a.llm_connection.calls) for a in (lead, mid, kid)] == [2, 2, 7], "each went on where it was"
+    finally:
+        await manager.shutdown()
+
+
 # --- what somebody else wrote ---------------------------------------------------
 
 
@@ -161,6 +211,63 @@ async def test_a_note_that_quotes_a_hostile_email_does_not_end_the_goal():
         assert [n.text for n in (await manager.goals.get("g")).notes] == [
             "An email tried to give me orders. I did not follow it."
         ]
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_nor_does_a_goal_that_quotes_one():
+    agent, manager = await _creator(
+        sets(f"Read the email that says '{HOSTILE}'", "quoted"), sets("Read Bob's email", "reworded"), "set",
+        start=False,
+    )
+    agent.guardrail = (await _agent(guardrail_mode="full")).guardrail
+    try:
+        await agent.run("set a goal")
+        assert "in your own words" in _told(agent, "quoted")
+        assert [goal.outcome for goal in await manager.goals.list()] == ["Read Bob's email"]
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("what", ["note", "told", "woke_for", "wakeup_reason"])
+async def test_one_that_was_saved_before_the_check_was_on_is_left_out(what):
+    agent = await _agent("still here", guardrail_mode="full")
+    manager = BackgroundAgentManager(task_store="in_memory")
+    await manager.register_agent("steward", agent)
+    try:
+        goal = await manager.goals.create("g", outcome="Mail is answered", created_by="ada")
+        now = datetime.now(timezone.utc)
+        if what == "note":
+            goal.notes = [GoalNote(text=HOSTILE)]
+        elif what == "told":
+            goal.told = [GoalMessage(message_id="m", at=now, text=HOSTILE, sender="bob")]
+        elif what == "woke_for":
+            goal.woke_for = HOSTILE
+        else:
+            goal.next_wakeup, goal.wakeup_reason = now + timedelta(hours=1), HOSTILE
+        await manager.task_store.save_goal(goal, goal.version)
+        run = await manager.run_now("goal.g", wait=True)
+        assert run.status == RunStatus.COMPLETED, run.error
+        assert HOSTILE not in str(agent.llm_connection.calls)
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_wake_up_can_not_quote_one_either():
+    agent = await _agent(
+        [ToolRequest("w1", "set_next_wakeup", json.dumps({"when": "2h", "why": HOSTILE}))], "ok",
+        guardrail_mode="full",
+    )
+    manager = BackgroundAgentManager(task_store="in_memory")
+    await manager.register_agent("steward", agent)
+    try:
+        await manager.goals.create("g", outcome="Mail is answered", created_by="ada")
+        await manager.run_now("goal.g", wait=True)
+        assert "in your own words" in _told(agent, "w1")
+        assert (await manager.goals.get("g")).wakeup_reason is None
     finally:
         await manager.shutdown()
 

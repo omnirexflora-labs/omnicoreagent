@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+import warnings
 from collections.abc import Callable
 from datetime import timedelta
 from typing import Any
@@ -57,6 +58,7 @@ from omnicoreagent.background.store.router import TaskStoreRouter
 from omnicoreagent.background.supervisor import BackgroundSupervisor
 from omnicoreagent.background.waiting import (
     RESUMED_AFTER_KEY,
+    WAITED_KEY,
     WaitingRuns,
     went_on_without_the_client,
 )
@@ -582,11 +584,14 @@ class BackgroundAgentManager:
         saved = type(self.task_store) is not InMemoryTaskStore
         if saved and forgets and agent_id not in self._warned_of:
             self._warned_of.add(agent_id)
-            logger.warning(
+            # Not the log, which is silent until the program sets logging up.
+            warnings.warn(
                 f"Agent {agent_id!r} keeps its memory in this process, and its tasks in a saved "
                 "store. After a restart it won't know which tool calls were cut off, so it can "
                 "repeat them, and its goals' budgets start again. Give the agent a saved memory "
-                "store too: OmniCoreAgent(memory_router=MemoryRouter('sql'))"
+                "store too: OmniCoreAgent(memory_router=MemoryRouter('sql'))",
+                RuntimeWarning,
+                stacklevel=3,
             )
 
     async def update_task(
@@ -628,6 +633,12 @@ class BackgroundAgentManager:
 
     async def delete_task(self, task_id: str, delete_runs: bool = False) -> None:
         """Delete a task; ``delete_runs`` deletes its runs too."""
+        await self._may_delete_task(task_id)
+        await self.task_store.delete_task(task_id)
+        if delete_runs:
+            await self.task_store.delete_runs_for_task(task_id)
+
+    async def _may_delete_task(self, task_id: str) -> None:
         existing = await self.task_store.get_task(task_id)
         if self.governance_engine is not None and existing is not None:
             # Removing a task is authorized by the policy in force now, and
@@ -637,9 +648,6 @@ class BackgroundAgentManager:
             await self.governance_engine.authorize(
                 background_task_authority_request(task=existing, action="delete")
             )
-        await self.task_store.delete_task(task_id)
-        if delete_runs:
-            await self.task_store.delete_runs_for_task(task_id)
 
     async def get_task(self, task_id: str) -> BackgroundTaskSpec | None:
         """The task, or None."""
@@ -1089,6 +1097,10 @@ class BackgroundAgentManager:
                 f"Run {run_id} is {run.status.value}; only a run in awaiting_approval "
                 "or awaiting_budget can be resumed"
             )
+        # A client may have gone on with it, and its process died.
+        record = await self._supervisor.checkpoint_of(run)
+        if record is not None and await self._supervisor.as_its_record_says(run, record):
+            return await self.task_store.get_run(run_id) or run
         return await self._requeue_waiting(run)
 
     async def _requeue_waiting(
@@ -1107,7 +1119,7 @@ class BackgroundAgentManager:
                 background_run_authority_request(action="start", run=run)
             )
         noted = {} if resumed_after is None else {RESUMED_AFTER_KEY: resumed_after}
-        patch = {"metadata": {**run.metadata, **noted}} if noted else {}
+        patch = {"metadata": {**run.metadata, **noted, WAITED_KEY: run.status.value}}
         queued = await self.task_store.transition_run(
             run.run_id, set(WAITING_RUN_STATUSES), RunStatus.QUEUED, patch, None, None
         )
@@ -1235,8 +1247,7 @@ class BackgroundAgentManager:
         while not self._stop_event.is_set():
             try:
                 await self.recover_expired_runs()
-                if self.resume_decided_runs:
-                    await self._waiting.look()
+                await self._waiting.look()
                 await self.goals.look()
                 await self._messages.look()
                 dispatched = await self._dispatch_due_schedules()

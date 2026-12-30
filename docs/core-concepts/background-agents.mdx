@@ -386,9 +386,13 @@ Wake-up note:
 
 Second, that list is more than words. If the agent calls `invite` again, it is treated
 as [a repeat of a lost call](/docs/core-concepts/durable-runs#if-the-model-asks-for-a-lost-call-again):
-a person is asked, and a yes or no about that same call settles it for later runs too. A
+a person is asked. Their answer about that same call closes the matter: it isn't passed on to
+later runs. After a yes it was made once more. After a no it isn't made in that run, but a later
+run that asks for it is doing its own work, and nobody is asked. (In a
+[goal](/docs/core-concepts/goals#calls-that-were-cut-off), a no holds until the goal ends.) A
 call that nobody settles is passed on from run to run. Your `uncertain_repeat` setting still
-decides, so `"skip"` and `"off"` work as they do inside one run.
+decides. With `"skip"`, the lost call is never made again, and the first other call of that tool is
+refused in the run it came in. A later run may make it.
 
 To have nobody asked, give the tool a
 [`check`](/docs/core-concepts/durable-runs#let-the-tool-answer): a function that says
@@ -398,8 +402,8 @@ says "it did happen" or "it did not happen".
 - It is off unless you turn it on, so existing tasks keep their prompt and start
   asking nobody.
 - It reads the last run's record, so give the agent a memory store that outlives the
-  process, like `memory_router=MemoryRouter("sql")`. The manager warns when the tasks are
-  saved and the agent's memory isn't.
+  process, like `memory_router=MemoryRouter("sql")`. The manager gives a
+  `RuntimeWarning` when the tasks are saved and the agent's memory isn't.
 - It needs one run at a time: a task with `overlap_policy="allow_parallel"` is refused.
 - The note is part of the prompt, so it holds the last run's answer or error (up to
   300 characters) and the lost calls' arguments.
@@ -515,6 +519,10 @@ answers the message without doing its scheduled work early.
 - **The agent sees who sent it.** The name in `sender` is taken as you give it, so your app has
   to know who is writing.
 - The prompt-injection check runs on it. One that is refused comes back as `blocked`.
+- **It can't stop a task for good.** With a conversation for each run (`session_policy`
+  `{"mode": "run"}`), a run that fails leaves its message to the next. After three failures one
+  run goes without it. If that one completes, and the next one with the message fails again, the
+  message is given up, and the log says so.
 
 A manager works on one run at a time. With `BackgroundAgentManager(workers=2)`, it takes a second
 one meanwhile, so a message to one task needn't wait for the long run of another.
@@ -535,7 +543,11 @@ unanswered question cannot stop a schedule. A budget request has no expiry and
 waits until someone answers it.
 
 `agent.resume(run_id)`, or `POST /runs/{run_id}/resume`, works too. The run then goes on
-where you called it, with its goal's tools, and a stop still reaches it.
+where you called it, with its goal's tools and the task's `timeout_seconds`, and a stop still
+reaches it. Only one side goes on with a run: if a worker was first, `agent.resume` raises a
+`ValueError` that says the run is at work or over, and `manager.wait_for_run(run_id)` gives you the end of it. To have
+your code always be the one, set `manager.resume_decided_runs = False`. The manager then still
+notes how such a run ended.
 
 To queue the run at once, or when the manager is not started, call
 `resume_run`:

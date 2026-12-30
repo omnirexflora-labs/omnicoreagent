@@ -210,7 +210,10 @@ class GoalResponse(BaseModel):
     notes: list[GoalNote]
     told: list[GoalMessage] = Field(description="What people told the agent, as it read it")
     lost: list[dict[str, Any]] = Field(
-        description="Tool calls that were cut off: nobody knows whether they happened"
+        description=(
+            "Tool calls that were cut off: nobody knows whether they happened. "
+            "With `happened`: a check found that this one did"
+        )
     )
     changes: list[dict[str, Any]]
     created_at: datetime

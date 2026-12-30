@@ -53,6 +53,16 @@ class GoalClosedError(BackgroundAgentError):
     """Raised when changing a goal that is over."""
 
 
+class GoalNotDeletedError(BackgroundAgentError):
+    """A goal, or some of a person's, could not be deleted. Nothing is lost by
+    asking again; ``left`` names the ones that are still there."""
+
+    def __init__(self, message: str, left: list[str] | None = None, deleted: int = 0) -> None:
+        super().__init__(message)
+        self.left = left or []
+        self.deleted = deleted
+
+
 class NotYourGoalError(BackgroundAgentError, PermissionError):
     """Raised when someone acts on a goal that answers to someone else."""
 

@@ -7,6 +7,7 @@ from omnicoreagent.background import (
     Goal,
     GoalAlreadyExistsError,
     GoalClosedError,
+    GoalNotDeletedError,
     GoalNotFoundError,
     GoalStatus,
     NotYourGoalError,
@@ -38,6 +39,7 @@ _STATUS = (
     (LookupError, 404),
     (GoalAlreadyExistsError, 409),
     (GoalClosedError, 409),
+    (GoalNotDeletedError, 409),
     (ValueError, 422),
 )
 _REFUSED = tuple(kind for kind, _ in _STATUS)
@@ -180,17 +182,20 @@ def create_goals_router() -> APIRouter:
         "",
         summary="Delete all of a person's goals",
         description="Every goal they set or judge, with its runs, messages and conversation, for good.",
-        responses={**_WHOSE_ERRORS, 503: _HTTP_ERROR},
+        responses={**_WHOSE_ERRORS, 409: _HTTP_ERROR, 503: _HTTP_ERROR},
     )
     async def delete_goals(request: Request, user_id: str | None = None) -> dict:
         whose = whose_things(request, user_id)
-        return {"status": "deleted", "user_id": whose, "count": await _goals(request).delete_all(whose)}
+        try:
+            return {"status": "deleted", "user_id": whose, "count": await _goals(request).delete_all(whose)}
+        except GoalNotDeletedError as exc:
+            raise _http_error(exc) from exc
 
     @router.delete(
         "/{goal_id}",
         summary="Delete a goal and every goal under it",
         description="Its record, runs, messages and conversation, for good. An open one is stopped first.",
-        responses={403: _HTTP_ERROR, 404: _HTTP_ERROR, 503: _HTTP_ERROR},
+        responses={403: _HTTP_ERROR, 404: _HTTP_ERROR, 409: _HTTP_ERROR, 503: _HTTP_ERROR},
     )
     async def delete_goal(request: Request, goal_id: str) -> dict:
         try:
