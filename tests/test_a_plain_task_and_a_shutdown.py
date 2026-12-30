@@ -1,0 +1,289 @@
+"""A worker that shuts down in the middle of a plain task's run used to fail the
+run, where a kill did not: a deploy cost more than a crash. Since 0.9.0 the next
+worker goes on with it, as it does with a goal's (the user's choice, 2026-12-30)."""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from omnicoreagent.background import RunStatus
+from test_a_pause_a_deploy_and_a_stop import _asks_before_sending, _begins, _model, _over, _sends, looks_soon  # noqa: F401
+from test_a_run_ends_as_its_record_says import _manager
+from test_goals import _agent
+from test_goals_never_stick import _seen
+from test_uncertain_repeat_asks import call
+
+
+async def _register(manager, **options):
+    await manager.register_task(
+        task_id="t", agent_id="steward", query="q", schedule={"type": "manual"}, **options
+    )
+
+
+@pytest.fixture
+def store(tmp_path):
+    return {"backend": "sql", "url": f"sqlite:///{tmp_path / 'tasks.db'}"}
+
+
+async def _statuses(manager, run_id):
+    return [item.status.value for item in await manager.list_attempts(run_id)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["shutdown", "the loop is cancelled", "three workers"])
+async def test_it_goes_on_with_the_next_worker(how, store):
+    """However the worker ends, short of a kill, and with no retries at all."""
+    sent = []
+    agent = await _agent([call("c1", tool="send", to="ada")], "all sent", tools=_sends(sent))
+    _model(agent, None, 30)
+    first = await _manager(agent, store, workers=3 if how == "three workers" else 1)
+    await _register(first)
+    await first.start()
+    run_id = await _begins(first, "t", sent)
+    if how == "the loop is cancelled":  # Ctrl-C with no shutdown()
+        first._worker_task.cancel()
+        await asyncio.gather(first._worker_task, return_exceptions=True)
+        first._worker_task = None
+        assert (await first.get_run(run_id)).status == RunStatus.QUEUED
+    await first.shutdown()
+    second = await _manager(agent, store)
+    await second.start()
+    try:
+        ended = await _over(second, run_id)
+        assert (ended.status, ended.result_preview) == (RunStatus.COMPLETED, "all sent"), ended.error
+        assert await _statuses(second, run_id) == ["interrupted", "completed"] and sent == ["ada"]
+    finally:
+        await second.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_it_goes_on_through_several_deploys(store):
+    sent = []
+    agent = await _agent(
+        *[[call(f"c{n}", tool="send", to=name)] for n, name in enumerate(["ada", "bo", "cy"])], "all sent",
+        tools=_sends(sent),
+    )
+    think, slow = agent.llm_connection.llm_call, [30, 30, 30]
+
+    async def llm_call(*args, **kwargs):
+        if sent and slow and len(sent) == 4 - len(slow):
+            slow.pop()
+            await asyncio.sleep(30)
+        return await think(*args, **kwargs)
+
+    agent.llm_connection.llm_call = llm_call
+    manager = await _manager(agent, store)
+    await _register(manager)
+    await manager.start()
+    run_id = (await manager.run_now("t")).run_id
+    for times in (1, 2, 3):
+        async def has_sent(times=times):
+            return len(sent) == times and len(slow) == 3 - times
+
+        await _seen(has_sent)
+        await manager.shutdown()
+        manager = await _manager(agent, store)
+        await manager.start()
+    try:
+        ended = await _over(manager, run_id)
+        assert ended.status == RunStatus.COMPLETED, ended.error
+        assert sent == ["ada", "bo", "cy"]
+        assert await _statuses(manager, run_id) == ["interrupted"] * 3 + ["completed"]
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retries", [0, 2])
+@pytest.mark.parametrize("sends", [False, True])
+async def test_an_agent_whose_memory_went_with_its_process(retries, sends, store):
+    """The default memory is in the process. A run that had changed nothing starts
+    over, as its retry always did. One that had sent an email doesn't."""
+    sent = []
+    first_turns = ([call("c1", tool="send", to="ada")], "x") if sends else ("x",)
+    agent = await _agent(*first_turns, tools=_sends(sent))
+    _model(agent, *([None] if sends else []), 30)
+    first = await _manager(agent, store)
+    await _register(first, retry_policy={"max_retries": retries, "initial_delay_seconds": 0})
+    await first.start()
+    if sends:
+        run_id = await _begins(first, "t", sent)
+    else:
+        run_id = (await first.run_now("t")).run_id
+
+        async def thinks():
+            return (await agent.get_run(run_id) or {}).get("status") == "running"
+
+        await _seen(thinks)
+        await asyncio.sleep(0.2)
+    await first.shutdown()
+    again = await _agent([call("c9", tool="send", to="ada")], "sent now", tools=_sends(sent))
+    second = await _manager(again, store)
+    await second.start()
+    try:
+        ended = await _over(second, run_id)
+        assert sent == ["ada"]
+        if sends:
+            assert ended.status == RunStatus.FAILED and "no record of it" in ended.error
+            assert again.llm_connection.calls == []
+        else:
+            assert (ended.status, ended.result_preview) == (RunStatus.COMPLETED, "sent now"), ended.error
+    finally:
+        await second.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_was_cut_off_is_not_made_again(store):
+    from omnicoreagent.core.tools.local_tools_registry import ToolRegistry
+
+    sent, tools = [], ToolRegistry()
+
+    @tools.register_tool("send")
+    async def send(to: str) -> dict:
+        "Sends an email."
+        sent.append(to)
+        await asyncio.sleep(30)
+        return {"sent": to}
+
+    agent = await _agent([call("c1", tool="send", to="ada")], "I'll check first", tools=tools)
+    first = await _manager(agent, store)
+    await _register(first)
+    await first.start()
+    run_id = (await first.run_now("t")).run_id
+
+    async def has_sent():
+        return sent
+
+    await _seen(has_sent)
+    await first.shutdown()
+    second = await _manager(agent, store)
+    await second.start()
+    try:
+        ended = await _over(second, run_id)
+        assert ended.status == RunStatus.COMPLETED and ended.result_preview == "I'll check first", ended.error
+        assert sent == ["ada"] and "taken effect" in str(agent.llm_connection.calls[-1])
+    finally:
+        await second.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_run_stays_cancelled(store):
+    sent = []
+    agent = await _agent([call("c1", tool="send", to="ada")], "x", tools=_sends(sent))
+    _model(agent, None, 30)
+    manager = await _manager(agent, store)
+    await _register(manager)
+    await manager.start()
+    run_id = await _begins(manager, "t", sent)
+    await manager.task_store.request_cancel(run_id)  # from another process, just before
+    await manager.shutdown()
+    again = await _manager(agent, store)
+    try:
+        assert (await again.get_run(run_id)).status == RunStatus.CANCELLED
+        assert (await agent.get_run(run_id))["status"] == "cancelled"
+    finally:
+        await again.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_one_that_its_caller_gave_up_on_does_not_hold_the_task(store):
+    """``run_now(wait=True)`` in a script without a worker: nobody would come to go
+    on with it, and every later run would be skipped for it."""
+    sent = []
+    agent = await _agent(
+        [call("c1", tool="send", to="ada")], [call("c2", tool="send", to="bo")], "sent", tools=_sends(sent)
+    )
+    _model(agent, None, 30)
+    manager = await _manager(agent, store)
+    await _register(manager)
+    try:
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(manager.run_now("t", wait=True), 1)
+        (left,) = await manager.list_runs()
+        assert left.status == RunStatus.FAILED and "worker shutdown" in left.error
+        run = await manager.run_now("t", wait=True, timeout_seconds=10)
+        assert run.status == RunStatus.COMPLETED and sent == ["ada", "bo"]
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_an_agent_that_keeps_no_records_ends_as_before(store):
+    class Plain:
+        name = "steward"
+
+        def __init__(self):
+            self.calls = []
+
+        async def run(self, query, session_id=None, run_id=None):
+            self.calls.append(run_id)
+            await asyncio.sleep(30 if len(self.calls) == 1 else 0)
+            return {"response": "done"}
+
+    agent = Plain()
+    manager = await _manager(agent, store)
+    await _register(manager)
+    await manager.start()
+    run_id = (await manager.run_now("t")).run_id
+
+    async def begun():
+        return agent.calls
+
+    await _seen(begun)
+    await manager.shutdown()
+    again = await _manager(agent, store)
+    try:
+        run = await again.get_run(run_id)
+        assert run.status == RunStatus.FAILED and "worker shutdown" in run.error
+    finally:
+        await again.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_manager_that_starts_again_goes_on_itself():
+    sent = []
+    agent = await _agent([call("c1", tool="send", to="ada")], "all sent", tools=_sends(sent))
+    _model(agent, None, 30)
+    manager = await _manager(agent)
+    await _register(manager)
+    await manager.start()
+    run_id = await _begins(manager, "t", sent)
+    await manager.shutdown()
+    assert (await manager.task_store.get_run(run_id)).status == RunStatus.QUEUED
+    await manager.start()
+    try:
+        ended = await _over(manager, run_id)
+        assert ended.status == RunStatus.COMPLETED and sent == ["ada"], ended.error
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_question_asked_before_the_shutdown_still_waits(store, looks_soon):  # noqa: F811
+    sent = []
+    agent = await _agent([call("c1", tool="send", to="ada")], "all sent", tools=_sends(sent), **_asks_before_sending())
+    first = await _manager(agent, store)
+    await _register(first)
+    await first.start()
+    run_id = (await first.run_now("t")).run_id
+
+    async def waits():
+        return (await first.get_run(run_id)).status == RunStatus.AWAITING_APPROVAL
+
+    await _seen(waits)
+    await first.shutdown()
+    second = await _manager(agent, store)
+    await second.start()
+    try:
+        (approval,) = (await agent.get_run(run_id))["approvals"]
+        await agent.resolve_approval(run_id, approval["approval_id"], decision="approve", approver="boss")
+
+        async def done():
+            return (await second.get_run(run_id)).status == RunStatus.COMPLETED
+
+        await _seen(done)
+        assert sent == ["ada"]
+    finally:
+        await second.shutdown()

@@ -7,6 +7,7 @@ import time
 import warnings
 from collections.abc import Callable
 from datetime import timedelta
+from functools import partial
 from typing import Any
 from uuid import uuid4
 
@@ -213,6 +214,8 @@ class BackgroundAgentManager:
             self.goals._let_create(agent_id, agent, creates_goals)
         if hasattr(agent, "_resume_in_background"):
             agent._resume_in_background = self._supervisor.resume_for_a_client
+        if hasattr(agent, "_goals_over_before"):
+            agent._goals_over_before = partial(self.goals.sessions_over_before, agent_id)
         self._agents[agent_id] = agent
         await self.task_store.save_agent(spec)
         if any(remembers(task) for task in await self.task_store.list_tasks(agent_id=agent_id)):
@@ -687,8 +690,9 @@ class BackgroundAgentManager:
         self._initialized = True
 
     async def shutdown(self) -> None:
-        """Stop the worker loop and cancel the runs it is executing; their attempts
-        are recorded."""
+        """Stop the worker loop and the runs it is executing. The next worker goes
+        on with them from their last step, as after a crash."""
+        self._supervisor.begin_shutdown()
         if self._running:
             self._running = False
             self._stop_event.set()
@@ -708,6 +712,7 @@ class BackgroundAgentManager:
         await self._cancel_inline_execution_tasks()
         await self._event_log.cancel_event_tasks()
         await self.task_store.close()
+        self._supervisor.shutting_down = False  # it can start again
         self._initialized = False
 
     async def pause_task(self, task_id: str) -> None:

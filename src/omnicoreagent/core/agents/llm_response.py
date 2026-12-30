@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import replace
 from typing import Any
 
 from omnicoreagent.core.token_usage import Usage
@@ -184,6 +185,38 @@ def normalize_model_turn(response: Any):
             **({"token_details": token_details} if token_details else {}),
         },
     )
+
+
+def with_ids_of_its_own(turn: Any) -> Any:
+    """The turn, with a new ID for each tool call whose ID this run has used.
+
+    Some model servers number the calls of every answer from ``call_0``. The
+    run's record, its approvals and its progress notes tell calls apart by ID,
+    so the second ``call_0`` took the place of the first: a payment that had
+    gone through was no longer on the record, and a retry made it again (the
+    review of 2026-12-30; the same in 0.8.2).
+    """
+    from omnicoreagent.core.runs import current_run
+
+    run = current_run()
+    if run is None or not turn.tool_calls:
+        return turn
+    used = run.call_ids()
+    if used.isdisjoint(call.id for call in turn.tool_calls):
+        return turn
+    taken = used | {call.id for call in turn.tool_calls}
+    calls = []
+    for call in turn.tool_calls:
+        if call.id in used:
+            # A signed ID keeps its signature, which the provider checks.
+            name, mark, signature = call.id.partition("__thought__")
+            number = 2
+            while (new_id := f"{name}_{number}{mark}{signature}") in taken:
+                number += 1
+            taken.add(new_id)
+            call = replace(call, id=new_id)
+        calls.append(call)
+    return replace(turn, tool_calls=tuple(calls))
 
 
 def _response_metadata(response: Any, get) -> dict[str, Any]:

@@ -200,6 +200,8 @@ class RunTracker:
         # session of its own, but what it saves is its lead's to read.
         lead = current_run()
         self.artifact_session: str = lead.artifact_session if lead is not None else session_id
+        # And the agent whose ``retention_days`` decides when they go.
+        self.artifact_agent: str = lead.artifact_agent if lead is not None else agent_name
         # Awaited before each tool call, a worker's too (core/work.py).
         self.before_a_call = lead.before_a_call if lead is not None else None
         # Messages sent to the work this run is part of (core/work.py). Its
@@ -267,6 +269,8 @@ class RunTracker:
         }
         if self.artifact_session != session_id:
             self.record["artifact_session"] = self.artifact_session
+        if self.artifact_agent != agent_name:
+            self.record["artifact_agent"] = self.artifact_agent
 
     @classmethod
     def from_record(
@@ -284,6 +288,7 @@ class RunTracker:
             lease_seconds=lease_seconds,
         )
         tracker.artifact_session = record.get("artifact_session") or tracker.artifact_session
+        tracker.artifact_agent = record.get("artifact_agent") or tracker.artifact_agent
         tracker._version = record.pop("version")
         tracker._loaded_owner = record.get("owner")
         tracker.record = {
@@ -439,7 +444,18 @@ class RunTracker:
         that was picked up again can meet one."""
         if self._loaded_owner is None:
             return None
-        for message in await self.store.get_messages(self.record["session_id"]):
+        for tries_left in (2, 1, 0):
+            try:
+                history = await self.store.get_messages(self.record["session_id"])
+                break
+            except Exception as exc:  # noqa: BLE001
+                if not tries_left:
+                    # The message goes in again: twice in the history does less
+                    # harm than ending the run for it.
+                    logger.warning(f"Run {self.run_id} could not look for a message: {type(exc).__name__}: {exc}")
+                    return None
+                await asyncio.sleep(0.2)
+        for message in history:
             if (message.get("metadata") or {}).get("steer_id") == message_id:
                 return message
         return None
@@ -580,17 +596,41 @@ class RunTracker:
             self.record["tool_calls"] = [*calls, entry]
             await self._save()
 
-    def tool_never_began(self, *, tool_call_id: str, tool_name: str, provider: str | None) -> None:
+    def call_ids(self) -> set[str]:
+        """The ID of every tool call this run has made or asked for, and of
+        those that earlier runs of its work left it."""
+        ids = {
+            call["tool_call_id"]
+            for call in [*(self.record.get("tool_calls") or []), *(self.record.get("carried") or [])]
+        }
+        ids.update(a["tool_call_id"] for a in self.record.get("approvals") or [] if a.get("tool_call_id"))
+        for message in (self.record.get("context") or {}).get("messages") or []:
+            ids.update(
+                call["id"]
+                for call in (message.get("metadata") or {}).get("tool_calls") or []
+                if isinstance(call, dict) and call.get("id")
+            )
+        return ids
+
+    def tool_never_began(
+        self, *, tool_call_id: str, tool_name: str, provider: str | None,
+        parent_tool_call_id: str | None = None, idempotent: bool = False,
+    ) -> None:
         """A call that failed before it was recorded as started. It changed nothing,
         and the next save has it. Left out, a progress note that failed so was
         missing, the next note read as telling of all that came before, and an
-        action was done twice (a long run with faults, 2026-12-30)."""
+        action was done twice (a long run with faults, 2026-12-30).
+
+        A call that has an entry keeps it: it says what the call did before it
+        waited for a person, or before the process stopped."""
+        if any(c["tool_call_id"] == tool_call_id for c in self.record["tool_calls"]):
+            return
         now = _now()
-        calls = [c for c in self.record["tool_calls"] if c["tool_call_id"] != tool_call_id]
         self.record["tool_calls"] = [
-            *calls,
+            *self.record["tool_calls"],
             {
-                "tool_call_id": tool_call_id, "tool_name": tool_name, "provider": provider, "idempotent": True,
+                "tool_call_id": tool_call_id, "parent_tool_call_id": parent_tool_call_id,
+                "tool_name": tool_name, "provider": provider, "idempotent": bool(idempotent),
                 "step": self.record["step"], "state": "not_run", "outcome": "error",
                 "started_at": now, "ended_at": now,
             },

@@ -1,0 +1,390 @@
+"""``tool_offload.retention_days`` was accepted and deleted nothing. It removes
+this agent's old tool results now, and only those: never one that a run or a goal
+in progress may still ask for, and never any other file (2026-12-30)."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from omnicoreagent import OmniCoreAgent
+from omnicoreagent.background import RunStatus
+from omnicoreagent.core.tools.local_tools_registry import ToolRegistry
+from omnicoreagent.core.workspace.artifacts import OffloadConfig, ToolResponseOffloader
+from test_a_run_ends_as_its_record_says import _manager
+from test_execute_tool import _MODEL
+from test_run_state import BACKENDS
+from test_uncertain_repeat_asks import Script, call
+
+DAY = 24 * 60 * 60
+
+
+def _logs():
+    tools = ToolRegistry()
+
+    @tools.register_tool("fetch_log", idempotent=True)
+    def fetch_log(day: str) -> str:
+        "The log of a day."
+        return f"log of {day}\n" * 400
+
+    return tools
+
+
+async def _agent(tmp_path, *turns, name="keeper", tools=None, **offload):
+    agent = OmniCoreAgent(
+        name=name,
+        system_instruction="Read logs.",
+        model_config=_MODEL,
+        local_tools=tools or _logs(),
+        agent_config={
+            "guardrail_mode": "off", "enable_workspace_files": False,
+            "workspace_config": {"workspace_backend": "local", "workspace_dir": str(tmp_path / "ws")},
+            "tool_offload": offload,
+        },
+    )
+    await agent.initialize()
+    agent.llm_connection = Script(*turns)
+    return agent
+
+
+def _results(agent):
+    """What is in the folder, by result: {id: [endings]}."""
+    found = {}
+    for path in _folder(agent).iterdir():
+        if path.name != ".gitignore":
+            found.setdefault(path.name.split(".")[0], []).append(path.name.partition(".")[2])
+    return found
+
+
+def _folder(agent) -> Path:
+    return Path(agent.agent.tool_offloader.storage.location("."))
+
+
+def _age(agent, days, only=None):
+    then = datetime.now().timestamp() - days * DAY
+    for path in _folder(agent).iterdir():
+        if only is None or path.name.startswith(only):
+            os.utime(path, (then, then))
+
+
+# --- it removes what is old -----------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_an_old_result_goes_and_a_newer_one_stays(tmp_path):
+    agent = await _agent(
+        tmp_path, [call("c1", tool="fetch_log", day="monday")], "read", [call("c2", tool="fetch_log", day="friday")],
+        "read", retention_days=7,
+    )
+    await agent.run("read monday", session_id="s1")
+    (old,) = _results(agent)
+    _age(agent, 8)
+    await agent.run("read friday", session_id="s2")
+    await agent._tool_result_clean_up  # the first run cleaned up already; this is that one, over
+    summary = await agent.prune_tool_results()
+    assert summary["removed"] == 1 and summary["error"] is None
+    (kept,) = _results(agent)
+    assert kept != old and sorted(_results(agent)[kept]) == ["meta.json", "txt"]
+    assert agent.telemetry_retention_status()["tool_results"]["last_cleanup"]["removed"] == 1
+    # The agent is told why, when it asks for the one that is gone.
+    assert agent.agent.tool_offloader.read_artifact(old) is None
+
+
+@pytest.mark.asyncio
+async def test_it_happens_by_itself_once_a_day(tmp_path):
+    agent = await _agent(tmp_path, [call("c1", tool="fetch_log", day="monday")], "read", *["ok"] * 4, retention_days=7)
+    await agent.run("read monday", session_id="s1")
+    await agent._tool_result_clean_up
+    _age(agent, 8)
+    await agent.run("hello", session_id="s2")
+    assert len(_results(agent)) == 1, "a second run the same day looks at nothing"
+    agent._tool_result_retention_next = 0.0  # a day later
+    await agent.run("hello", session_id="s2")
+    await agent._tool_result_clean_up
+    assert _results(agent) == {}
+
+
+@pytest.mark.asyncio
+async def test_nothing_goes_unless_a_number_was_chosen(tmp_path):
+    """Nobody is to lose a file by upgrading."""
+    agent = await _agent(tmp_path, [call("c1", tool="fetch_log", day="monday")], "read", "ok")
+    await agent.run("read monday", session_id="s1")
+    _age(agent, 400)
+    assert OffloadConfig().retention_days is None
+    await agent.run("hello", session_id="s2")
+    assert agent._tool_result_clean_up is None
+    assert (await agent.prune_tool_results())["removed"] == 0
+    agent.agent.tool_offloader.cleanup_old_artifacts()
+    assert len(_results(agent)) == 1
+
+
+# --- and nothing that is still in use -------------------------------------------------
+
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", sorted(BACKENDS))
+@pytest.mark.parametrize("status", ["running", "interrupted", "awaiting_approval", "awaiting_budget", "timeout"])
+async def test_what_a_run_in_progress_may_ask_for_stays(status, kind, tmp_path):
+    """On each store. The result was saved by an earlier run of the session, that
+    is over: the conversation of the one in progress points to it."""
+    session = f"s_{os.urandom(4).hex()}"
+    agent = await _agent(tmp_path, [call("c1", tool="fetch_log", day="monday")], "read", retention_days=7)
+    store = BACKENDS[kind](tmp_path)
+    agent.memory_router.memory_store = store
+    await agent.run("read monday", session_id=session)
+    _age(agent, 30)
+    record = {"run_id": f"{session}_open", "session_id": session, "status": status, "step": 1}
+    version = await store.save_run_state(record, expected_version=None)
+    kept = await agent.prune_tool_results()
+    assert (kept["removed"], kept["in_use"]) == (0, 1) and len(_results(agent)) == 1
+    # Once it is over, the result goes.
+    await store.save_run_state({**record, "status": "completed"}, expected_version=version)
+    assert (await agent.prune_tool_results())["removed"] == 1 and _results(agent) == {}
+
+
+@pytest.mark.asyncio
+async def test_one_that_another_sessions_open_run_names_stays(tmp_path):
+    agent = await _agent(tmp_path, [call("c1", tool="fetch_log", day="monday")], "read", retention_days=7)
+    await agent.run("read monday", session_id="s1")
+    (saved,) = _results(agent)
+    _age(agent, 30)
+    await agent.memory_router.save_run_state(
+        {"run_id": "r9", "session_id": "s9", "status": "interrupted", "step": 0,
+         "request": {"content": f"look into {saved}, please"}},
+        expected_version=None,
+    )
+    assert (await agent.prune_tool_results())["in_use"] == 1 and len(_results(agent)) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_session_that_comes_back_still_finds_its_result(tmp_path):
+    """The first run after eight days cleans up, and is the one that needs it."""
+    agent = await _agent(tmp_path, [call("c1", tool="fetch_log", day="monday")], "read", retention_days=7)
+    await agent.run("read monday", session_id="s1")
+    (saved,) = _results(agent)
+    _age(agent, 8)
+    agent._tool_result_retention_next = 0.0
+    agent.llm_connection = Script([call("c2", tool="read_artifact", artifact_id=saved)], "still there")
+    result = await agent.run("what was in it?", session_id="s1")
+    await agent._tool_result_clean_up
+    assert result["response"] == "still there" and saved in _results(agent)
+    record = await agent.get_run(result["run_id"])
+    assert [c["outcome"] for c in record["tool_calls"]] == ["success"]
+
+
+@pytest.mark.asyncio
+async def test_a_store_that_cannot_say_what_is_in_use_removes_nothing(tmp_path):
+    agent = await _agent(tmp_path, [call("c1", tool="fetch_log", day="monday")], "read", "fine", retention_days=7)
+    await agent.run("read monday", session_id="s1")
+    _age(agent, 30)
+
+    async def away(*args, **kwargs):
+        raise ConnectionError("the memory is away")
+
+    real, agent.memory_router.list_run_states = agent.memory_router.list_run_states, away
+    summary = await agent.prune_tool_results()
+    assert summary["removed"] == 0 and "the memory is away" in summary["error"] and len(_results(agent)) == 1
+    # And no run fails for it.
+    agent._tool_result_retention_next = 0.0
+    assert (await agent.run("hello", session_id="s2"))["response"] == "fine"
+    await agent._tool_result_clean_up
+    agent.memory_router.list_run_states = real
+    assert (await agent.prune_tool_results())["removed"] == 1
+
+
+# --- goals ------------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_what_a_goal_saved_stays_until_the_goal_has_been_over_that_long(tmp_path):
+    """Between two wake-ups no run is open, and the goal goes on for weeks."""
+    agent = await _agent(tmp_path, [call("c1", tool="fetch_log", day="monday")], "read", retention_days=7)
+    manager = await _manager(agent)
+    await manager.goals.create("g", outcome="the logs are read", check_every="1d")
+    try:
+        run = await manager.run_now("goal.g", wait=True, timeout_seconds=10)
+        assert run.status == RunStatus.COMPLETED, run.error
+        _age(agent, 30)
+        assert (await agent.prune_tool_results())["in_use"] == 1
+        await manager.goals.stop("g", reason="enough")
+        assert (await agent.prune_tool_results())["in_use"] == 1, "it can go on: it was stopped just now"
+        agent._goals_over_before, ask = None, agent._goals_over_before
+        soon = datetime.now(timezone.utc) + timedelta(days=8)
+        assert await ask(soon) == ["goal:g"]
+        assert (await agent.prune_tool_results())["in_use"] == 1, "a server without the manager can't tell"
+
+        async def eight_days_later(moment):
+            return await ask(moment + timedelta(days=8))
+
+        agent._goals_over_before = eight_days_later
+        assert (await agent.prune_tool_results())["removed"] == 1 and _results(agent) == {}
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_what_a_deleted_goal_saved_ages_like_any_other(tmp_path):
+    agent = await _agent(tmp_path, [call("c1", tool="fetch_log", day="monday")], "read", retention_days=7)
+    manager = await _manager(agent)
+    await manager.goals.create("g", outcome="the logs are read", check_every="1d")
+    try:
+        await manager.run_now("goal.g", wait=True, timeout_seconds=10)
+        await manager.goals.delete("g")
+        assert len(_results(agent)) == 1
+        _age(agent, 8)
+        assert (await agent.prune_tool_results())["removed"] == 1
+    finally:
+        await manager.shutdown()
+
+
+# --- never another file, and never another agent's --------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_no_other_file_is_ever_removed(tmp_path):
+    agent = await _agent(tmp_path, [call("c1", tool="fetch_log", day="monday")], "read", retention_days=0)
+    await agent.run("read monday", session_id="s1")
+    folder, others = _folder(agent), {
+        "notes.txt": "mine", "report_2026.json": "{}", "x.meta.json": '{"artifact_id": "x"}', ".gitignore": "*\n",
+        # A result's name, and a note about something else, or that is no note.
+        "fetch_20260101_000000_0123abcd.txt": "t",
+        "fetch_20260101_000000_0123abcd.meta.json": '{"artifact_id": "another", "agent": "keeper"}',
+        "fetch_20260101_000000_0123abce.txt": "t",
+        "fetch_20260101_000000_0123abce.meta.json": "[not json",
+    }
+    for name, text in others.items():
+        (folder / name).write_text(text)
+    (folder / "fetch_20260101_000000_0123abcf.txt").mkdir()
+    outside = folder.parent / "files"
+    outside.mkdir(exist_ok=True)
+    (outside / "fetch_20260101_000000_0123abc0.txt").write_text("a workspace file")
+    _age(agent, 400)
+    assert (await agent.prune_tool_results(unmarked=True))["removed"] == 1
+    left = {path.name for path in folder.iterdir()}
+    assert left == {*others, "fetch_20260101_000000_0123abcf.txt"}
+    assert (outside / "fetch_20260101_000000_0123abc0.txt").read_text() == "a workspace file"
+
+
+@pytest.mark.asyncio
+async def test_agents_that_share_a_workspace_each_remove_their_own(tmp_path):
+    one = await _agent(tmp_path, [call("c1", tool="fetch_log", day="monday")], "read", retention_days=7)
+    two = await _agent(tmp_path, [call("c1", tool="fetch_log", day="friday")], "read", name="other")
+    await one.run("read", session_id="s1")
+    await two.run("read", session_id="s1")
+    assert len(_results(one)) == 2
+    _age(one, 30)
+    assert (await one.prune_tool_results())["removed"] == 1
+    (left,) = _results(one)
+    assert json.loads((_folder(one) / f"{left}.meta.json").read_text())["agent"] == "other"
+
+
+@pytest.mark.asyncio
+async def test_results_of_an_older_version_go_only_when_you_say_so(tmp_path):
+    """They don't say whose they are, and another agent may still need one."""
+    agent = await _agent(tmp_path, [call("c1", tool="fetch_log", day="monday")], "read", retention_days=7)
+    await agent.run("read monday", session_id="s1")
+    (saved,) = _results(agent)
+    note = _folder(agent) / f"{saved}.meta.json"
+    about = json.loads(note.read_text())
+    note.write_text(json.dumps({k: v for k, v in about.items() if k not in {"agent", "for_goal"}}))
+    (_folder(agent) / "fetch_log_20260101_000000_0123abcd.txt").write_text("saved without a note")
+    _age(agent, 30)
+    kept = await agent.prune_tool_results()
+    assert (kept["removed"], kept["unmarked"]) == (0, 2) and len(_results(agent)) == 2
+    assert (await agent.prune_tool_results(unmarked=True))["removed"] == 2 and _results(agent) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_workers_result_is_its_leads(tmp_path):
+    """The lead's setting decides, and the lead's session is what is in use."""
+    worker = await _agent(tmp_path, [call("w1", tool="fetch_log", day="monday")], "monday is fine", name="reader")
+    lead = await _agent(tmp_path, retention_days=7)
+    lead.sub_agents = [worker]
+    lead.llm_connection = Script([call("c1", tool="delegate_reader", query="read monday")], "fine")
+    await lead.run("check monday", session_id="s1")
+    saved = [json.loads(path.read_text()) for path in _folder(lead).glob("*.meta.json")]
+    if not saved:
+        pytest.skip("the worker kept its results elsewhere")
+    assert {note["agent"] for note in saved} == {"keeper"}
+    _age(lead, 30)
+    assert (await lead.prune_tool_results())["removed"] == len(saved)
+
+
+# --- failures on the way ------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_one_that_cannot_be_removed_does_not_keep_the_others(tmp_path):
+    agent = await _agent(
+        tmp_path, [call("c1", tool="fetch_log", day="monday")], "x", [call("c2", tool="fetch_log", day="friday")], "x",
+        retention_days=7,
+    )
+    await agent.run("read", session_id="s1")
+    (stuck,) = _results(agent)
+    await agent.run("read", session_id="s2")
+    _age(agent, 30)
+    storage = agent.agent.tool_offloader.storage
+    delete = storage.delete
+
+    def refuses(path, **kwargs):
+        if str(path).startswith(stuck):
+            raise PermissionError("read only")
+        return delete(path, **kwargs)
+
+    storage.delete = refuses
+    summary = await agent.prune_tool_results()
+    assert summary["removed"] == 1 and list(_results(agent)) == [stuck]
+    storage.delete = delete
+    assert (await agent.prune_tool_results())["removed"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_removal_that_was_cut_short_is_finished_the_next_time(tmp_path):
+    agent = await _agent(tmp_path, [call("c1", tool="fetch_log", day="monday")], "read", retention_days=7)
+    await agent.run("read", session_id="s1")
+    (saved,) = _results(agent)
+    (_folder(agent) / f"{saved}.txt").unlink()  # the process died after the first of the two
+    _age(agent, 30)
+    assert (await agent.prune_tool_results())["removed"] == 1 and _results(agent) == {}
+
+
+@pytest.mark.asyncio
+async def test_two_servers_may_clean_up_at_once(tmp_path):
+    first = await _agent(tmp_path, retention_days=7)
+    for n in range(40):
+        first.agent.tool_offloader.offload("fetch_log", f"log {n}\n" * 400)
+    second = await _agent(tmp_path, retention_days=7)
+    _age(first, 30)
+    done = await asyncio.gather(*[a.prune_tool_results() for a in (first, second, first, second)])
+    assert all(item["error"] is None for item in done) and _results(first) == {}
+
+
+def test_a_result_is_never_left_without_its_note(tmp_path):
+    """A process that dies between the two writes leaves the note."""
+    offloader = ToolResponseOffloader(config={}, base_dir=str(tmp_path), agent_name="keeper")
+    write = offloader.storage.write_text
+
+    def dies(path, text, **kwargs):
+        if str(path).endswith(".txt"):
+            raise KeyboardInterrupt
+        return write(path, text, **kwargs)
+
+    offloader.storage.write_text = dies
+    with pytest.raises(KeyboardInterrupt):
+        offloader.offload("fetch_log", "line\n" * 900)
+    assert [p.name.partition(".")[2] for p in Path(offloader.storage.location(".")).glob("*_*")] == ["meta.json"]
+
+
+@pytest.mark.parametrize("days", ["7", True, -1])
+def test_a_number_that_means_nothing_is_refused(days):
+    with pytest.raises(ValueError, match="retention_days"):
+        OmniCoreAgent(
+            name="a", system_instruction="x", model_config=_MODEL, agent_config={"tool_offload": {"retention_days": days}}
+        )

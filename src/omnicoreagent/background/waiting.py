@@ -34,6 +34,9 @@ WAITED_KEY = "omnicoreagent.waited_as"
 # On one that is queued to go on with its record after a deadline or a lost
 # worker, until it starts. A client can have gone on with that record.
 GOES_ON_KEY = "omnicoreagent.goes_on"
+# Beside it, on a run whose worker shut down before the run had changed anything:
+# a server whose agent has no record of it may start it over.
+NOTHING_YET_KEY = "omnicoreagent.changed_nothing_yet"
 # On a run that has done something, or may have: some server's agent has its
 # record. One that finds none doesn't start it over.
 HAS_RECORD_KEY = "omnicoreagent.has_record"

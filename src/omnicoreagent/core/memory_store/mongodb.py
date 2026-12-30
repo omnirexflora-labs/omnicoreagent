@@ -11,7 +11,7 @@ from omnicoreagent.core.budgets import (
     legacy_budget_parts,
     refusal_for,
 )
-from omnicoreagent.core.memory_store.base import AbstractMemoryStore
+from omnicoreagent.core.memory_store.base import AbstractMemoryStore, HistoryUnreadableError
 from omnicoreagent.core.logging import logger
 from omnicoreagent.core.memory_store.utils import utc_now_str
 from omnicoreagent.core.summarizer.summarizer_engine import (
@@ -167,7 +167,9 @@ class MongoDb(AbstractMemoryStore):
                 query["msg_metadata.agent_name"] = agent_name
 
             cursor = self.collection.find(query, {"_id": 0}).sort("timestamp", 1)
-            messages = await cursor.to_list(length=1000)
+            # All of them: the first thousand were the oldest, so an agent whose
+            # session had grown past that no longer saw what was said last.
+            messages = await cursor.to_list(length=None)
 
             result = [
                 {
@@ -184,56 +186,55 @@ class MongoDb(AbstractMemoryStore):
                 }
                 for m in messages
             ]
-
-            result, summary_msg, summarized_ids = await apply_summarization_logic(
-                messages=result,
-                memory_config=self.memory_config,
-                summary_config=self.summary_config,
-                summarize_fn=self.summarize_fn,
-                agent_name=agent_name,
-            )
-
-            if summarized_ids and summary_msg:
-                summary_id = str(uuid.uuid4())
-                summary_msg["id"] = summary_id
-
-                summary_msg_doc = {
-                    "id": summary_id,
-                    "role": summary_msg["role"],
-                    "content": summary_msg["content"],
-                    "msg_metadata": summary_msg["msg_metadata"],
-                    "session_id": session_id,
-                    "timestamp": utc_now_str(),
-                    "status": "active",
-                    "inactive_reason": None,
-                    "summary_id": None,
-                }
-
-                async def _background_persist_summary():
-                    try:
-                        await self._ensure_connected()
-
-                        await self.collection.insert_one(summary_msg_doc)
-
-                        await self.mark_messages_summarized(
-                            message_ids=summarized_ids,
-                            summary_id=summary_id,
-                            retention_policy=getattr(
-                                self.summary_config.retention_policy,
-                                "value",
-                                self.summary_config.retention_policy,
-                            ),
-                        )
-                    except Exception as e:
-                        logger.error(f"Background MongoDB persistence failed: {e}")
-
-                asyncio.create_task(_background_persist_summary())
-
-            return result
-
         except Exception as e:
             logger.error(f"Failed to get messages: {e}")
-            return []
+            raise HistoryUnreadableError(session_id, e) from e
+
+        result, summary_msg, summarized_ids = await apply_summarization_logic(
+            messages=result,
+            memory_config=self.memory_config,
+            summary_config=self.summary_config,
+            summarize_fn=self.summarize_fn,
+            agent_name=agent_name,
+        )
+
+        if summarized_ids and summary_msg:
+            summary_id = str(uuid.uuid4())
+            summary_msg["id"] = summary_id
+
+            summary_msg_doc = {
+                "id": summary_id,
+                "role": summary_msg["role"],
+                "content": summary_msg["content"],
+                "msg_metadata": summary_msg["msg_metadata"],
+                "session_id": session_id,
+                "timestamp": utc_now_str(),
+                "status": "active",
+                "inactive_reason": None,
+                "summary_id": None,
+            }
+
+            async def _background_persist_summary():
+                try:
+                    await self._ensure_connected()
+
+                    await self.collection.insert_one(summary_msg_doc)
+
+                    await self.mark_messages_summarized(
+                        message_ids=summarized_ids,
+                        summary_id=summary_id,
+                        retention_policy=getattr(
+                            self.summary_config.retention_policy,
+                            "value",
+                            self.summary_config.retention_policy,
+                        ),
+                    )
+                except Exception as e:
+                    logger.error(f"Background MongoDB persistence failed: {e}")
+
+            asyncio.create_task(_background_persist_summary())
+
+        return result
 
     async def clear_memory(
         self, session_id: str = None, agent_name: str = None

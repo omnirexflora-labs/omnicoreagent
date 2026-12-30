@@ -56,6 +56,10 @@ _VALUE_SHOWN = 100
 _ARGUMENTS_SHOWN = 1500
 
 
+# Reads the record of an earlier run.
+RecordOf = Callable[[BackgroundRun], Awaitable[dict[str, Any] | None]]
+
+
 def remembers(task: BackgroundTaskSpec) -> bool:
     return bool(task.metadata.get(REMEMBER_KEY))
 
@@ -75,10 +79,10 @@ class BetweenRuns:
         self,
         *,
         task_store: AbstractTaskStore,
-        checkpoint: Callable[[BackgroundRun], Awaitable[dict[str, Any] | None]],
+        records: Callable[[], RecordOf],
     ) -> None:
         self.task_store = task_store
-        self._checkpoint = checkpoint
+        self._records = records
 
     async def prepare(
         self,
@@ -93,9 +97,9 @@ class BetweenRuns:
         note (``wake_up_note``, which needs only ``said``).
         ``last_known`` stands in when no earlier run has a record any more.
         ``settled_calls``: what somebody has said of the calls since."""
-        earlier = await self._earlier_runs(run)
+        earlier, record_of = await self._earlier_runs(run), self._records()
         left_open = await self._left_open(
-            earlier, getattr(agent, "memory_router", None), keep_refusals
+            earlier, record_of, getattr(agent, "memory_router", None), keep_refusals
         )
         if left_open is None:
             left_open = [{k: v for k, v in call.items() if k != "happened"} for call in last_known or []]
@@ -109,7 +113,7 @@ class BetweenRuns:
             run,
             earlier[0] if earlier else None,
             [call for call in left_open if call.get("happened") is not None or not was_repeated_or_checked(call)],
-            done=await self._done_before(earlier, one_work=keep_refusals),
+            done=await self._done_before(earlier, record_of, one_work=keep_refusals),
         )
         # One that did not happen is no repeat of anything: the run may do it.
         carried = [
@@ -133,7 +137,9 @@ class BetweenRuns:
         ended.sort(key=lambda item: ensure_utc(item.finished_at or item.triggered_at), reverse=True)
         return ended
 
-    async def _done_before(self, earlier: list[BackgroundRun], *, one_work: bool) -> list[dict[str, Any]]:
+    async def _done_before(
+        self, earlier: list[BackgroundRun], record_of: RecordOf, *, one_work: bool
+    ) -> list[dict[str, Any]]:
         """What earlier runs did that this one may not know of, the latest last.
 
         An agent paid, its model failed before it could note that, and two
@@ -147,7 +153,7 @@ class BetweenRuns:
         for previous in earlier[:LOOK_BACK]:
             if not one_work and previous.status == RunStatus.COMPLETED:
                 break
-            record = await self._checkpoint(previous)
+            record = await record_of(previous)
             calls = (record or {}).get("tool_calls") or []
             unsaid = _not_noted(calls) if one_work else calls
             found = [
@@ -162,12 +168,12 @@ class BetweenRuns:
         return found
 
     async def _left_open(
-        self, earlier: list[BackgroundRun], store: Any, keep_refusals: bool
+        self, earlier: list[BackgroundRun], record_of: RecordOf, store: Any, keep_refusals: bool
     ) -> list[dict[str, Any]] | None:
         """Each run is handed what the one before left open and passes on what
         it does not settle, so the latest run with a record has it all."""
         for previous in earlier[:LOOK_BACK]:
-            record = await self._checkpoint(previous)
+            record = await record_of(previous)
             if record is not None:
                 # A task's completed run ends its work, and with it what was
                 # settled about it. The run after a failed one has the same work:

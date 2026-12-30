@@ -9,7 +9,7 @@ from omnicoreagent.core.budgets import (
     counters_view,
     legacy_budget_parts,
 )
-from omnicoreagent.core.memory_store.base import AbstractMemoryStore
+from omnicoreagent.core.memory_store.base import AbstractMemoryStore, HistoryUnreadableError
 from omnicoreagent.core.logging import logger
 from omnicoreagent.core.memory_store.utils import utc_now_str
 from omnicoreagent.core.summarizer.summarizer_engine import (
@@ -230,9 +230,6 @@ class RedisMemoryStore(AbstractMemoryStore):
 
             raw_messages = await client.zrange(key, 0, -1)
 
-            if not raw_messages:
-                return []
-
             result = []
             for msg_json in raw_messages:
                 try:
@@ -248,70 +245,72 @@ class RedisMemoryStore(AbstractMemoryStore):
                 except json.JSONDecodeError:
                     logger.warning(f"Failed to parse message JSON: {msg_json}")
                     continue
-
-            result, summary_msg, summarized_ids = await apply_summarization_logic(
-                messages=result,
-                memory_config=self.memory_config,
-                summary_config=self.summary_config,
-                summarize_fn=self.summarize_fn,
-                agent_name=agent_name,
-            )
-
-            if summarized_ids and summary_msg:
-                summary_id = str(uuid.uuid4())
-                summary_msg["id"] = summary_id
-
-                dt = datetime.now(timezone.utc)
-                timestamp_iso = dt.isoformat()
-                timestamp_score = dt.timestamp()
-
-                summary_redis_msg = {
-                    "id": summary_id,
-                    "role": summary_msg["role"],
-                    "content": summary_msg["content"],
-                    "session_id": session_id,
-                    "msg_metadata": summary_msg["msg_metadata"],
-                    "timestamp": timestamp_iso,
-                    "status": "active",
-                    "inactive_reason": None,
-                    "summary_id": None,
-                }
-
-                async def _background_persist_summary():
-                    client = None
-                    try:
-                        client = await self._get_client()
-                        key = f"omnicoreagent_memory:{session_id}"
-
-                        await client.zadd(
-                            key, {json.dumps(summary_redis_msg): timestamp_score}
-                        )
-
-                        await self.mark_messages_summarized(
-                            message_ids=summarized_ids,
-                            summary_id=summary_id,
-                            retention_policy=getattr(
-                                self.summary_config.retention_policy,
-                                "value",
-                                self.summary_config.retention_policy,
-                            ),
-                        )
-                    except Exception as e:
-                        logger.error(f"Background Redis persistence failed: {e}")
-                    finally:
-                        if self._connection_manager and client:
-                            self._connection_manager.release_client()
-
-                asyncio.create_task(_background_persist_summary())
-
-            return result
-
         except Exception as e:
             logger.error(f"Failed to get messages: {e}")
-            return []
+            raise HistoryUnreadableError(session_id, e) from e
         finally:
             if self._connection_manager and client:
                 self._connection_manager.release_client()
+
+        if not result:
+            return []
+
+        result, summary_msg, summarized_ids = await apply_summarization_logic(
+            messages=result,
+            memory_config=self.memory_config,
+            summary_config=self.summary_config,
+            summarize_fn=self.summarize_fn,
+            agent_name=agent_name,
+        )
+
+        if summarized_ids and summary_msg:
+            summary_id = str(uuid.uuid4())
+            summary_msg["id"] = summary_id
+
+            dt = datetime.now(timezone.utc)
+            timestamp_iso = dt.isoformat()
+            timestamp_score = dt.timestamp()
+
+            summary_redis_msg = {
+                "id": summary_id,
+                "role": summary_msg["role"],
+                "content": summary_msg["content"],
+                "session_id": session_id,
+                "msg_metadata": summary_msg["msg_metadata"],
+                "timestamp": timestamp_iso,
+                "status": "active",
+                "inactive_reason": None,
+                "summary_id": None,
+            }
+
+            async def _background_persist_summary():
+                client = None
+                try:
+                    client = await self._get_client()
+                    key = f"omnicoreagent_memory:{session_id}"
+
+                    await client.zadd(
+                        key, {json.dumps(summary_redis_msg): timestamp_score}
+                    )
+
+                    await self.mark_messages_summarized(
+                        message_ids=summarized_ids,
+                        summary_id=summary_id,
+                        retention_policy=getattr(
+                            self.summary_config.retention_policy,
+                            "value",
+                            self.summary_config.retention_policy,
+                        ),
+                    )
+                except Exception as e:
+                    logger.error(f"Background Redis persistence failed: {e}")
+                finally:
+                    if self._connection_manager and client:
+                        self._connection_manager.release_client()
+
+            asyncio.create_task(_background_persist_summary())
+
+        return result
 
     async def clear_memory(
         self, session_id: str = None, agent_name: str = None

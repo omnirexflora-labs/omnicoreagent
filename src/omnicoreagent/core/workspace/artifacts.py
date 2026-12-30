@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import hashlib
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Optional, Dict, Any
 from datetime import datetime, timedelta, timezone
@@ -37,7 +38,9 @@ class OffloadConfig:
     threshold_bytes: int = 2000
     max_preview_tokens: int = 150
     max_preview_lines: int = 10
-    retention_days: int = 7
+    # Old results are removed once a day after this many days. None keeps them
+    # all: a result is gone for good, so that is for you to choose.
+    retention_days: float | None = None
     include_metadata: bool = True
 
     @classmethod
@@ -52,9 +55,14 @@ class OffloadConfig:
             threshold_bytes=config.get("threshold_bytes", 2000),
             max_preview_tokens=config.get("max_preview_tokens", 150),
             max_preview_lines=config.get("max_preview_lines", 10),
-            retention_days=config.get("retention_days", 7),
+            retention_days=config.get("retention_days"),
             include_metadata=config.get("include_metadata", True),
         )
+
+
+def owner_digest(session_id: Any) -> str:
+    """What the note beside a result says of the session it belongs to."""
+    return hashlib.sha256(str(session_id).encode("utf-8")).hexdigest()[:16]
 
 
 def _current_owner() -> str | None:
@@ -63,9 +71,30 @@ def _current_owner() -> str | None:
     from omnicoreagent.core.runs import current_run
 
     run = current_run()
-    if run is None:
-        return None
-    return hashlib.sha256(str(run.artifact_session).encode("utf-8")).hexdigest()[:16]
+    return None if run is None else owner_digest(run.artifact_session)
+
+
+# The name of a result and of the note beside it, and nothing else.
+_ID = r"\w+_\d{8}_\d{6}_[0-9a-f]{8}"
+_RESULT_FILE = re.compile(rf"({_ID})(\.meta\.json|\.txt|\.json|\.xml)")
+_ANY_ID = re.compile(rf"{_ID}(?![0-9A-Za-z])")
+
+
+def artifact_ids_in(text: str) -> set[str]:
+    return set(_ANY_ID.findall(text))
+
+
+@dataclass(frozen=True)
+class SavedResult:
+    """A saved tool result as its files and the note beside it say."""
+
+    artifact_id: str
+    files: tuple[str, ...]
+    # The agent that answers for it. None: saved by a version up to 0.8.2, which
+    # didn't say, or without ``include_metadata``.
+    agent: str | None = None
+    owner: str | None = None
+    for_goal: bool = False
 
 
 @dataclass
@@ -121,6 +150,7 @@ class ToolResponseOffloader:
         workspace: Workspace | None = None,
         workspace_config: WorkspaceConfig | dict | None = None,
         privacy_filter: PrivacyFilter | None = None,
+        agent_name: str | None = None,
     ):
         if isinstance(config, dict):
             config = OffloadConfig.from_dict(config)
@@ -130,6 +160,7 @@ class ToolResponseOffloader:
         self._workspace = workspace
         self._workspace_config = workspace_config
         self._privacy_filter = privacy_filter
+        self._agent_name = agent_name
 
         self._artifacts: Dict[str, OffloadedResponse] = {}
 
@@ -262,9 +293,9 @@ class ToolResponseOffloader:
         preview = self.get_preview(response)
         preview_tokens = count_tokens(preview)
 
-        self.storage.write_text(filename, response)
-
         timestamp = datetime.now().isoformat()
+        # The note first: a process that dies in between leaves no result that
+        # nobody can tell the owner of.
         if self.config.include_metadata:
             meta = {
                 "artifact_id": artifact_id,
@@ -273,12 +304,15 @@ class ToolResponseOffloader:
                 "original_bytes": len(response.encode("utf-8")),
                 "timestamp": timestamp,
                 "owner": owner,
+                **self._who_answers_for_it(),
                 "custom": metadata or {},
             }
             self.storage.write_text(
                 f"{artifact_id}.meta.json",
                 json.dumps(meta, indent=2),
             )
+
+        self.storage.write_text(filename, response)
 
         offloaded = OffloadedResponse(
             artifact_id=artifact_id,
@@ -302,6 +336,16 @@ class ToolResponseOffloader:
         )
 
         return offloaded
+
+    def _who_answers_for_it(self) -> dict[str, Any]:
+        """For its removal later: the agent whose setting decides, and whether a
+        goal's work saved it, which goes on after its runs have ended."""
+        from omnicoreagent.core.runs import current_run
+
+        run = current_run()
+        if run is None:
+            return {"agent": self._agent_name, "for_goal": False}
+        return {"agent": run.artifact_agent, "for_goal": str(run.artifact_session).startswith("goal:")}
 
     def _detect_extension(self, content: str) -> str:
         """Detect appropriate file extension for content."""
@@ -429,27 +473,68 @@ class ToolResponseOffloader:
 
         return result
 
-    def cleanup_old_artifacts(self):
-        """Remove artifacts older than retention period."""
-        cutoff = datetime.now(timezone.utc) - timedelta(days=self.config.retention_days)
-        removed_count = 0
-
+    def saved_before(self, moment: datetime) -> list[SavedResult]:
+        """The tool results saved before then. Any other file in there is not
+        ours: only a result's own name counts, and a note has to be about it."""
+        found: dict[str, dict[str, datetime]] = {}
         for file in self.storage.list_files():
-            if file.name == ".gitignore":
+            named = None if file.is_dir else _RESULT_FILE.fullmatch(file.name)
+            if named is None:
                 continue
+            modified = file.modified_at
+            if modified.tzinfo is None:  # a store that gives naive local time
+                modified = modified.astimezone(timezone.utc)
+            found.setdefault(named[1], {})[file.path] = modified
+        results = []
+        for artifact_id, files in found.items():
+            if max(files.values()) >= moment:
+                continue
+            note, about = f"{artifact_id}.meta.json", {}
+            if any(path.endswith(".meta.json") for path in files):
+                try:
+                    about = json.loads(self.storage.read_text(note))
+                    if about["artifact_id"] != artifact_id:
+                        continue
+                except Exception as exc:  # noqa: BLE001 - it stays.
+                    logger.warning(f"Tool result {artifact_id} stays, its note can't be read: {type(exc).__name__}: {exc}")
+                    continue
+            results.append(
+                SavedResult(
+                    artifact_id=artifact_id,
+                    # The note last: without it, nobody could tell whose the rest is.
+                    files=tuple(sorted(files, key=lambda path: path.endswith(".meta.json"))),
+                    agent=about.get("agent"), owner=about.get("owner"), for_goal=bool(about.get("for_goal")),
+                )
+            )
+        return results
 
-            try:
-                modified = file.modified_at
-                if modified.tzinfo is None:  # a store that gives naive local time
-                    modified = modified.astimezone(timezone.utc)
-                if modified < cutoff:
-                    self.storage.delete(file.path)
-                    removed_count += 1
-            except Exception as e:
-                logger.warning(f"Failed to cleanup artifact {file.path}: {e}")
+    def remove(self, result: SavedResult) -> None:
+        for path in result.files:
+            self.storage.delete(path)
+        self._artifacts.pop(result.artifact_id, None)
 
-        if removed_count > 0:
-            logger.info(f"Cleaned up {removed_count} old artifacts")
+    def let_go_of(self, session_id: str) -> None:
+        """A goal was deleted: what its work saved is an ordinary result now."""
+        owner = owner_digest(session_id)
+        for result in self.saved_before(datetime.max.replace(tzinfo=timezone.utc)):
+            if result.owner == owner and result.for_goal:
+                note = f"{result.artifact_id}.meta.json"
+                about = json.loads(self.storage.read_text(note))
+                self.storage.write_text(note, json.dumps({**about, "for_goal": False}, indent=2))
+
+    def cleanup_old_artifacts(self):
+        """Remove the results older than ``retention_days``, except a goal's. It
+        can't tell which a run in progress still needs: ``agent.prune_tool_results``
+        can, and the agent does that by itself once a day."""
+        if self.config.retention_days is None:
+            return
+        cutoff = datetime.now(timezone.utc) - timedelta(days=self.config.retention_days)
+        for result in self.saved_before(cutoff):
+            if not result.for_goal:
+                try:
+                    self.remove(result)
+                except Exception as e:
+                    logger.warning(f"Failed to cleanup artifact {result.artifact_id}: {e}")
 
     def get_stats(self) -> dict:
         """Get offloading statistics."""

@@ -2,6 +2,19 @@ from abc import ABC, abstractmethod
 from typing import List, Callable
 
 
+class HistoryUnreadableError(RuntimeError):
+    """A session's message history could not be read. Raised, and the run fails:
+    an empty list reads as a new session, so the agent answered with nothing of
+    the conversation, and only the log said why (the user's choice, 2026-12-30)."""
+
+    def __init__(self, session_id: str | None, cause: BaseException) -> None:
+        super().__init__(
+            f"The message history of session {session_id!r} could not be read from the memory store "
+            f"({type(cause).__name__}: {cause})"
+        )
+        self.session_id = session_id
+
+
 class AbstractMemoryStore(ABC):
     @abstractmethod
     def set_memory_config(
@@ -27,6 +40,8 @@ class AbstractMemoryStore(ABC):
     async def get_messages(
         self, session_id: str = None, agent_name: str = None
     ) -> List[dict]:
+        """The session's messages, the oldest first; an empty list for a session
+        that has none. A read that fails raises: the run fails with it."""
         raise NotImplementedError
 
     @abstractmethod

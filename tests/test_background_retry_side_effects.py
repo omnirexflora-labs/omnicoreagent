@@ -179,11 +179,10 @@ async def test_a_worker_shut_down_after_a_refund_does_not_queue_the_refund_again
 
     run = await store.get_run(run_id)
     assert ledger == ["2001"]
-    assert run.status == RunStatus.FAILED
-    assert run.metadata["side_effects"] == [
-        {"tool_name": "refund", "tool_call_id": "c1", "outcome": "success"}
-    ]
-    assert "worker shutdown" in run.error and "refund" in run.error
+    # The next worker goes on after the refund: it doesn't start over.
+    assert run.status == RunStatus.QUEUED and run.error is None
+    assert run.metadata["omnicoreagent.goes_on"] is True
+    assert "omnicoreagent.changed_nothing_yet" not in run.metadata
 
 
 @pytest.mark.asyncio

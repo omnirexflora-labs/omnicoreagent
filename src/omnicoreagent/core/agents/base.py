@@ -147,6 +147,7 @@ class BaseReactAgent:
             config=OffloadConfig.from_dict(tool_offload_config or {}),
             workspace_config=workspace_config,
             privacy_filter=privacy_filter,
+            agent_name=self.agent_name,
         )
         self.guardrail = guardrail
         self.governance_engine = governance_engine

@@ -30,6 +30,10 @@ def build_tool_registry_artifact_tool(
     tool responses that were saved to files to reduce context size.
     """
 
+    def gone() -> str:
+        days = offloader.config.retention_days
+        return "" if days is None else f" A result older than {days:g} days may have been removed: call its tool again."
+
     DEFAULT_READ_MAX_CHARS = 32_000
     # Hard ceiling on a single read_artifact call. Without this, models pass
     # max_chars=2_000_000 (observed on terminal-bench sanitize-git-repo) and
@@ -79,7 +83,7 @@ def build_tool_registry_artifact_tool(
             return {
                 "status": "error",
                 "data": None,
-                "message": f"Artifact '{artifact_id}' not found. Check the artifact ID and try again.",
+                "message": f"Artifact '{artifact_id}' not found. Check the artifact ID and try again.{gone()}",
             }
         start = max(0, int(offset))
         limit = max(1, min(int(max_chars), HARD_MAX_READ_CHARS))
@@ -130,7 +134,7 @@ def build_tool_registry_artifact_tool(
             return {
                 "status": "error",
                 "data": None,
-                "message": f"Artifact '{artifact_id}' not found.",
+                "message": f"Artifact '{artifact_id}' not found.{gone()}",
             }
         return content
     setattr(tail_artifact, ARTIFACT_TOOL_MARKER, True)
@@ -167,7 +171,7 @@ def build_tool_registry_artifact_tool(
             return {
                 "status": "error",
                 "data": None,
-                "message": f"Artifact '{artifact_id}' not found.",
+                "message": f"Artifact '{artifact_id}' not found.{gone()}",
             }
         return content
     setattr(search_artifact, ARTIFACT_TOOL_MARKER, True)

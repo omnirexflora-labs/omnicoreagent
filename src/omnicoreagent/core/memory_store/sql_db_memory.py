@@ -11,7 +11,7 @@ import asyncio
 import contextvars
 import functools
 from concurrent.futures import ThreadPoolExecutor
-from omnicoreagent.core.memory_store.base import AbstractMemoryStore
+from omnicoreagent.core.memory_store.base import AbstractMemoryStore, HistoryUnreadableError
 from sqlalchemy import (
     Double,
     Integer,
@@ -792,7 +792,7 @@ class DatabaseMessageStore(AbstractMemoryStore):
                 return self._with_retry(_fetch_once)
             except Exception as e:
                 logger.error(f"Failed to get messages: {e}")
-                return []
+                raise HistoryUnreadableError(session_id, e) from e
 
         result = await self._in_pool(_fetch_messages)
 

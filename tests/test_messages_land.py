@@ -201,6 +201,7 @@ async def test_what_holds_a_message_is_said_and_it_arrives_when_that_ends():
     try:
         await manager.goals.create("g", outcome="x", created_by="ada")
         await _until(manager, "g", GoalStatus.WAITING)
+        await _quiet(manager)
         held = await manager.send_message("What about Sunday?", goal_id="g")
         assert held.state == MessageState.HELD and "goals.reject" in held.why
         await manager.goals.reject("g", "r1", "Too expensive", by="ada")

@@ -140,6 +140,7 @@ def _default_tool_offload() -> dict[str, Any]:
         "threshold_bytes": 2000,
         "max_preview_tokens": 150,
         "max_preview_lines": 10,
+        "retention_days": None,
     }
 
 
@@ -717,6 +718,12 @@ def _validate_tool_offload(value: dict[str, Any]):
         )
 
     retention_days = value.get("retention_days")
+    if retention_days is not None and (
+        isinstance(retention_days, bool) or not isinstance(retention_days, (int, float))
+    ):
+        raise ValueError(
+            f"tool_offload.retention_days must be a number of days, or None to keep every result, got {retention_days!r}"
+        )
     if retention_days is not None and retention_days < 0:
         raise ValueError(
             f"tool_offload.retention_days must be non-negative, got {retention_days}"

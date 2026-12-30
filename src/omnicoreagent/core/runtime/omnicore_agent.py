@@ -252,6 +252,12 @@ class OmniCoreAgent:
         self._fresh_run_ids: set[str] = set()
         # Heartbeats of claimed orphans whose resume has not started its own.
         self._claim_heartbeats: dict[str, ClaimHeartbeat] = {}
+        self._tool_result_retention_next = 0.0
+        self._tool_result_retention_last: Dict[str, Any] | None = None
+        self._tool_result_clean_up: asyncio.Task | None = None
+        # Which of the agent's goals were over by a time, as sessions. Set by a
+        # background manager; without it, what a goal's work saved is kept.
+        self._goals_over_before: Callable[[datetime], Any] | None = None
         self._run_retention_last: Dict[str, Any] | None = None
         self._run_retention_automatic_runs = 0
         # A caller-chosen store is never silently replaced by a background
@@ -1126,6 +1132,7 @@ class OmniCoreAgent:
                 # race removed the winner's sandbox (found merging the P6
                 # tracks, 2026-10-07).
                 await self._remove_run_sandboxes(run_id)
+            self._clean_tool_results_when_due()
             # Keeps the heartbeat fresh during long model or tool calls.
             keep_alive = asyncio.create_task(run_tracker.keep_alive())
 
@@ -1425,6 +1432,48 @@ class OmniCoreAgent:
         a person or a resume is never removed. Returns what was removed."""
         return await self._apply_run_retention(trigger="explicit")
 
+    async def prune_tool_results(self, *, unmarked: bool = False) -> Dict[str, Any]:
+        """Remove this agent's saved tool results older than
+        ``tool_offload["retention_days"]`` now (``None``, the default, keeps them
+        all). One that a run or a goal still in progress may ask for stays.
+        ``unmarked=True`` counts as this agent's also the results that don't say
+        whose they are: those saved by a version up to 0.8.2, or without
+        ``include_metadata``. Returns what was removed and what was kept."""
+        if not self._initialized:
+            await self.initialize()
+        return await self._apply_tool_result_retention(trigger="explicit", unmarked=unmarked)
+
+    def _clean_tool_results_when_due(self) -> None:
+        """Before the first run and once a day after that, beside the run: a
+        listing of a remote workspace takes a while. Not for a worker, whose
+        results are its lead's. Called once the run is on the record, so what
+        its own session saved is in use."""
+        now = time.monotonic()
+        days = self.agent.tool_offloader.config.retention_days
+        if days is None or now < self._tool_result_retention_next or current_run() is not None:
+            return
+        self._tool_result_retention_next = now + RETENTION_EVERY_SECONDS
+        self._tool_result_clean_up = asyncio.create_task(self._apply_tool_result_retention(trigger="automatic"))
+
+    async def _apply_tool_result_retention(self, *, trigger: str, unmarked: bool = False) -> Dict[str, Any]:
+        from omnicoreagent.core.runtime.tool_results import remove_old_results
+
+        days = self.agent.tool_offloader.config.retention_days
+        summary: Dict[str, Any] = {
+            "trigger": trigger, "retention_days": days, "removed": 0, "in_use": 0, "unmarked": 0, "error": None,
+        }
+        if days is not None:
+            try:
+                summary.update(await remove_old_results(self, days, unmarked=unmarked))
+            except Exception as exc:  # noqa: BLE001 - housekeeping never fails a run; it is tried again the next day.
+                summary["error"] = f"{exc.__class__.__name__}: {exc}"
+                runtime_logger().warning(f"Old tool results were not removed: {summary['error']}")
+        summary["at"] = datetime.now(timezone.utc).isoformat()
+        self._tool_result_retention_last = summary
+        if summary["removed"]:
+            runtime_logger().info(f"Removed {summary['removed']} tool result(s) older than {days} days")
+        return summary
+
     async def _apply_run_retention(self, *, trigger: str) -> Dict[str, Any]:
         days = self.agent_config.get("run_retention_days", 30)
         summary: Dict[str, Any] = {
@@ -1460,7 +1509,8 @@ class OmniCoreAgent:
 
     def telemetry_retention_status(self) -> Dict[str, Any]:
         """Report the retention policy and the most recent cleanup results:
-        traces, payloads, and run records (``runs``)."""
+        traces, payloads, run records (``runs``) and saved tool results
+        (``tool_results``)."""
         self._ensure_telemetry()
         trace_status = getattr(self.telemetry_store, "retention_status", None)
         payload_status = getattr(self.telemetry_payload_store, "retention_status", None)
@@ -1473,6 +1523,10 @@ class OmniCoreAgent:
                 "retention_days": self.agent_config.get("run_retention_days", 30),
                 "last_cleanup": self._run_retention_last,
                 "automatic_runs": self._run_retention_automatic_runs,
+            },
+            "tool_results": {
+                "retention_days": (self.agent_config.get("tool_offload") or {}).get("retention_days"),
+                "last_cleanup": self._tool_result_retention_last,
             },
         }
 

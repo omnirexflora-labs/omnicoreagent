@@ -160,7 +160,7 @@ async def test_a_worker_that_was_frozen_goes_on_with_its_own_run(kind):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["goal", "remembers", "plain"])
-async def test_a_deploy_costs_a_goal_no_more_than_a_crash(kind, tmp_path):
+async def test_a_deploy_costs_a_run_no_more_than_a_crash(kind, tmp_path):
     """``shutdown`` in the middle of a run failed it, where a kill did not."""
     sent, store = [], {"backend": "sql", "url": f"sqlite:///{tmp_path / 'tasks.db'}"}
     agent = await _agent([call("c1", tool="send", to="ada")], "all sent", tools=_sends(sent))
@@ -185,12 +185,9 @@ async def test_a_deploy_costs_a_goal_no_more_than_a_crash(kind, tmp_path):
     second = await server()
     try:
         ended = await _over(second, run_id)
-        if kind == "plain":
-            assert ended.status == RunStatus.FAILED and "worker shutdown" in ended.error
-        else:
-            assert (ended.status, ended.result_preview) == (RunStatus.COMPLETED, "all sent"), ended.error
-            attempts = await second.list_attempts(run_id)
-            assert [item.status.value for item in attempts] == ["interrupted", "completed"]
+        assert (ended.status, ended.result_preview) == (RunStatus.COMPLETED, "all sent"), ended.error
+        attempts = await second.list_attempts(run_id)
+        assert [item.status.value for item in attempts] == ["interrupted", "completed"]
         assert sent == ["ada"]
     finally:
         await second.shutdown()
