@@ -249,8 +249,8 @@ class BackgroundSupervisor:
         # How often it has begun: whoever waited for a run since before then
         # would wait for a worker that is gone.
         self.shutdowns = 0
-        # Since the last one, nothing has been started here.
-        self.has_shut_down = False
+        # Runs that the last one put back in the queue, for another worker.
+        self.put_back: set[str] = set()
         # Whether a worker loop has ever run here, and so will again.
         self.has_worker = False
         # Runs this worker stopped because it lost their lease.
@@ -258,7 +258,7 @@ class BackgroundSupervisor:
 
     def begin_shutdown(self) -> None:
         """Before anything is stopped: the runs in progress are to go on later."""
-        self.shutting_down = self.has_shut_down = True
+        self.shutting_down = True
         self.shutdowns += 1
         for run_id, why in self.stop_reasons.items():
             # One that ends here is not marked: its record said "interrupted", so
@@ -302,13 +302,14 @@ class BackgroundSupervisor:
         # Asked in the middle of a shutdown, it isn't begun after it.
         shutdowns = self.shutdowns - self.shutting_down
         while True:
-            latest = await self.read_run_around_a_shutdown(run_id)
+            latest = await self.read_run_around_a_shutdown(run_id, deadline)
             if not latest:
                 raise RunNotFoundError(f"Run not found: {run_id}")
             if latest.status in SETTLED_RUN_STATUSES:
                 return latest
             if self.shutdowns != shutdowns:
-                if self.shutting_down:
+                if self.shutting_down and not _is_past(deadline):
+                    await asyncio.sleep(0.02)
                     continue
                 return latest  # left to the next worker: nothing starts here again
 
@@ -362,12 +363,13 @@ class BackgroundSupervisor:
                 )
             )
 
-    async def read_run_around_a_shutdown(self, run_id: str) -> BackgroundRun | None:
-        """For whoever waits for a run: not while a shutdown is on its way, which
-        closes the store, and once more where it closed under this very read."""
+    async def read_run_around_a_shutdown(self, run_id: str, deadline: float | None) -> BackgroundRun | None:
+        """For whoever waits for a run until ``deadline``: not while a shutdown is
+        on its way, which closes the store, and once more where it closed under
+        this very read."""
         shutdowns = self.shutdowns - self.shutting_down
         for last in (False, True):
-            while self.shutting_down:
+            while self.shutting_down and not _is_past(deadline):
                 await asyncio.sleep(0.02)
             try:
                 return await self.task_store.get_run(run_id)
@@ -491,6 +493,7 @@ class BackgroundSupervisor:
             # process. This run can start over there, as its retry always did.
             marks = {GOES_ON_KEY: True, NOTHING_YET_KEY: True}
         await self.recovery.requeue_run(run, resumed=True, marks=marks)
+        self.put_back.add(run.run_id)
         return True
 
     async def _ended_all_the_same(self, running: _RunningAttempt, why: BaseException | None = None) -> bool:
@@ -2123,6 +2126,10 @@ def _reads_as_we_wrote_it(agent: Any) -> bool:
 def _is_over(record: dict[str, Any] | None) -> bool:
     """Whether the agent has ended the run: a next try starts from the first step."""
     return record is not None and record.get("status") in {"completed", "failed", "blocked", "cancelled", "abandoned"}
+
+
+def _is_past(deadline: float | None) -> bool:
+    return deadline is not None and asyncio.get_running_loop().time() >= deadline
 
 
 def _runs_as_we_wrote_it(agent: Any) -> bool:

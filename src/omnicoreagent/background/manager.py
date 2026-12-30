@@ -675,7 +675,7 @@ class BackgroundAgentManager:
         await load_model_client()
         self._stop_event.clear()
         self._running = self._supervisor.has_worker = True
-        self._supervisor.has_shut_down = False
+        self._supervisor.put_back.clear()
         self._worker_task = asyncio.create_task(self._worker_loop())
         if self.workers > 1:
             self._execute_tasks = [
@@ -694,6 +694,15 @@ class BackgroundAgentManager:
         """Stop the worker loop and the runs it is executing. The next worker goes
         on with them from their last step, as after a crash."""
         self._supervisor.begin_shutdown()
+        try:
+            await self._shut_down()
+        finally:
+            # Also where the store's close failed, or the app gave up on us: who
+            # waits for a run here would wait for good (a review, 2026-12-30).
+            self._supervisor.shutting_down = False  # it can start again
+            self._initialized = False
+
+    async def _shut_down(self) -> None:
         if self._running:
             self._running = False
             self._stop_event.set()
@@ -713,8 +722,6 @@ class BackgroundAgentManager:
         await self._cancel_inline_execution_tasks()
         await self._event_log.cancel_event_tasks()
         await self.task_store.close()
-        self._supervisor.shutting_down = False  # it can start again
-        self._initialized = False
 
     async def pause_task(self, task_id: str) -> None:
         """Stop scheduling a task; runs already queued or running continue."""
@@ -1047,15 +1054,15 @@ class BackgroundAgentManager:
             if timeout_seconds and timeout_seconds > 0
             else None
         )
-        shutdowns = self._supervisor.shutdowns
+        shutdowns = self._supervisor.shutdowns - self._supervisor.shutting_down
         while True:
-            latest = await self._supervisor.read_run_around_a_shutdown(run_id)
+            latest = await self._supervisor.read_run_around_a_shutdown(run_id, deadline)
             if not latest:
                 raise RunNotFoundError(f"Run not found: {run_id}")
             if latest.status in SETTLED_RUN_STATUSES:
                 return latest
-            gone = self._supervisor.shutdowns != shutdowns or self._supervisor.has_shut_down
-            if gone and not self._supervisor.shutting_down:
+            put_back = latest.status == RunStatus.QUEUED and run_id in self._supervisor.put_back
+            if (self._supervisor.shutdowns != shutdowns or put_back) and not self._supervisor.shutting_down:
                 return latest  # nobody here goes on with it
             if deadline is not None and asyncio.get_running_loop().time() >= deadline:
                 return latest

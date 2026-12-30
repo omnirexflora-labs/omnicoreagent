@@ -381,6 +381,44 @@ async def test_two_files_at_one_path_are_two_memories(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_a_copy_of_a_database_is_another_memory(tmp_path):
+    """The name goes along with a backup, and a server on the copy removed what a
+    run in the first one waited for."""
+    import shutil
+
+    from omnicoreagent.core.runs import which_memory
+
+    store = BACKENDS["sql"](tmp_path)
+    name = await which_memory(store)
+    await store.close()
+    shutil.copytree(tmp_path, tmp_path / "other")
+    assert name != await which_memory(BACKENDS["sql"](tmp_path / "other"))
+    assert name == await which_memory(BACKENDS["sql"](tmp_path))
+
+
+@pytest.mark.asyncio
+async def test_a_store_that_hangs_or_refuses_is_not_asked_by_every_run(monkeypatch):
+    from omnicoreagent.core import runs
+
+    monkeypatch.setattr(runs, "_NAME_WITHIN", 0.1)
+
+    class Hangs:
+        asked = 0
+
+        async def claim_session(self, session_id, user_id):
+            self.asked += 1
+            await asyncio.sleep(30)
+
+    store = Hangs()
+    names = {await asyncio.wait_for(runs.which_memory(store), 1) for _ in range(3)}
+    assert store.asked == 1 and len(names) == 1
+    monkeypatch.setattr(runs, "_NAME_AGAIN_AFTER", -1.0)
+    store._name_of_this_memory = None
+    await runs.which_memory(store), await runs.which_memory(store)
+    assert store.asked == 3, "and asked again later"
+
+
+@pytest.mark.asyncio
 async def test_a_store_that_cannot_keep_a_name_never_shares_one():
     from omnicoreagent.core.runs import which_memory
 
@@ -391,9 +429,9 @@ async def test_a_store_that_cannot_keep_a_name_never_shares_one():
         async def claim_session(self, session_id, user_id):
             raise ConnectionError("away")
 
-    old, away = Old(), Away()
+    old = Old()
     assert await which_memory(old) == await which_memory(old) != await which_memory(Old())
-    assert await which_memory(away) != await which_memory(away), "a guess must not stay"
+    assert await which_memory(Away()) != await which_memory(Away())
 
 
 @pytest.mark.asyncio

@@ -14,8 +14,12 @@ advance one run.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
 import json
+import math
+import os
+import time
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -121,32 +125,48 @@ def supports_run_state(store: Any) -> bool:
 
 # Kept as a session's owner is, which every store saves once and for all.
 _MEMORY_NAME = "omnicoreagent.name-of-this-memory"
+_NAME_WITHIN = 5.0
+_NAME_AGAIN_AFTER = 60.0
 
 
 async def which_memory(memory: Any) -> str:
     """A name for the memory store behind a router: the same one for every process
-    that uses the same database. The database keeps it. Its address doesn't do:
-    two servers can each have a database of their own at ``localhost``, or a file
-    at the same path, and one removed what a run of the other waited for (a
-    review, 2026-12-30). A store that can't keep it gets a name of this process."""
+    that uses the same database at the same address. The database keeps a name.
+    Its address alone doesn't do: two servers can each have a database of their own at
+    ``localhost``, or a file at the same path, and one removed what a run of the
+    other waited for. Nor does the name alone, which goes along with a copy of the
+    database (two reviews, 2026-12-30). A store that can't keep a name gets one of
+    this process."""
     store = getattr(memory, "memory_store", None) or memory
-    known = getattr(store, "_name_of_this_memory", None)
-    if isinstance(known, str):
+    known, until = getattr(store, "_name_of_this_memory", None) or (None, 0.0)
+    if isinstance(known, str) and time.monotonic() < until:
         return known
-    name = uuid4().hex
+    name, until = uuid4().hex, math.inf
     if inspect.iscoroutinefunction(getattr(store, "claim_session", None)):
         try:
-            name = await store.claim_session(_MEMORY_NAME, name)
+            async with asyncio.timeout(_NAME_WITHIN):
+                name = f"{await store.claim_session(_MEMORY_NAME, name)}.{_address_of(store)}"
         except NotImplementedError:
             pass
-        except Exception as exc:  # noqa: BLE001 - asked again by the next run; what this one saves stays.
+        except Exception as exc:  # noqa: BLE001 - what is saved meanwhile stays; asked again later.
             logger.warning(f"Could not read which memory this is: {type(exc).__name__}: {exc}")
-            return name
+            until = time.monotonic() + _NAME_AGAIN_AFTER
     try:
-        store._name_of_this_memory = name
+        store._name_of_this_memory = (name, until)
     except AttributeError:  # one with __slots__: a new name each time, and its files stay
         pass
     return name
+
+
+def _address_of(store: Any) -> str:
+    """Where a store's database is, as a digest and without who signs in to it."""
+    address = getattr(store, "db_url", None) or getattr(store, "redis_url", None) or getattr(store, "uri", None)
+    if not isinstance(address, str):
+        return ""
+    where = address.partition("://")[2].rsplit("@", 1)[-1].partition("?")[0]
+    if address.startswith("sqlite"):
+        where = os.path.realpath(where.removeprefix("/"))
+    return hashlib.sha256(where.encode("utf-8")).hexdigest()[:16]
 
 
 def _now() -> str:

@@ -563,3 +563,75 @@ async def test_run_until_terminal_waits_for_a_worker_that_was_quicker(store):
         assert taken and ended.status == RunStatus.COMPLETED
     finally:
         await manager.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["raises", "is given up on"])
+async def test_nobody_waits_for_a_shutdown_that_went_wrong(how, store):
+    """The store's ``close`` failed, or the app stopped waiting for it. Every wait
+    in that process then went on for good, past its own timeout."""
+    agent = await _agent("done")
+    manager = await _manager(agent, store)
+    await _register(manager)
+    close = manager.task_store.close
+
+    async def goes_wrong():
+        await close()
+        if how == "raises":
+            raise ConnectionError("the store is away")
+        await asyncio.sleep(30)
+
+    await manager.start()
+    manager.task_store.close = goes_wrong
+    with pytest.raises((ConnectionError, TimeoutError)):
+        await asyncio.wait_for(manager.shutdown(), 0.5)
+    manager.task_store.close = close
+    await manager.start()
+    try:
+        ended = await asyncio.wait_for(manager.run_now("t", wait=True, timeout_seconds=3), 6)
+        assert ended.status == RunStatus.COMPLETED
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("waits", ["wait_for_run", "run_until_terminal"])
+async def test_a_slow_shutdown_takes_nobody_past_their_timeout(waits, store):
+    agent = await _agent("done")
+    _model(agent, 30)
+    manager = await _manager(agent, store)
+    await _register(manager)
+    await manager.start()
+    run_id = (await manager.run_now("t")).run_id
+    close = manager.task_store.close
+
+    async def slowly():
+        await asyncio.sleep(2.5)
+        await close()
+
+    manager.task_store.close = slowly
+    ends = asyncio.create_task(manager.shutdown())
+    await asyncio.sleep(0.05)
+    began = time.monotonic()
+    await getattr(manager, waits)(run_id, timeout_seconds=0.5)
+    assert time.monotonic() - began < 1.5
+    await ends
+
+
+@pytest.mark.asyncio
+async def test_a_manager_that_shut_down_can_still_wait_for_another_ones_run(store):
+    agent = await _agent("done")
+    client = await _manager(agent, store)
+    await _register(client)
+    await client.start()
+    await client.shutdown()
+    _model(agent, 0.5)
+    other = await _manager(agent, store)
+    await other.start()
+    try:
+        run_id = (await client.run_now("t")).run_id
+        ended = await asyncio.wait_for(client.wait_for_run(run_id), 10)
+        assert ended.status == RunStatus.COMPLETED
+    finally:
+        await other.shutdown()
+        await client.shutdown()
