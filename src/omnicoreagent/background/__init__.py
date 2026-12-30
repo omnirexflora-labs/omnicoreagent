@@ -14,6 +14,10 @@ from omnicoreagent.background.errors import (
     GoalNotFoundError,
     InvalidScheduleError,
     InvalidTaskStoreError,
+    LessonConflictError,
+    LessonNotFoundError,
+    LessonRefusedError,
+    LessonStateError,
     NotYourGoalError,
     RunCancellationRequestedError,
     RunCancelledError,
@@ -34,6 +38,7 @@ from omnicoreagent.background.goal_models import (
     GoalStatus,
     ResultState,
 )
+from omnicoreagent.background.lesson_models import LastLook, Lesson, LessonStatus, Undone
 from omnicoreagent.background.manager import BackgroundAgentManager
 from omnicoreagent.background.models import (
     AgentStop,
@@ -59,6 +64,8 @@ from omnicoreagent.background.store import (
     SqlTaskStore,
     TaskStoreRouter,
 )
+from omnicoreagent.core.learning import Learning
+from omnicoreagent.core.practice import PracticeRun
 
 __all__ = [
     "AbstractTaskStore",
@@ -91,7 +98,17 @@ __all__ = [
     "InvalidTaskStoreError",
     "MessageState",
     "MongoDbTaskStore",
+    "Learning",
+    "LastLook",
+    "Lesson",
+    "LessonConflictError",
+    "LessonNotFoundError",
+    "LessonRefusedError",
+    "LessonStateError",
+    "LessonStatus",
     "NotYourGoalError",
+    "PracticeRun",
+    "Undone",
     "OverlapPolicy",
     "RedisTaskStore",
     "ResultState",

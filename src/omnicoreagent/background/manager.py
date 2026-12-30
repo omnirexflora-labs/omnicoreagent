@@ -11,6 +11,7 @@ from functools import partial
 from typing import Any
 from uuid import uuid4
 
+from omnicoreagent.core.learning import Learning
 from omnicoreagent.core.logging import logger
 from omnicoreagent.core.memory_store.in_memory import InMemoryStore
 
@@ -48,6 +49,7 @@ from omnicoreagent.background.between_runs import REMEMBER_KEY, check_can_rememb
 from omnicoreagent.background.event_log import BackgroundEventLog
 from omnicoreagent.background.failures import PAUSE_KEY, SINCE_KEY, check_pause_after
 from omnicoreagent.background.goals import Goals
+from omnicoreagent.background.lessons import Lessons
 from omnicoreagent.background.run_helpers import (
     build_run,
 )
@@ -175,6 +177,8 @@ class BackgroundAgentManager:
         # Work that lasts longer than one run: set, read and settle goals here.
         self.goals = Goals(self)
         self._supervisor.goals = self.goals
+        # What agents learned: see it, say yes or no, and take it back.
+        self.lessons = Lessons(self)
         # Tells the app when a person is needed. Give the function to every
         # process that runs the manager: each saves the news it makes itself.
         self._attendant = Attendant(self, on_attention)
@@ -195,11 +199,13 @@ class BackgroundAgentManager:
         replace: bool = False,
         *,
         creates_goals: bool | AgentGoals | None = None,
+        learns: Learning | None = None,
     ) -> BackgroundAgentSpec:
         """Register an agent under ``agent_id`` so tasks can run it; ``replace``
         swaps an existing one. ``creates_goals`` lets it set goals of its own,
         with ``AgentGoals`` for other limits than the usual; None changes
-        nothing."""
+        nothing. ``learns`` has it learn from its own runs (``Learning``). Give it
+        each time your program starts: functions are not saved."""
         existing = await self.task_store.get_agent(agent_id)
         if existing and not replace:
             raise AgentAlreadyRegisteredError(f"Agent already registered: {agent_id}")
@@ -212,6 +218,7 @@ class BackgroundAgentManager:
         spec = spec_from_agent(agent_id, agent)
         if creates_goals is not None:
             self.goals._let_create(agent_id, agent, creates_goals)
+        await self.lessons._teach(agent_id, agent, learns)
         if hasattr(agent, "_resume_in_background"):
             agent._resume_in_background = self._supervisor.resume_for_a_client
         if hasattr(agent, "_goals_over_before"):
@@ -462,7 +469,7 @@ class BackgroundAgentManager:
         active = await self.task_store.list_active_runs()
         if not force and any(run.agent_id == agent_id for run in active):
             raise AgentAlreadyRegisteredError(f"Agent has active runs: {agent_id}")
-        self._agents.pop(agent_id, None)
+        self.lessons._stop_teaching(agent_id, self._agents.pop(agent_id, None))
         await self.task_store.delete_agent(agent_id)
 
     async def get_agent(self, agent_id: str) -> BackgroundAgentSpec | None:
@@ -681,6 +688,7 @@ class BackgroundAgentManager:
                 asyncio.create_task(self._execute_loop()) for _ in range(self.workers)
             ]
         self._attendant.start()
+        self.lessons._start()
 
     async def initialize(self) -> None:
         """Prepare the task store. ``start`` and the first use call it for you."""
@@ -716,6 +724,7 @@ class BackgroundAgentManager:
             task.cancel()
         await asyncio.gather(*self._execute_tasks, return_exceptions=True)
         self._execute_tasks = []
+        await self.lessons._close()
         await self._attendant.close()
         await self._cancel_active_agent_tasks()
         await self._cancel_inline_execution_tasks()

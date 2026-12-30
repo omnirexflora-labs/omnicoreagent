@@ -68,6 +68,11 @@ class AttentionKind(str, Enum):
     # A task's schedule, or a goal, stopped by itself: its runs failed, or the
     # policy is another one. Somebody has to have it go on.
     PAUSED = "paused"
+    # An agent learned something, and its test says that it helps. A person says
+    # yes or no with ``manager.lessons``.
+    LESSON = "lesson"
+    # A lesson made real runs worse, and was taken back.
+    LESSON_UNDONE = "lesson_undone"
 
 
 class Attention(StrictModel):
@@ -88,6 +93,9 @@ class Attention(StrictModel):
     # ``expires_at``, the ``reason`` it is asked, and a ``warning`` when an
     # earlier call may already have done it (``earlier_calls`` says which).
     approvals: list[dict[str, Any]] = Field(default_factory=list)
+    # For a lesson: its ``name``, ``version``, ``description`` and ``instructions``,
+    # and what its test found (``without``, ``with_it``, ``practice_runs``, ``cost_usd``).
+    lesson: dict[str, Any] | None = None
 
 
 class Attendant:
@@ -121,6 +129,14 @@ class Attendant:
             Notice(
                 key=key, agent_id=goal.agent_id, task_id=goal.task_id, goal_id=goal.goal_id,
                 state=goal.status.value,
+            )
+        )
+
+    async def about_lesson(self, lesson: Any, status: str) -> None:
+        await self._save(
+            Notice(
+                key=f"lesson:{lesson.lesson_id}:{status}", agent_id=lesson.agent_id, task_id="",
+                state=f"{lesson.lesson_id}:{status}",
             )
         )
 
@@ -248,6 +264,8 @@ class Attendant:
             return Attention(
                 kind=AttentionKind.GOAL_OVER, question=f"The goal \"{goal.outcome}\" {ended}", **said
             )
+        if notice.key.startswith("lesson:"):
+            return await self._about_a_lesson(notice, said)
         state = await self._store.get_schedule_state(notice.task_id)
         if state is None or not state.paused or state.paused_reason != notice.state:
             return None
@@ -260,6 +278,22 @@ class Attendant:
         return Attention(
             kind=AttentionKind.PAUSED, question=f"{what} is paused. {notice.state}", **said
         )
+
+    async def _about_a_lesson(self, notice: Notice, said: dict[str, Any]) -> Attention | None:
+        lesson_id, _, status = notice.state.partition(":")
+        book = await self._store.get_lessons(notice.agent_id)
+        lesson = next((item for item in book.lessons if item.lesson_id == lesson_id), None) if book else None
+        if lesson is None or lesson.status.value != status:
+            return None
+        said["lesson"] = lesson.model_dump(
+            mode="json",
+            include={"name", "version", "description", "instructions", "without", "with_it", "practice_runs", "cost_usd"},
+        )
+        if status == "waiting":
+            question = f"May {lesson.agent_id} keep this lesson? {lesson.instructions} ({lesson.why})"
+            return Attention(kind=AttentionKind.LESSON, question=question, **said)
+        question = f"{lesson.agent_id} no longer uses its lesson {lesson.name}. {lesson.reason}"
+        return Attention(kind=AttentionKind.LESSON_UNDONE, question=question, **said)
 
     async def _about_a_run(self, notice: Notice, said: dict[str, Any]) -> Attention | None:
         run = await self._store.get_run(notice.run_id)

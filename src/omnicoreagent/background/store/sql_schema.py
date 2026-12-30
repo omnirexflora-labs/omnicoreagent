@@ -23,6 +23,7 @@ class TaskStoreTables:
     attempts: Any
     goals: Any
     agent_stops: Any
+    lessons: Any
     notices: Any
     messages: Any
 
@@ -39,6 +40,7 @@ def build_tables(prefix: str = "") -> TaskStoreTables:
         Table,
         Text,
     )
+    from sqlalchemy.dialects.mysql import MEDIUMTEXT
 
     def key(name: str, **kwargs: Any) -> Column:
         return Column(name, String(255), **kwargs)
@@ -139,6 +141,16 @@ def build_tables(prefix: str = "") -> TaskStoreTables:
         Column("data", Text, nullable=False),
     )
 
+    # All of one agent's in one row, with a version that a save must match. MySQL's
+    # plain TEXT holds 64 KB, and a book can be longer.
+    lessons = Table(
+        named("background_lessons"),
+        metadata,
+        key("agent_id", primary_key=True),
+        Column("version", Integer, nullable=False),
+        Column("data", Text().with_variant(MEDIUMTEXT(), "mysql", "mariadb"), nullable=False),
+    )
+
     notices = Table(
         named("background_notices"),
         metadata,
@@ -171,6 +183,7 @@ def build_tables(prefix: str = "") -> TaskStoreTables:
         attempts=attempts,
         goals=goals,
         agent_stops=agent_stops,
+        lessons=lessons,
         notices=notices,
         messages=messages,
     )

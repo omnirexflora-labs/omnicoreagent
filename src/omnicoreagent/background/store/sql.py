@@ -50,6 +50,7 @@ from omnicoreagent.background.errors import (
     TaskStoreError,
 )
 from omnicoreagent.background.goal_models import Goal, GoalStatus
+from omnicoreagent.background.lesson_models import LessonBook
 from omnicoreagent.background.models import (
     ACTIVE_RUN_STATUSES,
     TERMINAL_RUN_STATUSES,
@@ -73,6 +74,8 @@ from omnicoreagent.background.store.base import (
     goal_conflict,
     claimed,
     goal_to_save,
+    lessons_conflict,
+    lessons_to_save,
 )
 from omnicoreagent.core.sql_schema import create_tables
 
@@ -616,6 +619,49 @@ class SqlTaskStore(AbstractTaskStore):
         stops = self._tables.agent_stops
         with self._transaction() as connection:
             connection.execute(stops.delete().where(stops.c.agent_id == agent_id))
+
+    # --- lessons ----------------------------------------------------------
+
+    async def save_lessons(self, book: LessonBook) -> LessonBook:
+        return await self._call(self._save_lessons, book)
+
+    def _save_lessons(self, book: LessonBook) -> LessonBook:
+        from sqlalchemy.exc import IntegrityError
+
+        lessons, saved = self._tables.lessons, lessons_to_save(book)
+        row = {"agent_id": saved.agent_id, "version": saved.version, "data": saved.model_dump_json()}
+        try:
+            with self._transaction() as connection:
+                if book.version == 0:
+                    connection.execute(lessons.insert().values(**row))
+                    return saved
+                updated = connection.execute(
+                    lessons.update()
+                    .where(lessons.c.agent_id == book.agent_id, lessons.c.version == book.version)
+                    .values(**row)
+                )
+        except IntegrityError:
+            raise lessons_conflict(book) from None
+        if updated.rowcount == 0:
+            raise lessons_conflict(book)
+        return saved
+
+    async def get_lessons(self, agent_id: str) -> LessonBook | None:
+        return await self._call(self._get_lessons, agent_id)
+
+    def _get_lessons(self, agent_id: str) -> LessonBook | None:
+        lessons = self._tables.lessons
+        with self._connection() as connection:
+            row = connection.execute(lessons.select().where(lessons.c.agent_id == agent_id)).first()
+        return self._model(LessonBook, row) if row else None
+
+    async def delete_lessons(self, agent_id: str) -> None:
+        await self._call(self._delete_lessons, agent_id)
+
+    def _delete_lessons(self, agent_id: str) -> None:
+        lessons = self._tables.lessons
+        with self._transaction() as connection:
+            connection.execute(lessons.delete().where(lessons.c.agent_id == agent_id))
 
     # --- goals ------------------------------------------------------------
 

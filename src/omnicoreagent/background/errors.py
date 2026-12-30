@@ -71,6 +71,24 @@ class GoalConflictError(TaskStoreError):
     """Raised when a goal changed since it was read, so a save would undo it."""
 
 
+class LessonNotFoundError(BackgroundAgentError):
+    """Raised when an agent has no such lesson."""
+
+
+class LessonRefusedError(BackgroundAgentError, ValueError):
+    """A lesson that may not be kept as it is written; the message says why."""
+
+
+class LessonStateError(BackgroundAgentError):
+    """Raised when a lesson is past what is asked of it: one that was undone
+    can't be approved."""
+
+
+class LessonConflictError(TaskStoreError):
+    """Raised when an agent's lessons changed since they were read, so a save
+    would undo it."""
+
+
 class TaskBusyError(TaskStoreError):
     """Another server has had hold of the task for too long. Try again."""
 
