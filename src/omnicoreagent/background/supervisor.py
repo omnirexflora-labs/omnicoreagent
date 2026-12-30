@@ -226,7 +226,7 @@ class BackgroundSupervisor:
             settle=self.settle_lost,
             damaged=self._record_is_damaged,
         )
-        self.between_runs = BetweenRuns(task_store=self.task_store, checkpoint=self.checkpoint_of)
+        self.between_runs = BetweenRuns(task_store=self.task_store, checkpoint=self._record_of_an_earlier_run)
         # The manager's goals, set by it: some tasks work toward one.
         self.goals: Any = None
         self.inline_execution_tasks: dict[str, asyncio.Task] = {}
@@ -957,6 +957,33 @@ class BackgroundSupervisor:
             return None
         return record if isinstance(record, dict) else None
 
+    async def _record_of_an_earlier_run(self, run: BackgroundRun) -> dict[str, Any] | None:
+        """For the wake-up note. A record that couldn't be read passed for one that
+        isn't there, and then the note says nothing of an action whose progress note
+        had not been saved. The new run waits, and doesn't begin while the memory
+        is away (2026-12-30)."""
+        until = asyncio.get_running_loop().time() + READ_TRIES_FOR
+        while True:
+            try:
+                return await self.checkpoint_of(run, or_raise=True)
+            except Exception as exc:  # noqa: BLE001 - which of three it is, comes next.
+                problem = exc
+            agent = await resolve_agent(
+                agent_id=run.agent_id, agents=self.agents, task_store=self.task_store,
+                memory_router=self.memory_router, telemetry_store=self.telemetry_store,
+            )
+            if not _keeps_records_as_we_do(agent) or isinstance(problem, json.JSONDecodeError):
+                break
+            if asyncio.get_running_loop().time() >= until:
+                try:
+                    await self.checkpoint_of(run.model_copy(update={"run_id": f"{run.run_id}-none"}), or_raise=True)
+                except Exception:  # noqa: BLE001
+                    raise ConnectionError("The agent's memory store can't be read, so this run didn't begin") from problem
+                break
+            await asyncio.sleep(0.5)
+        logger.warning(f"The record of the earlier run {run.run_id} can't be read: {type(problem).__name__}: {problem}")
+        return None
+
     async def _record_is_damaged(self, run: BackgroundRun) -> bool:
         """Whether this run's record can't be read while others can: then waiting
         for the memory to come back doesn't help."""
@@ -1303,9 +1330,11 @@ class BackgroundSupervisor:
         if note is not None:
             work.asked = build_run_context(running.run, note(said=lambda text: ""))
         if running.marks or running.attempt.attempt_number > 1:
-            known, running.before = await self._read_what_it_did(running)
+            known = await self._read_what_it_did(running)
+            if known is None:
+                return _ATTEMPT_ALREADY_TERMINAL  # cancelled meanwhile
             if known and running.before is None and HAS_RECORD_KEY in running.run.metadata:
-                raise RecordGoneError(NO_RECORD)
+                raise RecordGoneError(f"{running.run.error or 'An earlier try of it ended.'} Not retried. {NO_RECORD}")
             if (
                 running.before is not None and running.before.get("status") == "completed"
                 and _runs_as_we_wrote_it(running.agent)
@@ -1349,18 +1378,26 @@ class BackgroundSupervisor:
         finally:
             self.stop_reasons.pop(running.run.run_id, None)
 
-    async def _read_what_it_did(self, running: _RunningAttempt) -> tuple[bool, dict[str, Any] | None]:
-        """The record of a run that is tried again. While it can't be read, the try
-        doesn't begin: it would start from the first step (a review, 2026-12-30)."""
-        until = asyncio.get_running_loop().time() + READ_TRIES_FOR
-        while True:
-            known, record = await _read_record(running.agent, running.run.run_id)
-            if known or record is not None or not await _is_away(running.agent, running.run.run_id):
-                return known, record
+    async def _read_what_it_did(self, running: _RunningAttempt) -> bool | None:
+        """Read the record of a run that is tried again, and say whether the agent
+        keeps one. While it can't be read, the try doesn't begin: it would start
+        from the first step (a review, 2026-12-30). None: the run was cancelled."""
+        agent, run = running.agent, running.run
+        try:
+            async with asyncio.timeout(READ_TRIES_FOR):
+                while True:
+                    known, running.before = await _read_record(agent, run.run_id)
+                    running.before_known = known
+                    if known or not await _is_away(agent, run.run_id):
+                        return known
+                    if await self.task_store.is_cancel_requested(run.run_id):
+                        break
+                    await asyncio.sleep(0.5)
+        except TimeoutError:  # not the run's own deadline, which has yet to start
             running.before_known = False
-            if asyncio.get_running_loop().time() >= until:
-                raise ConnectionError("The agent's memory store can't be read, so this try didn't begin")
-            await asyncio.sleep(0.5)
+            raise ConnectionError("The agent's memory store can't be read, so this try didn't begin") from None
+        await self.cancel_if_requested(run, running.attempt)
+        return None
 
     async def work_for(
         self, run: BackgroundRun, task: BackgroundTaskSpec, agent: Any
@@ -1412,6 +1449,17 @@ class BackgroundSupervisor:
         A cancel made in another process is noticed at the next heartbeat, up
         to a quarter of the lease later. A run went on in that time and planned
         more work after everything was stopped (2026-12-29)."""
+        for tries_left in (2, 1, 0):  # a dropped connection is no reason not to make the call
+            try:
+                return await self._end_if_not_ours(run)
+            except TaskStoreError:
+                raise
+            except Exception:  # noqa: BLE001 - the store's driver has errors of its own.
+                if not tries_left:
+                    raise
+                await asyncio.sleep(0.2)
+
+    async def _end_if_not_ours(self, run: BackgroundRun) -> None:
         task = self.active_agent_tasks.get(run.run_id)
         if await self.task_store.is_cancel_requested(run.run_id):
             if task is None or task.done():
@@ -1724,7 +1772,8 @@ class BackgroundSupervisor:
         # Its retry goes on with the record, and repeats nothing.
         resumes = can_retry and await _resumes(agent, run.run_id)
         if can_retry and HAS_RECORD_KEY in ((latest := await self.task_store.get_run(run.run_id)) or run).metadata:
-            if not callable(getattr(agent, "get_run", None)):
+            if not (await _read_record(agent, run.run_id))[0] and not await _is_away(agent, run.run_id):
+                # The agent, or its memory store, keeps no records of its runs.
                 await self.mark_terminal(latest or run, terminal, f"{exc} Not retried. {NO_RECORD}")
                 return
         # At a deadline too, once the agent has ended the run: it failed, and its
@@ -1914,15 +1963,21 @@ async def _read_record(agent: Any, run_id: str) -> tuple[bool, dict[str, Any] | 
 
 
 async def _is_away(agent: Any, run_id: str) -> bool:
-    """Whether the agent keeps a record of its runs and can't read it now."""
-    get_run = getattr(agent, "get_run", None)
-    if not callable(get_run):
+    """Whether the agent keeps a record of its runs and can't read it now. An app's
+    own agent may raise for a run that it doesn't know."""
+    if not _keeps_records_as_we_do(agent):
         return False
     try:
-        await get_run(run_id)
+        await agent.get_run(run_id)
     except Exception:  # noqa: BLE001 - one that keeps none says None.
         return True
     return False
+
+
+def _keeps_records_as_we_do(agent: Any) -> bool:
+    from omnicoreagent.core.runtime.omnicore_agent import OmniCoreAgent
+
+    return isinstance(agent, OmniCoreAgent)
 
 
 def _is_over(record: dict[str, Any] | None) -> bool:

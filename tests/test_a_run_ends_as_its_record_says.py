@@ -533,6 +533,171 @@ async def test_a_try_does_not_begin_while_it_cannot_read_what_was_done(monkeypat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["a dictionary", "its own error"])
+async def test_an_apps_agent_may_raise_for_a_run_it_does_not_know(how):
+    """Its ``get_run`` looks in a dictionary. Every retry took that for a memory
+    that is away, waited ten seconds, and failed."""
+
+    class Own:
+        name, tries = "steward", 0
+
+        async def run(self, query, session_id=None, run_id=None):
+            self.tries += 1
+            if self.tries == 1:
+                raise ConnectionError("the model is away")
+            return {"status": "success", "response": "done"}
+
+        async def get_run(self, run_id):
+            if how == "a dictionary":
+                return {}[run_id]
+            raise ValueError("no such run")
+
+    manager = await _manager(Own())
+    await _task(manager, remember_between_runs=True)
+    try:
+        for _ in range(2):
+            run = await manager.run_now("t", wait=True, timeout_seconds=5)
+            assert run.status == RunStatus.COMPLETED, run.error
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ends", ["a model error", "the deadline"])
+async def test_a_memory_store_without_run_records_repeats_nothing(ends, monkeypatch):
+    from omnicoreagent.core.runtime import omnicore_agent
+
+    monkeypatch.setattr(omnicore_agent, "supports_run_state", lambda store: False)
+    sent = []
+    agent = await _agent([call("c1", tool="send", to="ada")], [call("c2", tool="send", to="ada")], "x", tools=_sends(sent))
+    think = agent.llm_connection.llm_call
+
+    async def no_records(run_id):
+        raise NotImplementedError
+
+    async def llm_call(*args, **kwargs):
+        if sent:
+            await asyncio.sleep(0 if ends == "a model error" else 30)
+            raise ConnectionError("the model is away")
+        return await think(*args, **kwargs)
+
+    agent.llm_connection.llm_call, agent.memory_router.get_run_state = llm_call, no_records
+    manager = await _manager(agent)
+    await _task(manager, remember_between_runs=True, timeout_seconds=1)
+    try:
+        run = await manager.run_now("t", wait=True, timeout_seconds=10)
+        assert run.status in {RunStatus.FAILED, RunStatus.TIMEOUT} and "no record of it" in run.error
+        assert sent == ["ada"]
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("drops", [1, 9])
+async def test_a_note_that_never_began_does_not_count_for_the_next_one(drops):
+    """The task store dropped just before the note, which so wasn't on the run's
+    record. The next note seemed to tell of Ada as well, and she was paid twice."""
+    sent = []
+    agent = await _agent(
+        [call("c1", tool="send", to="ada")], [call("c2", tool="note_progress", text="sent to ada")],
+        [call("c3", tool="send", to="bo")], [call("c4", tool="note_progress", text="sent to bo")], "ok", "ok",
+        tools=_sends(sent),
+    )
+    manager = await _manager(agent)
+    await manager.goals.create("g", outcome="both know", check_every="1d")
+    store, dropped = manager.task_store, []
+    real, think = store.is_cancel_requested, agent.llm_connection.llm_call
+
+    async def is_cancel_requested(run_id):
+        if sent == ["ada"] and noting and len(dropped) < drops:
+            dropped.append(1)
+            raise ConnectionError("terminating connection")
+        return await real(run_id)
+
+    async def llm_call(*args, **kwargs):
+        turn = await think(*args, **kwargs)
+        noting[:] = [1] if "note_progress" in str(turn) and "ada" in str(turn) else []
+        return turn
+
+    noting = []
+    store.is_cancel_requested, agent.llm_connection.llm_call = is_cancel_requested, llm_call
+    try:
+        first = await manager.run_now("goal.g", wait=True, timeout_seconds=15)
+        assert first.status == RunStatus.COMPLETED and sent == ["ada", "bo"] and dropped
+        saved = [note.text for note in (await manager.goals.get("g")).notes]
+        assert saved == (["sent to ada", "sent to bo"] if drops == 1 else ["sent to bo"])
+        await manager.run_now("goal.g", wait=True, timeout_seconds=10)
+        told = [str(item) for item in agent.llm_connection.calls[-1] if "Wake-up note" in str(item)][-1]
+        assert ("only if it has to happen again" in told) is (drops > 1)
+        if drops > 1:
+            assert "ada" in told.split("only if it has to happen again")[1].split("Your goal")[0]
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("away_for", ["a moment", "good", "this record only"])
+async def test_a_wake_up_waits_until_it_can_read_what_was_done(away_for, monkeypatch):
+    """Its progress note hadn't been saved. When the next run starts and can't read
+    the record, it would know nothing of what was done."""
+    monkeypatch.setattr(supervisor_module, "READ_TRIES_FOR", 1.0)
+    sent = []
+    agent = await _agent([call("c1", tool="send", to="ada")], "sent", "nothing to do", "nothing to do", tools=_sends(sent))
+    manager = await _manager(agent)
+    await manager.goals.create("g", outcome="ada knows", check_every="1d")
+    real, reads = agent.get_run, []
+
+    async def get_run(run_id):
+        if run_id == first.run_id or away_for != "this record only":
+            reads.append(run_id)
+            if len(reads) <= 1 or away_for != "a moment":
+                raise ConnectionError("the memory is away")
+        return await real(run_id)
+
+    try:
+        first = await manager.run_now("goal.g", wait=True, timeout_seconds=10)
+        assert first.status == RunStatus.COMPLETED and sent == ["ada"]
+        agent.get_run = get_run
+        second = await manager.run_now("goal.g", wait=True, timeout_seconds=10)
+        if away_for == "good":
+            assert second.status == RunStatus.FAILED and "didn't begin" in second.error
+            assert len(agent.llm_connection.calls) == 2
+            return
+        assert second.status == RunStatus.COMPLETED, second.error
+        told = [str(item) for item in agent.llm_connection.calls[-1] if "Wake-up note" in str(item)][-1]
+        assert ("only if it has to happen again" in told) is (away_for == "a moment")
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_reaches_a_try_that_waits_for_its_memory():
+    agent = await _agent("x", "y")
+    tries = []
+
+    async def llm_call(*args, **kwargs):
+        tries.append(1)
+        raise ConnectionError("the model is away")
+
+    async def get_run(run_id):
+        raise ConnectionError("the memory is away")
+
+    agent.llm_connection.llm_call, agent.get_run = llm_call, get_run
+    manager = await _manager(agent)
+    await _task(manager)
+    await manager.start()
+    try:
+        run = await manager.run_now("t")
+        await _seen(lambda: _attempts(manager, run.run_id, 2, RunStatus.RUNNING))
+        await manager.cancel_run(run.run_id)
+        await _seen(lambda: _is(manager, run.run_id, RunStatus.CANCELLED), 3)
+        assert [item.status.value for item in await manager.list_attempts(run.run_id)][-1] == "cancelled"
+        assert len(tries) == 1
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_a_memory_that_fails_now_and_then_costs_no_killed_run():
     from omnicoreagent.background.supervisor import DAMAGED_AFTER
 

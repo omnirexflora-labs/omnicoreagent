@@ -580,6 +580,22 @@ class RunTracker:
             self.record["tool_calls"] = [*calls, entry]
             await self._save()
 
+    def tool_never_began(self, *, tool_call_id: str, tool_name: str, provider: str | None) -> None:
+        """A call that failed before it was recorded as started. It changed nothing,
+        and the next save has it. Left out, a progress note that failed so was
+        missing, the next note read as telling of all that came before, and an
+        action was done twice (a long run with faults, 2026-12-30)."""
+        now = _now()
+        calls = [c for c in self.record["tool_calls"] if c["tool_call_id"] != tool_call_id]
+        self.record["tool_calls"] = [
+            *calls,
+            {
+                "tool_call_id": tool_call_id, "tool_name": tool_name, "provider": provider, "idempotent": True,
+                "step": self.record["step"], "state": "not_run", "outcome": "error",
+                "started_at": now, "ended_at": now,
+            },
+        ]
+
     async def tool_finished(
         self,
         *,

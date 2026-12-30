@@ -82,6 +82,8 @@ works as it did. What changes for an app that upgrades is in
   changed something, was started over too.
 - **A run that was put back to go on from its record is not started over,** after a person's answer, a deadline or a deploy. It
   was when its next try failed or passed the deadline before the first step, or when a server with another memory store took it.
+- **A wake-up doesn't begin while it can't read what earlier ones did.** It waits up to 10 seconds, and then fails. A
+  dropped connection to the task store no longer fails the tool call that came just then.
 - **A run of a killed worker whose record is damaged no longer holds its task for good.** It fails and says so. While the whole memory store is
   away, runs wait for it.
 - **A server that freezes in the middle of a write to PostgreSQL no longer stops the others.** They pass over that task or

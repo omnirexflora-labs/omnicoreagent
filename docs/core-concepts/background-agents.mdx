@@ -288,7 +288,8 @@ timeout | attempts: 2 | error: Run exceeded its 3 second deadline
     completed are not run again. If the agent had just finished, the run ends
     `completed`; if it had just failed, the rule for a failure holds. (An agent
     class of yours whose own `run` does something after ours is still at work
-    then, so that run is retried or fails.) A non-idempotent call that was cut off is
+    then, so that run is retried or fails. After a kill or a shutdown, though, our
+    part of the run counts as the whole.) A non-idempotent call that was cut off is
     `unknown` (see [what is guaranteed](/docs/core-concepts/durable-runs#what-is-guaranteed)).
   - After a **failure** (a run that cannot be resumed), the retry starts over
     from the first step, but only if no call of a non-idempotent tool succeeded
@@ -944,7 +945,9 @@ if it had changed nothing yet.) `list_attempts` shows the lost attempt with the 
   continues it from its last step, as after a crash. A deploy costs it no more than a kill does. One that hadn't
   taken its first step goes back to the queue. Servers that share a task store need the same memory store too:
   a server without the run's record fails it with an error that says so, and doesn't start it over
-if it may have changed something. The same holds for an agent of yours without `get_run`. (After a
+if it may have changed something. The same holds for an agent of yours without `get_run`, or with a memory store that keeps no
+run records. While the memory store can't be read, a retry waits up to 10 seconds for it before it counts as failed;
+with one worker, other tasks wait as long. (After a
   kill, a task without `remember_between_runs` that has retries left does start over there.)
 - A process that was frozen for longer than its lease, as when a laptop sleeps, continues its own run in the
   same way once it wakes.

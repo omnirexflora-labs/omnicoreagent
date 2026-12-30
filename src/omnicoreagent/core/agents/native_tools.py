@@ -240,7 +240,11 @@ async def execute_native_turn(
         # If the record cannot be saved, the call does not run.
         run = current_run()
         if run is not None and run.before_a_call is not None:
-            await run.before_a_call(bool(getattr(binding, "idempotent", False)))
+            try:
+                await run.before_a_call(bool(getattr(binding, "idempotent", False)))
+            except Exception:
+                run.tool_never_began(tool_call_id=call_id, tool_name=binding.name, provider=binding.provider)
+                raise
         if run is not None:
             await run.tool_started(
                 tool_call_id=call_id,

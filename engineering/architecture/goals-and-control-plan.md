@@ -171,6 +171,7 @@ would. It took 83 lines of code of its own to carry one small goal safely throug
 | after the agent has finished, or asked, before the run says so | the run is finished with that answer, or waits with that question |
 | the deadline passes, or a worker shuts down, just after the agent has finished or asked | the same: the agent's record decides, not the attempt |
 | the same, but the agent's class is the app's and does something after ours | the app's error or deadline counts: the run fails, or is retried if it had changed nothing |
+| the record of an earlier run can't be read when a run starts | the run waits, and fails after 10 seconds; without it, the wake-up note could miss something that was done |
 | the record can't be read when a run is tried again | the try waits, and fails after 10 seconds; it doesn't begin |
 | an attempt fails before its first step | the run goes back to the queue with what it waited for |
 | the memory can't be read when a run is taken back | the run waits for it. If only this run's record can't be read, the run fails and says so |
