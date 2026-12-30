@@ -169,6 +169,9 @@ would. It took 83 lines of code of its own to carry one small goal safely throug
 | killed between taking a run and its agent's first step | that run fails, and the next wake-up does the work: a missing record could also mean another server's memory |
 | after a call worked, before the agent recorded it | the next run is told of the call |
 | after the agent has finished, or asked, before the run says so | the run is finished with that answer, or waits with that question |
+| the deadline passes, or a worker shuts down, just after the agent has finished or asked | the same: the agent's record decides, not the attempt |
+| an attempt fails before its first step | the run goes back to the queue with what it waited for |
+| the memory can't be read when a run is taken back | the run waits for it. If only this run's record can't be read, the run fails and says so |
 | after a run, before its goal is brought up to date | the next run reads the same record and runs the checks first |
 | after a goal ends, before its schedule is paused | the next run sees that the goal is over, does not run, and pauses the schedule |
 | after a stop is saved, before the runs are cancelled | a run is recovered, sees the stop when it is claimed, and does not run |

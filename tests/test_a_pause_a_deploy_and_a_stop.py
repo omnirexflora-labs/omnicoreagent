@@ -622,7 +622,7 @@ async def test_a_server_without_the_runs_record_does_not_start_it_over(tmp_path)
     await second.start()
     try:
         ended = await _over(second, run_id)
-        assert ended.status == RunStatus.FAILED and "same memory store" in ended.error
+        assert ended.status == RunStatus.FAILED and "the same one for every server" in ended.error
         assert sent == ["ada"]
     finally:
         await second.shutdown()
@@ -918,7 +918,7 @@ async def test_another_memory_never_starts_a_run_over(after, tmp_path, looks_soo
     await second.start()
     try:
         ended = await _over(second, run_id)
-        assert ended.status == RunStatus.FAILED and "same memory store" in ended.error
+        assert ended.status == RunStatus.FAILED and "the same one for every server" in ended.error
         assert did == ["paid ada"]
     finally:
         await second.shutdown()
@@ -1041,7 +1041,7 @@ async def test_a_deadline_before_the_first_step_keeps_what_the_run_waited_for(th
         if then == "the app finishes it":
             assert ended.status == RunStatus.COMPLETED and did == ["paid ada", "ada"]
         else:
-            assert "same memory store" in ended.error and did == ["paid ada"]
+            assert "the same one for every server" in ended.error and did == ["paid ada"]
     finally:
         await second.shutdown()
 
@@ -1075,7 +1075,7 @@ async def test_a_killed_run_that_acted_is_not_retried_with_another_memory(tmp_pa
     await second.start()
     try:
         ended = await _over(second, run_id)
-        assert ended.status == RunStatus.FAILED and "same memory store" in ended.error
+        assert ended.status == RunStatus.FAILED and "the same one for every server" in ended.error
         assert did == ["ada"]
     finally:
         await second.shutdown()

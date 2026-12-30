@@ -47,6 +47,7 @@ class BackgroundRunRecovery:
         emit_run: Callable[..., Awaitable[None]],
         checkpoint: Callable[[BackgroundRun], Awaitable[dict[str, Any] | None]] | None = None,
         settle: Callable[[BackgroundRun, dict[str, Any]], Awaitable[None]] | None = None,
+        damaged: Callable[[BackgroundRun], Awaitable[bool]] | None = None,
     ) -> None:
         self.task_store = task_store
         self.transitions = transitions
@@ -57,6 +58,7 @@ class BackgroundRunRecovery:
         self.emit_run = emit_run
         self.checkpoint = checkpoint
         self.settle = settle
+        self.damaged = damaged
 
     @property
     def worker_id(self) -> str:
@@ -86,7 +88,19 @@ class BackgroundRunRecovery:
             )
             return
 
-        record = await self.checkpoint_of(stolen)
+        try:
+            record = await self.checkpoint_of(stolen)
+        except Exception as exc:  # noqa: BLE001 - it says which of the two it is.
+            if self.damaged is None or not await self.damaged(stolen):
+                raise  # the memory is away: the next look decides, once the lease is over
+            # Only this record. It was taken back at each lease, without an end,
+            # and its task ran nothing more (a review, 2026-12-30).
+            await self.close_abandoned_attempts(stolen, resumable=False)
+            await self.transitions.mark_terminal(
+                stolen, RunStatus.FAILED,
+                f"lease expired. Its record can't be read, so nobody knows how far it came: {type(exc).__name__}: {exc}",
+            )
+            return
         if record is not None and record.get("status") == "running" and not lease_expired(record):
             # The agent's heartbeat is still fresh: the run may be alive in a
             # process whose worker merely stopped refreshing the lease. Hold it
@@ -180,6 +194,7 @@ class BackgroundRunRecovery:
         and one more attempt to finish in; a retried one records why. ``marks``
         say what a worker has to know of it, instead of that it goes on."""
         retrying = run
+        marked = goes_on(run) if marks is None else {**run.metadata, **marks}
         if run.status == RunStatus.RUNNING:
             patch = (
                 {"max_attempts": run.max_attempts + 1}
@@ -190,11 +205,11 @@ class BackgroundRunRecovery:
                 run=run,
                 expected={RunStatus.RUNNING},
                 next_status=RunStatus.RETRYING,
-                patch=patch,
+                # With the first of the two writes, as in handle_attempt_failure.
+                patch={**patch, **({"metadata": marked} if resumed else {})},
             )
             if retrying is None:
                 return
-        marked = goes_on(retrying) if marks is None else {**retrying.metadata, **marks}
         recovered = await self.transitions.transition_or_cancel_without_attempt(
             run=retrying,
             expected={RunStatus.RETRYING},

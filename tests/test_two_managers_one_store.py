@@ -406,7 +406,37 @@ async def test_a_schedule_goes_on_after_a_write_that_failed(store_config, tmp_pa
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("holds", ["a task", "a run that lost its worker"])
+async def test_a_task_registered_again_keeps_its_new_time(store_config, tmp_path):
+    """Between the due run and the write that moves the schedule on, on MongoDB:
+    the old time was written over the new one."""
+    if store_config["backend"] != "mongodb":
+        pytest.skip("the other stores write both at once")
+    managers, (store,) = await _stores_with_a_task(
+        store_config, tmp_path, 1, schedule={"type": "interval", "seconds": 60}
+    )
+    try:
+        state, create = await store.get_schedule_state("t"), store.create_run_with_overlap_guard
+
+        async def and_registered_again(run, policy):
+            made = await create(run, policy)
+            await managers[0].register_task(
+                task_id="t", agent_id="steward", query="q", replace=True, schedule={"type": "interval", "seconds": 86400}
+            )
+            return made
+
+        store.create_run_with_overlap_guard = and_registered_again
+        due = _a_run("t", trigger_type=TriggerType.INTERVAL, occurrence_id="o1", due_at=state.next_due_at)
+        await store.dispatch_scheduled_run(
+            due, OverlapPolicy.SKIP_IF_RUNNING, state.schedule_revision, state.next_due_at + timedelta(seconds=60)
+        )
+        left = (await store.get_schedule_state("t")).next_due_at - state.next_due_at
+        assert left > timedelta(hours=20)
+    finally:
+        await managers[0].shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("holds", ["a task", "a run that lost its worker", "a late schedule"])
 async def test_a_server_that_froze_with_a_row_in_its_hands_holds_up_nobody_else(store_config, tmp_path, holds):
     if not str(store_config.get("url")).startswith("postgres"):
         pytest.skip("PostgreSQL's row locks have no end of their own")
@@ -419,13 +449,23 @@ async def test_a_server_that_froze_with_a_row_in_its_hands_holds_up_nobody_else(
     await manager.register_task(
         task_id="other", agent_id="steward", query="q", schedule={"type": "interval", "seconds": 1}
     )
-    if holds != "a task":
+    if holds == "a late schedule":
+        # It is moved on without a run, which waited without an end.
+        await manager.register_task(
+            task_id="t", agent_id="steward", query="q", replace=True,
+            schedule={"type": "interval", "seconds": 3, "misfire_policy": "skip_missed"},
+        )
+        state = await store.get_schedule_state("t")
+        late = state.next_due_at - timedelta(minutes=5)
+        await store.save_schedule_state(state.model_copy(update={"next_due_at": late}))
+    if holds == "a run that lost its worker":
         await store.create_run_with_overlap_guard(
             _a_run("t", trigger_type=TriggerType.MANUAL), OverlapPolicy.SKIP_IF_RUNNING
         )
         await store.claim_next_run("dead", 0)
     with store._engine.connect() as frozen:
-        table = store._tables.tasks.name if holds == "a task" else store._tables.runs.name
+        tables = store._tables
+        table = {"a task": tables.tasks, "a late schedule": tables.schedules}.get(holds, tables.runs).name
         frozen.execute(text(f"select * from {table} where task_id = 't' for update"))
         await manager.start()
         try:

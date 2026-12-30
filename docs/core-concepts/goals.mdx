@@ -247,7 +247,7 @@ In a goal's runs, and only there, the agent has three more tools:
   it claims the result.
 - `set_next_wakeup(when, why)` chooses when it is woken next.
 - `goal_status(notes)` returns what is met, what waits for an answer, and what is left. With
-  `notes="ada"` it also returns the notes with that word, and with `notes="all"` every one.
+  `notes="ada"` it also returns the notes with that word, and with `notes="all"` all that are kept, the latest 200.
 
 The wake-up note also lists the calls that worked since the agent last recorded something, so nothing
 rests on it having done so in time: its model can fail, or the store can be away, just after an email went out.

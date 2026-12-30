@@ -38,7 +38,8 @@ GOES_ON_KEY = "omnicoreagent.goes_on"
 # record. One that finds none doesn't start it over.
 HAS_RECORD_KEY = "omnicoreagent.has_record"
 NO_RECORD = (
-    "It was to go on from its record, and this server's agent has none: give every server the same memory store"
+    "It was to go on from its record, and this server's agent has none. Keep the agent's memory in a database, "
+    "the same one for every server: in the process, it is gone after a restart"
 )
 # The questions of its record that a waiting run was parked with.
 ASKED_KEY = "omnicoreagent.asked"

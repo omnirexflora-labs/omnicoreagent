@@ -98,7 +98,6 @@ HISTORY_MESSAGES = 12
 # many more. The others are a call of ``goal_status`` away.
 _NOTES_SHOWN = 10
 _NOTES_SHOWN_CHARACTERS = 1_500
-_NOTES_FOUND = 100
 _SAVE_RETRIES = 20
 # What the app is told of a goal (background/attention.py).
 _NEWS = {GoalStatus.WAITING, GoalStatus.MET, GoalStatus.EXPIRED}
@@ -1408,6 +1407,7 @@ def goal_brief(
             lines.append(
                 f"- {older} older note{'s' if older != 1 else ''} not shown here. Before you do what you may have "
                 'done already, look: goal_status(notes="a name or word"), or notes="all"'
+                + (f". Only the latest {NOTES_KEPT} are kept" if len(goal.notes) >= NOTES_KEPT else "")
             )
         lines += [_as_a_line(note, said) for note in shown]
     if goal.told:
@@ -1429,7 +1429,9 @@ def goal_brief(
 
 def _as_a_line(note: GoalNote, said: Callable[[str], str]) -> str:
     about = f" ({note.result_id})" if note.result_id else ""
-    return f"- {note.at.strftime('%Y-%m-%d')}{about}: {said(note.text)}"
+    # On one line: with a line break in it, a note could pass for one of the
+    # runtime's own lines, such as what a person said.
+    return f"- {note.at.strftime('%Y-%m-%d')}{about}: {' '.join(said(note.text).split())}"
 
 
 def _latest(notes: list[GoalNote]) -> list[GoalNote]:
@@ -1444,11 +1446,14 @@ def _latest(notes: list[GoalNote]) -> list[GoalNote]:
 
 def _notes_about(goal: Goal, words: str, is_safe: Callable[[str], bool]) -> dict[str, Any]:
     """The agent's own notes with all of these words in them, for ``goal_status``."""
+    if isinstance(words, (list, tuple)):  # what models send where words are asked for
+        words = " ".join(map(str, words))
+    words = "all" if words is True else str(words)
     wanted = [] if words.strip().casefold() == "all" else words.casefold().split()
     found = [note for note in goal.notes if all(word in note.text.casefold() for word in wanted)]
     return {
         "notes": [
-            _as_a_line(note, lambda text: text if is_safe(text) else LEFT_OUT)[2:] for note in found[-_NOTES_FOUND:]
+            _as_a_line(note, lambda text: text if is_safe(text) else LEFT_OUT)[2:] for note in found
         ],
         "notes_found": len(found),
         **(

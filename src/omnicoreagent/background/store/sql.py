@@ -84,6 +84,9 @@ T = TypeVar("T")
 # take its turn.
 _CLAIM_CANDIDATES = 50
 _PAUSE_TRIES = 20
+# How long any write waits for a row that another server holds (PostgreSQL). A
+# server that froze in the middle of a write holds it until its connection ends.
+_LOCK_SECONDS = 10
 # Old runs read, or removed, at once by a clean-up.
 _CLEANUP_PAGE = 500
 
@@ -317,7 +320,7 @@ class SqlTaskStore(AbstractTaskStore):
             return await self._call(operation, *args)
 
     def _transaction(self):
-        return self._engine.begin()
+        return self._waits(_LOCK_SECONDS, TaskBusyError("Another server holds this row. Try again"))
 
     @contextmanager
     def _waits(self, seconds: float, busy: Exception):
@@ -328,7 +331,7 @@ class SqlTaskStore(AbstractTaskStore):
         from sqlalchemy.exc import DBAPIError
 
         try:
-            with self._transaction() as connection:
+            with self._engine.begin() as connection:
                 if self._engine.dialect.name == "postgresql":
                     connection.exec_driver_sql(f"SET LOCAL lock_timeout = {int(seconds * 1000)}")
                 yield connection
@@ -866,7 +869,8 @@ class SqlTaskStore(AbstractTaskStore):
     def _set_schedule_paused(
         self, task_id: str, paused: bool, reason: str | None
     ) -> BackgroundScheduleState:
-        with self._transaction() as connection:
+        busy = TaskBusyError(f"The schedule of task {task_id} is held by another server")
+        with self._waits(1, busy) as connection:
             state, version = self._require_schedule(connection, task_id)
             updated = state.model_copy(
                 update={
@@ -947,7 +951,8 @@ class SqlTaskStore(AbstractTaskStore):
     def _advance_schedule(
         self, task_id: str, expected_revision: int, next_due_at: datetime | None
     ) -> BackgroundScheduleState:
-        with self._transaction() as connection:
+        busy = TaskBusyError(f"The schedule of task {task_id} is held by another server")
+        with self._waits(1, busy) as connection:
             state, version = self._require_schedule(connection, task_id)
             if state.schedule_revision != expected_revision:
                 raise TaskStoreError("Schedule revision mismatch")

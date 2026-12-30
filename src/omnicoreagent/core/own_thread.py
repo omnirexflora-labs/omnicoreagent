@@ -34,13 +34,13 @@ async def call_theirs(
 async def _call(key: Hashable, may_hang: int, function: Callable, args: tuple, kwargs: dict) -> Any:
     try:
         if inspect.iscoroutinefunction(function):
-            return await function(*args, **kwargs)
+            return await asyncio.create_task(_awaits(function(*args, **kwargs)))
         if len(_hanging.get(key, ())) >= may_hang:
             raise TimeoutError("an earlier call of it still hangs")
         answer = await _in_its_own_thread(key, function, args, kwargs)
         # ``lambda item: notify(item)`` with an async ``notify``, or an object
         # with an async ``__call__``: unawaited, it told nobody and read as done.
-        return await answer if inspect.isawaitable(answer) else answer
+        return await asyncio.create_task(_awaits(answer)) if inspect.isawaitable(answer) else answer
     except (Exception, GeneratorExit, KeyboardInterrupt):
         raise
     except BaseException as exc:
@@ -49,6 +49,18 @@ async def _call(key: Hashable, may_hang: int, function: Callable, args: tuple, k
         # Its own helper was cancelled, or it asked the program to end. Let
         # through, the first read as a shutdown, and the run was queued again and
         # again without an end (a review, 2026-12-30).
+        raise RuntimeError(_said(exc)) from exc
+
+
+async def _awaits(theirs: Any) -> Any:
+    """In a task of its own. A check with an ``asyncio.TaskGroup`` in it left the
+    worker's task counted as being cancelled, and the next run that was cancelled
+    from inside ended the worker for good (a review, 2026-12-30)."""
+    try:
+        return await theirs
+    except (Exception, asyncio.CancelledError, GeneratorExit, KeyboardInterrupt):
+        raise
+    except BaseException as exc:  # out of a task, it would end the event loop
         raise RuntimeError(_said(exc)) from exc
 
 

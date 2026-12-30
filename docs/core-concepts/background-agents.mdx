@@ -285,7 +285,8 @@ timeout | attempts: 2 | error: Run exceeded its 3 second deadline
   `queued` again after the delay. When none are left it ends `failed` or
   `timeout`, with the `error`. A retry protects side effects in these two cases:
   - After a **timeout**, the retry **resumes the same run**. Calls that
-    completed are not run again, and a non-idempotent call that was cut off is
+    completed are not run again, and a run that the agent had just finished ends
+    `completed`. A non-idempotent call that was cut off is
     `unknown` (see [what is guaranteed](/docs/core-concepts/durable-runs#what-is-guaranteed)).
   - After a **failure** (a run that cannot be resumed), the retry starts over
     from the first step, but only if no call of a non-idempotent tool succeeded
@@ -918,7 +919,8 @@ turns. For runs that must not see each other, give the task
 lease runs out and another worker takes the run back. It continues from the
 agent's checkpoint only if the agent has a durable `memory_router` (SQL, Redis
 or MongoDB). With the default in-memory one, as in `jobs.py` above, the
-checkpoint is lost: the run fails, or starts over if retries are left; `list_attempts` shows the lost attempt with the reason
+checkpoint is lost: the run fails, or starts over if retries are left. (With `remember_between_runs` it starts over only
+if it had changed nothing yet.) `list_attempts` shows the lost attempt with the reason
 `lease_expired` and the attempt that took over with `recovery`. More in [Stores and scale](/docs/how-to-guides/stores-and-scale).
 
 ## Starting and shutting down
