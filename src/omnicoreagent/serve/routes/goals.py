@@ -24,6 +24,7 @@ from ..models import (
     HttpErrorResponse,
     MessageRequest,
 )
+from ..identity import acting_as, asker, is_theirs, name_of
 from ..state import get_config
 from .background import _require_background_manager
 
@@ -55,7 +56,13 @@ def create_goals_router() -> APIRouter:
         given = body.model_dump(exclude_none=True)
         # Null means something here: never stop for failures.
         given["pause_after_failures"] = body.pause_after_failures
-        given.setdefault("agent_id", get_config(request).background_agent_id)
+        served = get_config(request).background_agent_id
+        given.setdefault("agent_id", served)
+        identity = asker(request)
+        if identity is not None:
+            given["created_by"] = identity.user_id
+            if not identity.staff and given["agent_id"] != served:
+                raise HTTPException(status_code=403, detail="Only staff may name another agent")
         return await _answer(goals.create(given.pop("goal_id", None), **given))
 
     @router.get("", response_model=GoalsResponse, summary="List goals")
@@ -63,6 +70,9 @@ def create_goals_router() -> APIRouter:
         request: Request, agent_id: str | None = None, status: GoalStatus | None = None
     ) -> GoalsResponse:
         found = await _goals(request).list(agent_id=agent_id, status=status)
+        identity = asker(request)
+        if identity is not None:
+            found = [goal for goal in found if is_theirs(goal, identity)]
         return GoalsResponse(goals=[_response(goal) for goal in found], total=len(found))
 
     @router.get(
@@ -84,6 +94,7 @@ def create_goals_router() -> APIRouter:
         # Only what was sent: "ends_at": null takes the end date away, and
         # leaving it out keeps the one there is.
         given = body.model_dump(exclude_unset=True)
+        given["by"] = acting_as(request, body.by)
         return await _answer(_goals(request).change(goal_id, **given))
 
     @router.post(
@@ -95,7 +106,7 @@ def create_goals_router() -> APIRouter:
     async def accept_goal(
         request: Request, goal_id: str, body: GoalActRequest | None = None
     ) -> GoalResponse:
-        return await _answer(_goals(request).accept(goal_id, by=body.by if body else None))
+        return await _answer(_goals(request).accept(goal_id, by=acting_as(request, body.by if body else None)))
 
     @router.post(
         "/{goal_id}/results/{result_id}/accept",
@@ -106,7 +117,7 @@ def create_goals_router() -> APIRouter:
     async def accept_result(
         request: Request, goal_id: str, result_id: str, body: GoalActRequest | None = None
     ) -> GoalResponse:
-        by = body.by if body else None
+        by = acting_as(request, body.by if body else None)
         return await _answer(_goals(request).accept(goal_id, result_id, by=by))
 
     @router.post(
@@ -118,7 +129,7 @@ def create_goals_router() -> APIRouter:
     async def reject_result(
         request: Request, goal_id: str, result_id: str, body: GoalRejectRequest
     ) -> GoalResponse:
-        return await _answer(_goals(request).reject(goal_id, result_id, body.note, by=body.by))
+        return await _answer(_goals(request).reject(goal_id, result_id, body.note, by=acting_as(request, body.by)))
 
     @router.post(
         "/{goal_id}/messages",
@@ -131,7 +142,9 @@ def create_goals_router() -> APIRouter:
     ) -> SentMessage:
         manager = _require_background_manager(request)
         try:
-            return await manager.send_message(goal_id=goal_id, **body.model_dump())
+            return await manager.send_message(
+                goal_id=goal_id, **{**body.model_dump(), "sender": name_of(request, body.sender)}
+            )
         except _REFUSED as exc:
             raise _http_error(exc) from exc
 
@@ -145,7 +158,7 @@ def create_goals_router() -> APIRouter:
         request: Request, goal_id: str, body: GoalStopRequest | None = None
     ) -> GoalResponse:
         body = body or GoalStopRequest()
-        return await _answer(_goals(request).stop(goal_id, by=body.by, reason=body.reason))
+        return await _answer(_goals(request).stop(goal_id, by=acting_as(request, body.by), reason=body.reason))
 
     @router.post(
         "/{goal_id}/resume",
@@ -156,7 +169,7 @@ def create_goals_router() -> APIRouter:
     async def resume_goal(
         request: Request, goal_id: str, body: GoalActRequest | None = None
     ) -> GoalResponse:
-        return await _answer(_goals(request).resume(goal_id, by=body.by if body else None))
+        return await _answer(_goals(request).resume(goal_id, by=acting_as(request, body.by if body else None)))
 
     return router
 

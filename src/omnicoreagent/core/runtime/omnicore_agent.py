@@ -32,7 +32,12 @@ from omnicoreagent.core.runs import (
     resume_cause,
     supports_run_state,
 )
-from omnicoreagent.core.sessions import SessionsInUse
+from omnicoreagent.core.sessions import (
+    NotYourSessionError,
+    SessionBusyError,
+    SessionsInUse,
+    check_user_id,
+)
 from omnicoreagent.core.metrics import COUNTERS
 from omnicoreagent.core.runtime import (
     builder,
@@ -811,6 +816,7 @@ class OmniCoreAgent:
         run_id: Optional[str] = None,
         on_event: Any = None,
         *,
+        user_id: Optional[str] = None,
         tags: Optional[List[str]] = None,
         provenance: Optional[Dict[str, Any]] = None,
         _resume: Optional[Dict[str, Any]] = None,
@@ -823,6 +829,10 @@ class OmniCoreAgent:
             query: The user query
             session_id: Optional session ID for session continuity
             run_id: Optional run ID for serving/telemetry correlation
+            user_id: Optional ID of the person the run is for, as your app
+                knows them. A session belongs to the first user who uses it;
+                tools read the ID with ``run_context()``. Without it, your own
+                code is asking, and nothing is checked
             tags: Optional labels recorded on the run's trace
             provenance: Optional external identity for the trace, such as
                 ``evaluation_id``, ``case_id``, ``trial_id``,
@@ -833,6 +843,7 @@ class OmniCoreAgent:
             Dict containing response, session_id, trace_id, and run_id.
 
         Raises:
+            NotYourSessionError: the session belongs to another user.
             SessionBusyError: this agent already has a run in progress in the
                 session. Nothing of this message is saved; ``steer`` gives it
                 to the run in progress.
@@ -840,12 +851,15 @@ class OmniCoreAgent:
         if not session_id:
             session_id = self.generate_session_id()
         run_id = run_id or self.generate_run_id()
+        if user_id is not None:
+            await self.claim_session(session_id, user_id)
         with self._sessions_in_use.hold(session_id, run_id):
             return await self._run_in_session(
                 query,
                 session_id,
                 run_id,
                 on_event,
+                user_id=user_id,
                 tags=tags,
                 provenance=provenance,
                 _resume=_resume,
@@ -864,6 +878,7 @@ class OmniCoreAgent:
         run_id: str,
         on_event: Any = None,
         *,
+        user_id: Optional[str] = None,
         tags: Optional[List[str]] = None,
         provenance: Optional[Dict[str, Any]] = None,
         _resume: Optional[Dict[str, Any]] = None,
@@ -903,6 +918,9 @@ class OmniCoreAgent:
             except RunStateUnsupported:
                 existing = None
             if existing is not None:
+                if user_id is not None and existing.get("user_id") not in {None, user_id}:
+                    # A run ID is a way in too: it would continue their run.
+                    raise NotYourSessionError(existing["session_id"], user_id)
                 problem = _not_resumable(existing, run_id)
                 if problem is None:
                     _resume = existing
@@ -1039,6 +1057,10 @@ class OmniCoreAgent:
             if work is not None:
                 run_tracker.before_a_call = work.before_a_call
                 run_tracker.messages = work.messages
+            if user_id is None and work is not None:
+                user_id = work.user_id
+            if user_id is not None:
+                run_tracker.record["user_id"] = user_id
             run_tools = [] if work is None else work.tools
             if work is None and self._conversation_tools is not None and current_run() is None:
                 # Not for a worker: its lead is the one with work of its own.
@@ -2665,14 +2687,21 @@ class OmniCoreAgent:
         }
 
     def stream(
-        self, query: str, session_id: str | None = None, run_id: str | None = None
+        self,
+        query: str,
+        session_id: str | None = None,
+        run_id: str | None = None,
+        *,
+        user_id: str | None = None,
     ):
         """Stream live intermediate text and one terminal result from the same run loop.
 
         Use ``contextlib.aclosing`` when stopping iteration early. Deltas are not
         replayed from telemetry; the completed answer is persisted normally.
         """
-        return streaming.stream_run(self, query, session_id=session_id, run_id=run_id)
+        return streaming.stream_run(
+            self, query, session_id=session_id, run_id=run_id, user_id=user_id
+        )
 
     async def _store_message_with_telemetry(
         self,
@@ -2924,6 +2953,50 @@ class OmniCoreAgent:
         return await self.memory_router.get_messages(
             session_id=session_id, agent_name=self.name
         )
+
+    async def claim_session(self, session_id: str, user_id: str) -> None:
+        """Give a session to a user, if it belongs to nobody yet. ``run`` does it
+        for a session's first run with a ``user_id``. Call it yourself to hand
+        over the sessions your app already had. Raises ``NotYourSessionError``
+        for a session of somebody else."""
+        check_user_id(user_id)
+        claim = getattr(self.memory_router, "claim_session", None)
+        if claim is None:
+            raise NotImplementedError("This memory router can't keep who a session belongs to")
+        if await claim(session_id, user_id) != user_id:
+            raise NotYourSessionError(session_id, user_id)
+
+    async def get_session(self, session_id: str) -> Dict[str, Any] | None:
+        """Whose a session is: ``user_id``, ``created_at``, ``last_active_at``.
+        None when it belongs to nobody."""
+        return await self.memory_router.get_session(session_id)
+
+    async def list_sessions(self, user_id: str, limit: int = 100) -> List[Dict[str, Any]]:
+        """A user's sessions, the latest used first."""
+        return await self.memory_router.list_sessions(check_user_id(user_id), limit)
+
+    async def delete_session(self, session_id: str) -> None:
+        """Delete a session for good: its conversation, its run records and whose
+        it is. Refused while a run is in progress in it. What stays is what is
+        kept elsewhere: telemetry traces until their retention, and whatever
+        tools saved."""
+        running = self.active_run_id(session_id)
+        if running is None and supports_run_state(self.memory_router):
+            live = await self.memory_router.list_run_states(session_id, "running")
+            running = next((run["run_id"] for run in live if not lease_expired(run)), None)
+        if running is not None:
+            raise SessionBusyError(session_id, running)
+        await self.memory_router.delete_session(session_id)
+
+    async def delete_sessions(self, user_id: str) -> int:
+        """Delete every session of a user, for somebody who leaves or asks to be
+        forgotten. Returns how many."""
+        deleted = 0
+        while sessions := await self.list_sessions(user_id):
+            for session in sessions:
+                await self.delete_session(session["session_id"])
+                deleted += 1
+        return deleted
 
     async def clear_session_history(self, session_id: Optional[str] = None):
         """Clear session history for a specific session ID or all history"""

@@ -30,6 +30,9 @@ __all__ = [
     # Agents
     "OmniCoreAgent",
     "SessionBusyError",
+    "NotYourSessionError",
+    "RunContext",
+    "run_context",
     "BackgroundAgentManager",
     "BackgroundAgentSpec",
     "BackgroundTaskSpec",
@@ -55,6 +58,7 @@ __all__ = [
     # OmniServe
     "OmniServe",
     "OmniServeConfig",
+    "Identity",
     "TelemetryConfig",
     "TelemetryRecorder",
     "TelemetryStream",
@@ -209,6 +213,9 @@ _EXPORTS = {
         "OmniCoreAgent",
     ),
     "SessionBusyError": ("omnicoreagent.core.sessions", "SessionBusyError"),
+    "NotYourSessionError": ("omnicoreagent.core.sessions", "NotYourSessionError"),
+    "RunContext": ("omnicoreagent.core.runs", "RunContext"),
+    "run_context": ("omnicoreagent.core.runs", "run_context"),
     "MCPClient": ("omnicoreagent.mcp_clients_connection", "MCPClient"),
     "BackgroundAgentManager": ("omnicoreagent.background", "BackgroundAgentManager"),
     "BackgroundAgentSpec": ("omnicoreagent.background", "BackgroundAgentSpec"),
@@ -479,6 +486,7 @@ _OPTIONAL_EXPORTS = {
     "DatabaseMessageStore": ("omnicoreagent.core.memory_store", "postgres"),
     "OmniServe": ("omnicoreagent.serve", "serve"),
     "OmniServeConfig": ("omnicoreagent.serve", "serve"),
+    "Identity": ("omnicoreagent.serve", "serve"),
 }
 
 

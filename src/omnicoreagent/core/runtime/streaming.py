@@ -47,7 +47,7 @@ current_delivery: ContextVar[StreamDelivery | None] = ContextVar(
 )
 
 
-async def stream_run(agent, query, *, session_id=None, run_id=None):
+async def stream_run(agent, query, *, session_id=None, run_id=None, user_id=None):
     """Yield live deltas then one complete result; closing cancels the shared run."""
     session_id = session_id or agent.generate_session_id()
     run_id = run_id or agent.generate_run_id()
@@ -56,7 +56,11 @@ async def stream_run(agent, query, *, session_id=None, run_id=None):
     async def execute():
         try:
             result = await agent.run(
-                query, session_id=session_id, run_id=run_id, on_event=queue.put
+                query,
+                session_id=session_id,
+                run_id=run_id,
+                on_event=queue.put,
+                **({"user_id": user_id} if user_id is not None else {}),
             )
             terminal = {"type": "complete", **result}
         except asyncio.CancelledError:

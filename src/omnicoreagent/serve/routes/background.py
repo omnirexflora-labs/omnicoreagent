@@ -39,6 +39,7 @@ from ..models import (
     BackgroundTasksResponse,
     HttpErrorResponse,
 )
+from ..identity import name_of
 from ..state import get_agent, get_background_manager, get_config
 
 
@@ -269,7 +270,9 @@ def create_background_router() -> APIRouter:
     ) -> SentMessage:
         manager = _require_background_manager(request)
         try:
-            return await manager.send_message(task_id=task_id, **body.model_dump())
+            return await manager.send_message(
+                task_id=task_id, **{**body.model_dump(), "sender": name_of(request, body.sender)}
+            )
         except TaskNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except GoalClosedError as exc:

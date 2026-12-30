@@ -1,8 +1,9 @@
 """OmniServe route composition."""
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
 from ..config import OmniServeConfig
+from ..identity import who_is_asking
 from .health import create_health_router
 from .metrics import create_metrics_router
 from .runs import create_runs_router
@@ -13,7 +14,7 @@ from .tools import create_tools_router
 
 def create_agent_router(config: OmniServeConfig) -> APIRouter:
     """Create the complete OmniServe API router."""
-    router = APIRouter()
+    router = APIRouter(dependencies=[Depends(who_is_asking)])
     router.include_router(create_health_router())
     router.include_router(create_runs_router())
     router.include_router(create_sessions_router())

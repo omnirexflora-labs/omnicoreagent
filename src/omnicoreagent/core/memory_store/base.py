@@ -73,6 +73,29 @@ class AbstractMemoryStore(ABC):
 
         raise RunStateUnsupported(type(self).__name__)
 
+    # --- who a session belongs to -----------------------------------------
+    # Not abstract, for the same reason. A store without them has no owners:
+    # a run with a ``user_id`` is refused, not run as nobody's.
+
+    async def claim_session(self, session_id: str, user_id: str) -> str:
+        """Give a session to a user if it has none, in one step, and return
+        whose it is. For its owner, also note that it was used now."""
+        raise NotImplementedError(f"{type(self).__name__} can't keep who a session belongs to")
+
+    async def get_session(self, session_id: str) -> dict | None:
+        """``session_id``, ``user_id``, ``created_at`` and ``last_active_at``
+        (ISO 8601, UTC), or None for a session that belongs to nobody."""
+        return None
+
+    async def list_sessions(self, user_id: str, limit: int = 100) -> list[dict]:
+        """A user's sessions, the latest used first."""
+        return []
+
+    async def delete_session(self, session_id: str) -> None:
+        """Remove a session: its messages, its run records and its owner.
+        Unlike ``clear_memory`` it raises when it can't."""
+        raise NotImplementedError(f"{type(self).__name__} can't delete a session")
+
     async def delete_finished_run_states(self, *, before: str, statuses: tuple[str, ...]) -> int:
         """Remove runs in one of ``statuses`` that started before ``before``
         (an ISO 8601 UTC time), from every listing too. Returns how many."""

@@ -114,8 +114,8 @@ class GoalCreateRequest(BaseModel):
     created_by: str | None = Field(
         default=None,
         description=(
-            "Who set it, and accepts or rejects what no check decides. Taken as given: "
-            "your app has to know who is calling"
+            "Who set it, and accepts or rejects what no check decides. Taken as given, "
+            "unless the server knows who is asking (`identify=`)"
         ),
     )
     ends_at: str | None = Field(
@@ -165,7 +165,7 @@ class GoalStopRequest(GoalActRequest):
 class MessageRequest(BaseModel):
     text: str = Field(..., min_length=1, description="What the agent is told")
     sender: str | None = Field(
-        default=None, description="Who says it. Shown to the agent, and taken as given"
+        default=None, description="Who says it, shown to the agent. With `identify=`, who is asking"
     )
     message_id: str | None = Field(
         default=None, description="An id of yours: the same one sent again arrives once"
@@ -292,7 +292,11 @@ class ApprovalDecisionRequest(BaseModel):
     """A person's decision on an approval a run is waiting for."""
 
     decision: Literal["approve", "deny"]
-    approver: str = Field(..., min_length=1, description="Who decided")
+    approver: Optional[str] = Field(
+        None,
+        min_length=1,
+        description="Who decided. Required, unless the server knows who is asking (`identify=`)",
+    )
     note: Optional[str] = Field(None, description="Reason; a denial's note reaches the model")
     arguments: Optional[dict[str, Any]] = Field(
         None, description="Approve this edited call instead of the one asked for"
@@ -303,7 +307,11 @@ class BudgetDecisionRequest(BaseModel):
     """A person's decision on the budget a waiting run ran out of."""
 
     decision: Literal["grant", "deny"]
-    approver: str = Field(..., min_length=1, description="Who decided")
+    approver: Optional[str] = Field(
+        None,
+        min_length=1,
+        description="Who decided. Required, unless the server knows who is asking (`identify=`)",
+    )
     amount: Optional[float] = Field(
         None,
         gt=0,
@@ -325,7 +333,7 @@ class SteerRequest(BaseModel):
     """A message for a run, delivered at its next step boundary."""
 
     message: str = Field(..., min_length=1, description="The message for the run")
-    sender: Optional[str] = Field(None, description="Who sent it (recorded)")
+    sender: Optional[str] = Field(None, description="Who sent it (recorded). With `identify=`, who is asking")
 
 
 class HealthResponse(BaseModel):
@@ -396,6 +404,16 @@ class SessionHistoryResponse(BaseModel):
     session_id: str = Field(..., description="Session ID")
     messages: list[dict[str, Any]] = Field(..., description="Message history")
     count: int = Field(..., description="Number of messages")
+
+
+class SessionsResponse(BaseModel):
+    """A user's sessions."""
+
+    user_id: str = Field(..., description="Whose they are")
+    sessions: list[dict[str, Any]] = Field(
+        ..., description="Each with session_id, user_id, created_at and last_active_at"
+    )
+    count: int = Field(..., description="Number of sessions returned")
 
 
 class EventsResponse(BaseModel):

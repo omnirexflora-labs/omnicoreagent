@@ -627,8 +627,10 @@ to `api_prefix` (empty by default).
 
 | Method | Route | What it does |
 |--------|-------|--------------|
+| `GET` | `/sessions` | A user's sessions, the latest used first: `?user_id=`, or with [`identify=`](#who-is-asking) those of who is asking |
+| `DELETE` | `/sessions` | Delete all of a user's sessions, with their run records: `?user_id=`, or those of who is asking |
 | `GET` | `/sessions/{session_id}/history` | The session's messages |
-| `DELETE` | `/sessions/{session_id}` | Clear the session's messages |
+| `DELETE` | `/sessions/{session_id}` | Clear the session's messages; with `?everything=true`, delete its run records and whose it is too |
 | `GET` | `/events/{session_id}` | Replay the session's stored events, then follow live ones (SSE); `?run_id=` for one run, `?cursor=` or `Last-Event-ID` to resume |
 | `GET` | `/events/{session_id}/list` | The stored events as JSON; `?run_id=` for one run |
 | `GET` | `/events/{session_id}/trace` | A compact trace of the session's latest run, or `?run_id=` |
@@ -727,12 +729,78 @@ Then every route but `/health`, `/ready`, `/prometheus`, `/docs`, `/redoc`,
 curl -s localhost:8774/tools -H "Authorization: Bearer s3cret-token"
 ```
 
-There is one token per server; for per-user identity, put OmniServe behind a
-gateway that authenticates users. CORS is open (`*`) by default, without
+There is one token per server, and it doesn't say who is calling. CORS is open (`*`) by default, without
 credentials; set `OMNICOREAGENT_SERVE_CORS_ORIGINS` to your front end's origin
 (credentials are sent only to origins listed there). Behind a proxy, list its
 address in `OMNICOREAGENT_SERVE_TRUSTED_PROXIES` so the rate limit sees each
 client's address, not the proxy's.
+
+## Who is asking
+
+The token lets a caller in. It doesn't say which person it is, so a server that only has the
+token takes every name in a request as given, and whoever knows a `session_id` can read it.
+
+Give the server one function that reads a request and says who sent it:
+
+```python
+from omnicoreagent import Identity, OmniServe
+
+async def identify(request):
+    person = await my_app.person_of(request.cookies.get("login"))
+    if person is None:
+        return None  # 401
+    return Identity(person.id, staff=person.is_support, can_approve=person.is_manager)
+
+OmniServe(agent, identify=identify).start()
+```
+
+It can be sync or async, and can return only the user ID, as a string. In a file for
+`omniserve run`, name the function `identify`.
+
+A person then reaches what is theirs, and nothing else:
+
+```bash
+curl -s localhost:8774/run/sync -H "Cookie: login=ada" -H "Content-Type: application/json" \
+  -d '{"query": "My project is called Atlas.", "session_id": "chat-1"}'      # 200
+curl -s localhost:8774/sessions/chat-1/history -H "Cookie: login=ben"
+curl -s localhost:8774/run/sync -H "Cookie: login=ben" -H "Content-Type: application/json" \
+  -d '{"query": "What is the project called?", "session_id": "chat-1"}'
+curl -s localhost:8774/telemetry/traces -H "Cookie: login=ada"
+```
+
+```text
+{"detail":"No session chat-1"}
+{"error":"NotYourSession","detail":"Session chat-1 does not belong to ben"}
+{"detail":"This is for staff. Your app's identify function says who is: return Identity(user_id, staff=True)"}
+```
+
+| Who | What they reach |
+|---|---|
+| Anybody signed in | Their own sessions with their events, the runs in them, and the goals they set or judge |
+| `can_set_goals=True` | Sets goals and changes their own. Off by default: a goal wakes the agent for weeks, and here only its `budget` limits what it spends. [Goals set in a conversation](/docs/core-concepts/goals#goals-the-agent-sets) have limits of yours |
+| `can_approve=True` | Decides approvals and grants budgets, on the runs they reach. Off by default: the customer who asks for a refund should not be the one who approves it |
+| `staff=True` | Everybody's sessions, runs and goals, and the traces, metrics, tools and background tasks |
+
+- **Names come from your function.** `approver`, `sender`, `created_by` and `by` in a request
+  are ignored, and can be left out. What staff do to a goal counts as done by your app, and is
+  recorded as `developer`.
+- **The run knows who it is for.** Tools read it with
+  [`run_context().user_id`](/docs/core-concepts/memory#tools-know-who-is-asking).
+- **A session belongs to the first person who uses it.** One that your code used before, or
+  that has a trace of an earlier owner, is refused. Hand your existing sessions over with
+  `await agent.claim_session(session_id, user_id)`.
+- **It fails closed.** If your function raises, nothing runs. A route that isn't in the table
+  above is for staff.
+- It covers the agent's API. Your own `routers`, `/prometheus` and the docs pages are as before.
+
+If your own backend calls the server for your users, keep the token on so that nobody else can
+call it, and let the backend name the person:
+
+```python
+OmniServe(agent, config, identify=lambda request: request.headers.get("X-User-Id"))
+```
+
+Without the token, or on a server that people reach directly, anybody could send that header.
 
 ## Configuration
 

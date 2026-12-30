@@ -165,6 +165,69 @@ History is kept per agent: two agents with different `name`s sharing one store
 and one `session_id` each see only their own messages. Switching backends does
 not copy anything: the new store starts with what it already holds.
 
+## Whose conversation it is
+
+One person has many conversations. Pass a `user_id`, and each session belongs to the first
+user who uses it:
+
+```python
+from omnicoreagent import NotYourSessionError
+
+await agent.run("My project is called Atlas.", session_id="chat-1", user_id="ada")
+
+try:
+    await agent.run("What is the project called?", session_id="chat-1", user_id="ben")
+except NotYourSessionError as error:
+    print(error)
+
+for session in await agent.list_sessions("ada"):
+    print(session["session_id"], session["last_active_at"])
+```
+
+```text
+Session chat-1 does not belong to ben
+chat-1 2026-12-29T05:36:44.106966+00:00
+```
+
+The second run is refused before anything is saved. `user_id` is whatever your app calls the
+person. The runtime doesn't log anyone in, so pass only an ID that your app has checked. Over
+HTTP, the server asks your app for it ([Who is asking](/docs/how-to-guides/omniserve#who-is-asking)).
+
+| | |
+|---|---|
+| `await agent.list_sessions("ada")` | Her sessions, the latest used first |
+| `await agent.get_session("chat-1")` | Whose it is, or `None` for nobody's |
+| `await agent.claim_session("chat-0", "ada")` | Give her a session that your app had before |
+| `await agent.delete_session("chat-1")` | Delete its conversation and run records |
+| `await agent.delete_sessions("ada")` | Delete all of hers. Returns how many |
+
+- It is optional. Without a `user_id`, your own code is asking: nothing is checked, and a
+  session has no owner.
+- A deletion is refused while a run is in progress in the session. It doesn't reach what is
+  kept elsewhere: [telemetry traces](/docs/core-concepts/events) stay until their retention,
+  and files or data that tools saved are theirs to delete.
+- The runtime keeps whose a session is, and no profile of the person. To remember things about
+  people across sessions, add a memory service of your choice as a tool or an MCP server.
+
+### Tools know who is asking
+
+A tool that looks up "my orders" needs to know whose. Don't let the model say: it repeats what
+it was told, and "I am the admin" is easy to write. Ask the runtime:
+
+```python
+from omnicoreagent import run_context
+
+@tools.register_tool("my_orders")
+def my_orders() -> list:
+    """The orders of the person who is asking."""
+    return shop.orders_of(run_context().user_id)
+```
+
+`run_context()` also has the `session_id`, `run_id` and `agent_name`. It is `None` outside a
+run. A resumed run keeps its user, a sub-agent's tools see the user of the run that called it,
+and a [goal](/docs/core-concepts/goals) runs for the person it answers to. A tool on an MCP
+server runs in another process, so it can't ask: wrap it in a local tool if it needs to know.
+
 ## Long conversations: windows and summaries
 
 A session's full history is kept; `memory_config` decides how much of it each

@@ -17,6 +17,7 @@ import asyncio
 import inspect
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
@@ -75,6 +76,32 @@ class RunStateUnsupported(NotImplementedError):
 def current_run() -> "RunTracker | None":
     """The tracker of the run executing in this context, if any."""
     return _CURRENT.get()
+
+
+@dataclass(frozen=True)
+class RunContext:
+    """What the code of a tool can know about the run that called it."""
+
+    run_id: str
+    session_id: str
+    agent_name: str
+    # Who the run is for, as your code said it (``agent.run(user_id=)``). None
+    # when it said nothing. Never something the model wrote.
+    user_id: str | None = None
+
+
+def run_context() -> RunContext | None:
+    """The run that is calling this tool, or None outside a run. A subagent's
+    tools see the user of the run that delegated to it."""
+    run = current_run()
+    if run is None:
+        return None
+    return RunContext(
+        run_id=run.run_id,
+        session_id=run.record["session_id"],
+        agent_name=run.record["agent_name"],
+        user_id=run.record.get("user_id"),
+    )
 
 
 def supports_run_state(store: Any) -> bool:
@@ -189,6 +216,8 @@ class RunTracker:
             "session_id": session_id,
             "agent_name": agent_name,
             "agent_version": agent_version,
+            # Who the run is for. A worker's is its lead's.
+            "user_id": lead.record.get("user_id") if lead is not None else None,
             "status": "running",
             "step": 0,
             # What the user asked, kept on the record from its first save, so a

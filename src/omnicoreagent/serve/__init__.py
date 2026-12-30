@@ -33,8 +33,10 @@ Extensibility:
 
 from .server import OmniServe
 from .config import OmniServeConfig
+from .identity import Identity
 
 __all__ = [
     "OmniServe",
     "OmniServeConfig",
+    "Identity",
 ]

@@ -421,6 +421,20 @@ class StorageRunState(Base):
     data: Mapped[str] = mapped_column(Text, nullable=False)
 
 
+class StorageSession(Base):
+    """Who a session belongs to. Sessions used without a user have no row."""
+
+    __tablename__ = "session_owners"
+    session_id: Mapped[str] = mapped_column(String(DEFAULT_MAX_KEY_LENGTH), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(DEFAULT_MAX_KEY_LENGTH), index=True)
+    created_at: Mapped[str] = mapped_column(String(50), nullable=False)
+    last_active_at: Mapped[str] = mapped_column(String(50), nullable=False)
+
+    def as_dict(self) -> dict[str, Any]:
+        names = ("session_id", "user_id", "created_at", "last_active_at")
+        return {name: getattr(self, name) for name in names}
+
+
 class StorageBudgetMeter(Base):
     """What one meter of one budget key has spent, holds and was granted."""
 
@@ -1039,6 +1053,78 @@ class DatabaseMessageStore(AbstractMemoryStore):
                 self._release_session(session)
 
         return await self._in_pool(self._with_retry, _list)
+
+    async def claim_session(self, session_id: str, user_id: str) -> str:
+        from sqlalchemy.exc import IntegrityError
+
+        def _claim() -> str:
+            now = utc_now_str()
+            session = self._get_session()
+            try:
+                used = session.execute(
+                    update(StorageSession)
+                    .where(StorageSession.session_id == session_id, StorageSession.user_id == user_id)
+                    .values(last_active_at=now)
+                )
+                self._commit(session)
+                if used.rowcount:
+                    return user_id
+                session.add(
+                    StorageSession(
+                        session_id=session_id, user_id=user_id, created_at=now, last_active_at=now
+                    )
+                )
+                try:
+                    self._commit(session)
+                    return user_id
+                except IntegrityError:
+                    # It has an owner: since before, or since a moment ago.
+                    session.rollback()
+                    return session.get(StorageSession, session_id).user_id
+            finally:
+                self._release_session(session)
+
+        return await self._in_pool(self._with_retry, _claim)
+
+    async def get_session(self, session_id: str) -> dict | None:
+        def _get():
+            session = self._get_session(read_only=True)
+            try:
+                row = session.get(StorageSession, session_id)
+                return row.as_dict() if row is not None else None
+            finally:
+                self._release_session(session)
+
+        return await self._in_pool(self._with_retry, _get)
+
+    async def list_sessions(self, user_id: str, limit: int = 100) -> list[dict]:
+        def _list():
+            session = self._get_session(read_only=True)
+            try:
+                query = session.query(StorageSession).filter(StorageSession.user_id == user_id)
+                query = query.order_by(StorageSession.last_active_at.desc()).limit(limit)
+                return [row.as_dict() for row in query.all()]
+            finally:
+                self._release_session(session)
+
+        return await self._in_pool(self._with_retry, _list)
+
+    async def delete_session(self, session_id: str) -> None:
+        def _delete() -> None:
+            session = self._get_session()
+            try:
+                # Its owner goes last, in the same transaction: a session that is
+                # half deleted must not be free for somebody else to claim.
+                for table in (StorageMessage, StorageRunState, StorageSession):
+                    session.execute(delete(table).where(table.session_id == session_id))
+                self._commit(session)
+            except Exception:
+                self._rollback_quietly(session)
+                raise
+            finally:
+                self._release_session(session)
+
+        await self._in_pool(self._with_retry, _delete)
 
     async def delete_finished_run_states(self, *, before: str, statuses: tuple[str, ...]) -> int:
         def _delete() -> int:
