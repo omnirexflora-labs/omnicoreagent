@@ -4,11 +4,15 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from omnicoreagent.background import (
     AgentAlreadyRegisteredError,
+    AgentNotFoundError,
+    AgentStoppedError,
     BackgroundAgentError,
     BackgroundAgentSpec,
     BackgroundAttempt,
     BackgroundRun,
     BackgroundTaskSpec,
+    GoalClosedError,
+    SentMessage,
     RunNotFoundError,
     TaskAlreadyRegisteredError,
     TaskNotFoundError,
@@ -17,6 +21,9 @@ from omnicoreagent.background.models import SETTLED_RUN_STATUSES
 
 from ..admission import run_slot
 from ..models import (
+    AgentStopRequest,
+    AgentStopResponse,
+    MessageRequest,
     BackgroundAgentRegistrationRequest,
     BackgroundAgentsResponse,
     BackgroundRunEventsResponse,
@@ -129,6 +136,33 @@ def create_background_router() -> APIRouter:
         return BackgroundStatusResponse(status="deleted")
 
     @router.post(
+        "/agents/{agent_id}/stop",
+        response_model=AgentStopResponse,
+        summary="Stop all of an agent's background work",
+        responses={404: _HTTP_ERROR, 503: _HTTP_ERROR},
+    )
+    async def stop_background_agent(
+        request: Request, agent_id: str, body: AgentStopRequest | None = None
+    ) -> AgentStopResponse:
+        manager = _require_background_manager(request)
+        try:
+            lost = await manager.stop_agent(agent_id, reason=body.reason if body else None)
+        except AgentNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return AgentStopResponse(lost=lost)
+
+    @router.post(
+        "/agents/{agent_id}/resume",
+        response_model=BackgroundStatusResponse,
+        summary="Let a stopped agent's background work go on",
+        responses={503: _HTTP_ERROR},
+    )
+    async def resume_background_agent(request: Request, agent_id: str) -> BackgroundStatusResponse:
+        manager = _require_background_manager(request)
+        await manager.resume_agent(agent_id)
+        return BackgroundStatusResponse(status="resumed")
+
+    @router.post(
         "/tasks",
         response_model=BackgroundTaskSpec,
         summary="Create a background task",
@@ -157,6 +191,7 @@ def create_background_router() -> APIRouter:
                 workspace_policy=body.workspace_policy.model_dump(mode="python"),
                 metadata=body.metadata,
                 remember_between_runs=body.remember_between_runs,
+                pause_after_failures=body.pause_after_failures,
                 replace=body.replace,
             )
         except TaskAlreadyRegisteredError as exc:
@@ -224,11 +259,31 @@ def create_background_router() -> APIRouter:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @router.post(
+        "/tasks/{task_id}/messages",
+        response_model=SentMessage,
+        summary="Send a message to whoever works on the task",
+        responses={404: _HTTP_ERROR, 409: _HTTP_ERROR, 503: _HTTP_ERROR},
+    )
+    async def send_task_message(
+        request: Request, task_id: str, body: MessageRequest
+    ) -> SentMessage:
+        manager = _require_background_manager(request)
+        try:
+            return await manager.send_message(task_id=task_id, **body.model_dump())
+        except TaskNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except GoalClosedError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.post(
         "/tasks/{task_id}/run",
         response_model=BackgroundRun,
         summary="Queue or wait for a manual task run",
         responses={
             404: _HTTP_ERROR,
+            409: _HTTP_ERROR,
             503: _HTTP_ERROR,
             504: {
                 "model": BackgroundRunTimeoutResponse,
@@ -261,6 +316,8 @@ def create_background_router() -> APIRouter:
                     return run
                 _raise_run_timeout(run, wait_timeout, config.request_timeout)
             return run
+        except AgentStoppedError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except TaskNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 

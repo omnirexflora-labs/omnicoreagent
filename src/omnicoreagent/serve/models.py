@@ -4,6 +4,7 @@ OmniServe Request/Response Models.
 Pydantic models for API request/response schemas.
 """
 
+from datetime import datetime
 from typing import Literal, Any, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
@@ -12,6 +13,9 @@ from omnicoreagent.background import (
     BackgroundRun,
     BackgroundScheduleState,
     BackgroundTaskSpec,
+    GoalNote,
+    GoalResult,
+    GoalStatus,
     OverlapPolicy,
     RetryPolicy,
     ScheduleSpec,
@@ -72,6 +76,9 @@ class BackgroundTaskCreateRequest(BaseModel):
             "blindly a tool call that an earlier run lost"
         ),
     )
+    pause_after_failures: int | None = Field(
+        default=None, ge=1, description="Pause the schedule once this many runs in a row have failed"
+    )
     replace: bool = Field(default=False, description="Replace an existing task")
 
 
@@ -87,6 +94,131 @@ class BackgroundTaskPatchRequest(BaseModel):
     session_policy: SessionPolicy | None = None
     workspace_policy: WorkspacePolicy | None = None
     metadata: dict[str, Any] | None = None
+
+
+class GoalCreateRequest(BaseModel):
+    """Set a goal for the served agent."""
+
+    goal_id: str | None = Field(default=None, description="Made for you when left out")
+    agent_id: str | None = Field(
+        default=None, description="Agent id. Defaults to OmniServe background_agent_id."
+    )
+    outcome: str = Field(..., description="What is true once the goal is met")
+    results: list[str | dict[str, Any]] | None = Field(
+        default=None,
+        description=(
+            "What proves it: sentences, or objects with text, id, target and check. "
+            "Without any, the outcome is the only result"
+        ),
+    )
+    created_by: str | None = Field(
+        default=None,
+        description=(
+            "Who set it, and accepts or rejects what no check decides. Taken as given: "
+            "your app has to know who is calling"
+        ),
+    )
+    ends_at: str | None = Field(
+        default=None, description="When it ends, met or not: an ISO time, or a day (its end, UTC)"
+    )
+    check_every: str | int = Field(
+        default="1d", description="How often the agent wakes: '30m', '6h', '1d', or seconds"
+    )
+    shortest_gap: str | int = Field(
+        default="5m", description="The soonest that the agent can ask to be woken in between"
+    )
+    budget: list[dict[str, Any]] | None = Field(
+        default=None, description="Budget limits that all of the goal's runs spend together"
+    )
+    timeout_seconds: int | None = Field(default=None, description="Per-run timeout")
+    pause_after_failures: int | None = Field(
+        default=3, ge=1, description="Stop once this many runs in a row have failed; null never stops"
+    )
+
+
+class GoalChangeRequest(BaseModel):
+    """Change a goal. Only the fields sent change."""
+
+    outcome: str | None = None
+    results: list[str | dict[str, Any]] | None = None
+    ends_at: str | None = None
+    check_every: str | int | None = None
+    shortest_gap: str | int | None = None
+    budget: list[dict[str, Any]] | None = None
+    by: str | None = Field(default=None, description="Who is changing it")
+
+
+class GoalActRequest(BaseModel):
+    by: str | None = Field(
+        default=None, description="Who is asking. Left out, your app itself is"
+    )
+
+
+class GoalRejectRequest(GoalActRequest):
+    note: str = Field(..., min_length=1, description="Why. The agent works from it")
+
+
+class GoalStopRequest(GoalActRequest):
+    reason: str | None = Field(default=None, description="Kept on the goal")
+
+
+class MessageRequest(BaseModel):
+    text: str = Field(..., min_length=1, description="What the agent is told")
+    sender: str | None = Field(
+        default=None, description="Who says it. Shown to the agent, and taken as given"
+    )
+    message_id: str | None = Field(
+        default=None, description="An id of yours: the same one sent again arrives once"
+    )
+
+
+class AgentStopRequest(BaseModel):
+    reason: str | None = Field(default=None, description="Kept on the stop")
+
+
+class AgentStopResponse(BaseModel):
+    status: str = "stopped"
+    lost: list[dict[str, Any]] = Field(
+        description="Tool calls that were cut off: nobody knows whether they happened"
+    )
+
+
+class GoalResponse(BaseModel):
+    """A goal as it stands."""
+
+    goal_id: str
+    agent_id: str
+    outcome: str
+    status: GoalStatus
+    reason: str | None
+    done: list[str] = Field(description="Ids of the results that are met")
+    left: list[str] = Field(description="Ids of the results that are not, claimed ones included")
+    results: list[GoalResult]
+    created_by: str
+    created_by_type: str
+    answers_to: str | None
+    parent_goal_id: str | None
+    ends_at: datetime | None
+    check_every_seconds: int
+    shortest_gap_seconds: int
+    pause_after_failures: int | None
+    next_wakeup: datetime | None = Field(description="The wake-up that the agent asked for")
+    wakeup_reason: str | None
+    budget: list[dict[str, Any]]
+    notes: list[GoalNote]
+    lost: list[dict[str, Any]] = Field(
+        description="Tool calls that were cut off: nobody knows whether they happened"
+    )
+    changes: list[dict[str, Any]]
+    created_at: datetime
+    updated_at: datetime
+    closed_at: datetime | None
+    version: int
+
+
+class GoalsResponse(BaseModel):
+    goals: list[GoalResponse]
+    total: int
 
 
 class BackgroundTaskRunRequest(BaseModel):

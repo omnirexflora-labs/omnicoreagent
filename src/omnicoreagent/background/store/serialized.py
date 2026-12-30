@@ -8,14 +8,19 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any, TypeVar
 
+from omnicoreagent.background.goal_models import Goal, GoalStatus
 from omnicoreagent.background.models import (
+    AgentStop,
     BackgroundAgentSpec,
     BackgroundAttempt,
     BackgroundRun,
     BackgroundScheduleState,
     BackgroundTaskSpec,
+    Message,
+    Notice,
     OverlapPolicy,
     RunStatus,
+    utc_now,
 )
 from omnicoreagent.background.store.in_memory import InMemoryTaskStore
 
@@ -41,6 +46,61 @@ class SerializedTaskStore(InMemoryTaskStore):
 
     async def list_agents(self) -> list[BackgroundAgentSpec]:
         return await self._read(lambda: InMemoryTaskStore.list_agents(self))
+
+    async def save_message(self, message: Message) -> bool:
+        return await self._mutate(lambda: InMemoryTaskStore.save_message(self, message))
+
+    async def list_messages(self, task_id: str | None = None) -> list[Message]:
+        return await self._read(lambda: InMemoryTaskStore.list_messages(self, task_id))
+
+    async def take_message(self, message_id: str, run_id: str, taken_by: str | None) -> bool:
+        return await self._mutate(
+            lambda: InMemoryTaskStore.take_message(self, message_id, run_id, taken_by)
+        )
+
+    async def mark_message_read(self, message_id: str) -> None:
+        await self._mutate(lambda: InMemoryTaskStore.mark_message_read(self, message_id))
+
+    async def delete_read_messages(self, before: datetime) -> None:
+        await self._mutate(lambda: InMemoryTaskStore.delete_read_messages(self, before))
+
+    async def save_notice(self, notice: Notice) -> None:
+        await self._mutate(lambda: InMemoryTaskStore.save_notice(self, notice))
+
+    async def claim_notice(self) -> Notice | None:
+        if not await self._read(lambda: _anything_due(self)):
+            return None  # asked twice a second: only a claim writes
+        return await self._mutate(lambda: InMemoryTaskStore.claim_notice(self))
+
+    async def delete_notice(self, key: str) -> None:
+        await self._mutate(lambda: InMemoryTaskStore.delete_notice(self, key))
+
+    async def save_agent_stop(self, stop: AgentStop) -> None:
+        await self._mutate(lambda: InMemoryTaskStore.save_agent_stop(self, stop))
+
+    async def get_agent_stop(self, agent_id: str) -> AgentStop | None:
+        return await self._read(lambda: InMemoryTaskStore.get_agent_stop(self, agent_id))
+
+    async def delete_agent_stop(self, agent_id: str) -> None:
+        await self._mutate(lambda: InMemoryTaskStore.delete_agent_stop(self, agent_id))
+
+    async def save_goal(self, goal: Goal, expected_version: int | None) -> Goal:
+        return await self._mutate(
+            lambda: InMemoryTaskStore.save_goal(self, goal, expected_version)
+        )
+
+    async def get_goal(self, goal_id: str) -> Goal | None:
+        return await self._read(lambda: InMemoryTaskStore.get_goal(self, goal_id))
+
+    async def list_goals(
+        self,
+        agent_id: str | None = None,
+        statuses: set[GoalStatus] | None = None,
+        parent_goal_id: str | None = None,
+    ) -> list[Goal]:
+        return await self._read(
+            lambda: InMemoryTaskStore.list_goals(self, agent_id, statuses, parent_goal_id)
+        )
 
     async def save_task(self, spec: BackgroundTaskSpec) -> None:
         await self._mutate(lambda: InMemoryTaskStore.save_task(self, spec))
@@ -293,6 +353,22 @@ class SerializedTaskStore(InMemoryTaskStore):
                 key: BackgroundAttempt.model_validate(value)
                 for key, value in snapshot.get("attempts", {}).items()
             }
+            self._messages = {
+                key: Message.model_validate(value)
+                for key, value in snapshot.get("messages", {}).items()
+            }
+            self._notices = {
+                key: Notice.model_validate(value)
+                for key, value in snapshot.get("notices", {}).items()
+            }
+            self._agent_stops = {
+                key: AgentStop.model_validate(value)
+                for key, value in snapshot.get("agent_stops", {}).items()
+            }
+            self._goals = {
+                key: Goal.model_validate(value)
+                for key, value in snapshot.get("goals", {}).items()
+            }
             self._cancel_requested = set(snapshot.get("cancel_requested", []))
 
     async def _snapshot(self) -> dict[str, Any]:
@@ -310,6 +386,20 @@ class SerializedTaskStore(InMemoryTaskStore):
                     key: value.model_dump(mode="json")
                     for key, value in self._schedule_states.items()
                 },
+                "messages": {
+                    key: value.model_dump(mode="json") for key, value in self._messages.items()
+                },
+                "notices": {
+                    key: value.model_dump(mode="json") for key, value in self._notices.items()
+                },
+                "agent_stops": {
+                    key: value.model_dump(mode="json")
+                    for key, value in self._agent_stops.items()
+                },
+                "goals": {
+                    key: value.model_dump(mode="json")
+                    for key, value in self._goals.items()
+                },
                 "runs": {
                     key: value.model_dump(mode="json")
                     for key, value in self._runs.items()
@@ -320,3 +410,8 @@ class SerializedTaskStore(InMemoryTaskStore):
                 },
                 "cancel_requested": sorted(self._cancel_requested),
             }
+
+
+async def _anything_due(store: InMemoryTaskStore) -> bool:
+    now = utc_now()
+    return any(notice.due_at <= now for notice in store._notices.values())

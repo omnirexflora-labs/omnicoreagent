@@ -1,0 +1,399 @@
+---
+title: "Goals"
+description: "Give an agent work that lasts longer than one run: an outcome, the results that prove it, who judges them, an end date and a budget"
+icon: "bullseye"
+---
+
+# Goals
+
+A [background task](/docs/core-concepts/background-agents) is a question on a schedule.
+Every run starts from the same question, and nothing says when the work is over.
+
+A **goal** is for work with an end. You say what has to be true, and the agent wakes,
+works on what is left, writes down what it found, and stops when the outcome is met.
+
+```mermaid
+flowchart LR
+    G[Goal: outcome, results, end date, budget] --> W[The agent wakes]
+    W --> R[It works on what is left]
+    R --> N[It records what it found]
+    N --> J{Is every result met?}
+    J -->|not yet| W
+    J -->|a check or a person says yes| M[met]
+    J -->|the end date passed| E[expired]
+```
+
+Goals are optional. An agent that never uses one works as it always has.
+
+<Info>
+The outputs on this page are what the code printed. The model was a script, so that they
+are the same each time; a real model words its notes in its own way.
+</Info>
+
+## Set one from your code
+
+```python
+import asyncio
+
+from omnicoreagent import BackgroundAgentManager, OmniCoreAgent, ToolRegistry
+from omnicoreagent.background import GoalResult
+
+tools = ToolRegistry()
+accepted: list[str] = []
+
+
+@tools.register_tool("invite")
+def invite(email: str) -> dict:
+    """Invite a reviewer."""
+    accepted.append(email)  # your mail and your answers go here
+    return {"invited": email}
+
+
+async def main():
+    agent = OmniCoreAgent(
+        name="steward",
+        system_instruction="You look after the docs of a small project.",
+        model_config={"provider": "openai", "model": "gpt-5.4-mini"},
+        local_tools=tools,
+    )
+    manager = BackgroundAgentManager(task_store="sql")
+    await manager.register_agent("steward", agent, replace=True)
+
+    @manager.goals.check
+    def count_accepted() -> int:
+        return len(accepted)
+
+    await manager.goals.create(
+        "docs-reviewers",
+        outcome="Two people have agreed to review the docs",
+        results=[GoalResult(text="Two people said yes", target=2, check="count_accepted")],
+        ends_at="2027-01-29",
+        check_every="1d",
+        budget=[{"meter": "model_cost_usd", "limit": 5.0}],
+    )
+    await manager.start()
+
+    goal = await manager.goals.get("docs-reviewers")
+    print(goal.status.value, "| done:", [r.text for r in goal.done], "| left:", [r.text for r in goal.left])
+
+
+asyncio.run(main())
+```
+
+Once it is met, the same line prints:
+
+```text
+met | done: ['Two people said yes'] | left: []
+```
+
+`goals.create`, `goals.get` and `goals.list` are the whole of it: one way to set a goal,
+and one way to see what is done and what is left.
+
+| `create` takes | Default | |
+|---|---|---|
+| `outcome` | required | What is true once the goal is met |
+| `results` | the outcome itself | What proves it: sentences, or `GoalResult(text, id, target, check)` |
+| `agent_id` | the only registered agent | Who works on it |
+| `created_by` | your code | The person who set it, and judges what no check can |
+| `ends_at` | none | A time, or a day such as `"2027-01-29"` (its end, in UTC) |
+| `check_every` | `"1d"` | How often the agent wakes: `"30m"`, `"6h"`, `"1d"` or seconds |
+| `shortest_gap` | `"5m"` | The soonest that [the agent can ask to be woken](#the-agent-chooses-when-it-wakes-next) in between |
+| `budget` | none | [Budget limits](/docs/core-concepts/budgets) that all its runs spend together |
+| `timeout_seconds` | none | The deadline of each run |
+| `pause_after_failures` | `3` | Stop the goal once this many runs in a row have failed. `None` never does |
+
+The agent starts on a new goal at once, then wakes on its schedule. It needs a started
+manager, as every schedule does.
+
+## The outcome decides
+
+A goal is judged by its results, not by how busy the agent was or what it says about
+itself. So write results that can be checked one at a time: "Ada accepted" and "Ben
+accepted", rather than one vague sentence.
+
+Who decides a result is settled when you set the goal:
+
+| The result has | Decided by | The agent can |
+|---|---|---|
+| a `check` | your function | record evidence. Your function has the last word |
+| no `check` | whoever set the goal | claim it with evidence, and wait for a yes or a no |
+
+The agent never decides its own results. If it could, it could call an easy version of
+the work done.
+
+### A function decides
+
+Register it with `@manager.goals.check`, under its own name or `name=`. It takes nothing,
+or the goal, and can be `async`:
+
+| It returns | For | Meaning |
+|---|---|---|
+| `True` or `False` | any result | met, or not |
+| a number | a result with a `target` | met at the target, and shown as progress ("1 of 2 so far") |
+| `None`, or it fails | any result | it can't tell, so nothing changes |
+
+The worker runs the checks before each of the goal's runs and after it, so an agent isn't
+woken for a goal that is already met. `await manager.goals.check_now(goal_id)` runs them now.
+A check is code, and code isn't saved: register it each time your program starts, in
+every process that runs the manager. A worker without it leaves the goal alone.
+
+### A person decides
+
+Someone who can't write a function can still judge the work. The agent claims a result
+and shows its evidence, and the goal waits for that person:
+
+```python
+await manager.goals.create(
+    "trip",
+    outcome="My Lisbon trip is planned",
+    created_by="ada",
+    results=["Three hotels under 120 euros, with prices", "A plan for each day"],
+)
+
+goal = await manager.goals.get("trip")
+print(goal.status.value, "|", goal.reason)
+for result in goal.left:
+    print(result.id, result.state.value, "|", result.evidence)
+```
+
+```text
+waiting | ada has to accept 2 of 2 results
+r1 claimed | Three hotels: Alma 98, Rua Nova 104, Casa Azul 115 euros.
+r2 claimed | A plan for three days.
+```
+
+To tell Ada that it waits for her, give the manager a function:
+[`on_attention`](/docs/core-concepts/background-agents#tell-your-app-when-a-person-is-needed).
+
+Ada accepts one and sends the other back with the reason. The agent wakes at once, with
+her words in front of it:
+
+```python
+await manager.goals.accept("trip", "r1", by="ada")
+await manager.goals.reject("trip", "r2", "Day 2 is too full", by="ada")
+```
+
+When it claims `r2` again, `accept("trip", by="ada")` accepts everything claimed, and the
+goal is met. While a goal waits for an answer, the agent isn't woken and spends nothing.
+
+`by` has to be the person the goal answers to; anyone else gets a `NotYourGoalError`.
+Leave it out and your own code is asking, which may do anything.
+
+<Warning>
+The name in `created_by` and `by` is taken as you give it. The runtime doesn't log
+people in: your app has to know who is calling before it passes a name on.
+</Warning>
+
+Ada can also [write to the agent](/docs/core-concepts/background-agents#send-the-agent-a-message)
+at any time: `await manager.send_message("No early flights", goal_id="trip", sender="ada")`. A
+message says something. It accepts and changes nothing.
+
+### The bar can't move by itself
+
+Only the person who set a goal, or your code, can change it:
+
+```python
+await manager.goals.change("trip", ends_at="2027-02-15", by="ada")
+```
+
+Results you leave as they were keep their progress, and what the goal said before stays in
+`goal.changes`. The agent has no tool for this. Stuck, it could lower the bar.
+
+## What the agent sees
+
+Each run starts with a [wake-up note](/docs/core-concepts/background-agents#runs-that-remember-the-one-before)
+and the goal as it stands. This is the second run of the first example:
+
+```text
+Wake-up note:
+- It is 2026-12-29 04:55 UTC. Your schedule started this run, due at 2026-12-29 04:55 UTC.
+- The last run completed at 2026-12-29 04:55 UTC. Its answer: Invited one more reviewer.
+
+Your goal: Two people have agreed to review the docs
+It ends at 2027-01-29 23:59 UTC, in 31 days.
+What has to be true:
+- r1: Two people said yes. NOT MET YET. 1 of 2 so far. A check decides it.
+What you recorded before, the latest last:
+- 2026-12-29 (r1): Invited ada@example.com
+Use note_progress for what you find or do: the next run sees what you recorded and little else. Say done=true only with evidence. You can't mark a result as met yourself.
+```
+
+In a goal's runs, and only there, the agent has three more tools:
+
+- `note_progress(text, result, value, done)` records what it found or did. With `done=true`
+  it claims the result.
+- `set_next_wakeup(when, why)` chooses when it is woken next.
+- `goal_status()` returns what is met, what waits for an answer, and what is left.
+
+The record carries the work from run to run, so the conversation doesn't have to: a goal's
+run starts from the last 12 messages, not from all of them. In a test with 240 wake-ups, an
+agent that kept its whole conversation sent about 102,000 tokens with each model call, and one
+with a window of 12 messages about 2,150 (characters divided by four).
+
+### The agent chooses when it wakes next
+
+"Ada answers on Thursday" is a reason to wake on Thursday, not every day until then. The
+agent asks with `set_next_wakeup("2d", "see whether Ada answered")`, and the run it wakes
+is told:
+
+```text
+You asked to be woken now: see whether Ada answered
+```
+
+A goal has one next wake-up. Asking again moves it. It is never sooner than the goal's
+`shortest_gap`, and never past its end date, so an agent that asks every time can't run in
+a tight loop. The regular check goes on as well, so an agent that forgets to ask can't fall
+asleep for good. `goal.next_wakeup` and `goal.wakeup_reason` show what it asked for.
+
+### Under a policy
+
+| Tools | Capability | Built-in profiles |
+|---|---|---|
+| `note_progress`, `goal_status`, `my_goals`, `stop_goal` | `goal.progress` | allowed in all three |
+| `set_next_wakeup` | `goal.wakeup.set` | allowed in all three |
+| `create_goal` | `goal.create` | `permissive-dev` allows it, `interactive-dev` asks, `strict-production` denies it until you add a rule |
+
+A [policy](/docs/core-concepts/policies) of your own that denies by default needs rules for
+the ones your agent uses.
+
+## Goals the agent sets
+
+Some work can't be finished in the conversation it starts in: "find me a venue this week,
+and tell me when you have three". Let the agent set a goal for it:
+
+```python
+await manager.register_agent("concierge", agent, creates_goals=True)
+
+await agent.run("Find me three venues for April by Friday", session_id="chat-1")
+
+for goal in await manager.goals.list():
+    print(goal.outcome, "| set by", goal.created_by, "| judged by", goal.judge, "| left:", [r.text for r in goal.left])
+```
+
+```text
+Three venues for April are listed | set by concierge | judged by developer | left: ['Three venues with prices']
+```
+
+The agent has three tools for this: `create_goal`, `my_goals`, which shows what is done and
+what is left, and `stop_goal`. It has them in a conversation, in a background task and
+while it works on another goal. It only sees and stops the goals it set in that same work.
+
+Nobody typed these goals in, so they have limits:
+
+- **It never judges its own goal.** A goal set while working on another one answers to
+  whoever judges that one. A goal set in a conversation answers to your code.
+- **It always has an end date**, never later than that of the goal it came from.
+- **It spends the budget of the goal it came from**, as well as its own.
+- **Only a few can be open**: five from one conversation or one task, or under one goal.
+  Asking for one that is open already gets that one.
+- **It ends with the goal it came from**, and [a stop](#stop-a-goal) reaches it too.
+- **It starts slowly.** A goal set during background work first wakes after five minutes.
+  One set in a conversation starts at once.
+
+To change the limits, give them:
+
+```python
+from omnicoreagent.background import AgentGoals
+
+await manager.register_agent(
+    "concierge", agent,
+    creates_goals=AgentGoals(at_most=3, longest="30d", budget=[{"meter": "model_cost_usd", "limit": 2.0}]),
+)
+```
+
+## Calls that were cut off
+
+If the process dies while a tool runs, nobody knows whether the call happened. A goal
+remembers it for as long as the goal lives, in `goal.lost`, and the agent can't just make the
+call again: it is [a repeat of a lost call](/docs/core-concepts/durable-runs#if-the-model-asks-for-a-lost-call-again).
+A person is asked once, and a no holds for the whole goal. Give the tool a
+[`check`](/docs/core-concepts/durable-runs#let-the-tool-answer) and nobody has to be asked.
+
+## Stop a goal
+
+```python
+goal = await manager.goals.stop("trip", by="ada", reason="Plans changed")
+print(goal.status.value, "|", goal.reason)
+```
+
+```text
+stopped | Stopped by ada: Plans changed
+```
+
+The person who set a goal can stop it, and your code can stop any goal. Every goal under
+it stops too. The stop is saved before anything is cancelled, so a crash or a restart
+can't bring the goal back. A run in progress is cancelled and makes no further tool call,
+whichever process it is in.
+
+A stop can't call back what already left. `goal.lost` names the calls that were cut off,
+so you know what to look into; a goal under it keeps its own.
+
+`await manager.goals.resume("trip", by="ada")` lets it go on, with the goals that its stop
+stopped. The agent can only stop [a goal it set itself](#goals-the-agent-sets), and it has
+no tool to resume one. To stop everything an agent does at once, see
+[Stop an agent](/docs/core-concepts/background-agents#stop-an-agent).
+
+## How a goal ends
+
+| Status | |
+|---|---|
+| `active` | The agent wakes on its schedule and works on what is left |
+| `waiting` | The agent claims everything that is left. The person who set it accepts or rejects |
+| `met` | Every result is met |
+| `expired` | The end date passed first. `goal.reason` says how much was met |
+| `stopped` | Somebody stopped it, the goal above it ended, or three runs in a row failed. `goal.reason` says which. Only `resume` brings it back |
+
+- A claim made before the end date still counts: a waiting goal doesn't expire.
+- A run that is in progress when a goal ends finishes by itself. One that hasn't started,
+  or that waits for a person, is cancelled.
+- A new `ends_at` opens an expired goal again. A goal that is met stays met: set a new one.
+
+When the goal's `budget` runs out, the run that needed more waits in
+[`awaiting_budget`](/docs/core-concepts/budgets) for a top-up, and the goal wakes nobody else
+meanwhile. `agent.budget_status(run_id)` shows the goal's budget with the scope `goal`.
+
+## Over HTTP
+
+[OmniServe](/docs/how-to-guides/omniserve) has the same goals, so a person can set one from your app:
+
+```bash
+curl -s -X POST localhost:8000/goals -H "Content-Type: application/json" -d '{
+  "goal_id": "trip", "created_by": "ada",
+  "outcome": "My Lisbon trip is planned",
+  "results": ["Three hotels under 120 euros, with prices", "A plan for each day"]
+}'
+
+curl -s localhost:8000/goals/trip
+curl -s -X POST localhost:8000/goals/trip/results/r1/accept \
+  -H "Content-Type: application/json" -d '{"by": "ada"}'
+curl -s -X POST localhost:8000/goals/trip/results/r2/reject \
+  -H "Content-Type: application/json" -d '{"by": "ada", "note": "Day 2 is too full"}'
+```
+
+A goal's JSON has `done` and `left`, the ids of its results, beside the results themselves.
+Every route is in the [route table](/docs/how-to-guides/omniserve#background).
+
+To use checks over HTTP, build the server in Python and give it your manager:
+`OmniServe(agent, background_manager=manager)`.
+
+## Good to know
+
+- A goal is one record in the [task store](/docs/core-concepts/background-agents#task-stores),
+  so it needs a durable one to outlive the process. Two workers can't overwrite each
+  other's progress: a save only succeeds over the version that was read.
+- Each goal has a background task, `goal.<goal_id>`. Its runs are ordinary background runs:
+  `manager.list_runs(task_id="goal.trip")`.
+- The record keeps the latest 50 notes and shows a run the latest 10. What has to last
+  longer belongs in a [workspace file](/docs/core-concepts/workspace-files).
+- Set `timeout_seconds` for an agent whose tools can hang.
+
+## Next
+
+<CardGroup cols={2}>
+  <Card title="Background agents" icon="clock" href="/docs/core-concepts/background-agents">
+    Schedules, retries, stores and runs that wait for a person.
+  </Card>
+  <Card title="Outcomes and training" icon="graduation-cap" href="/docs/how-to-guides/outcomes-and-training">
+    Record how well runs went, and learn from them.
+  </Card>
+</CardGroup>

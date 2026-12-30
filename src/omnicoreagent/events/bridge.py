@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from omnicoreagent.background.errors import TaskNotFoundError
+from omnicoreagent.background.errors import AgentStoppedError, TaskNotFoundError
 from omnicoreagent.background.manager import BackgroundAgentManager
 from omnicoreagent.background.models import BackgroundRun
 from omnicoreagent.events.models import (
@@ -67,8 +67,8 @@ class EventRunBridge:
                     query=query,
                     stream_entry_id=entry_id,
                 )
-            except (TaskNotFoundError, GovernanceError) as exc:
-                # Retrying an unknown/disabled task or a policy denial cannot
+            except (AgentStoppedError, TaskNotFoundError, GovernanceError) as exc:
+                # Retrying a stopped agent, an unknown/disabled task or a policy denial cannot
                 # succeed; route straight to the dead-letter stream.
                 raise PermanentEventError(str(exc)) from exc
 

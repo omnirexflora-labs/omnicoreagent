@@ -451,6 +451,56 @@ class BackgroundAgentSpec(StrictModel):
         return self
 
 
+class Notice(StrictModel):
+    """Something to tell the app (background/attention.py), saved before the
+    state it is about and deleted once it was told."""
+
+    key: str
+    agent_id: str
+    task_id: str
+    run_id: str | None = None
+    goal_id: str | None = None
+    # The state it is about: a status, or the reason a schedule stopped.
+    state: str
+    created_at: datetime = Field(default_factory=utc_now)
+    # Nobody may deliver it before this: whoever claims it moves it on.
+    due_at: datetime = Field(default_factory=utc_now)
+    tries: int = 0
+
+
+class Message(StrictModel):
+    """Words for whoever works on a task or a goal (background/messages.py)."""
+
+    message_id: str = Field(default_factory=lambda: f"msg_{uuid4().hex}")
+    task_id: str
+    text: str
+    # Who sent it, as your app says it.
+    sender: str | None = None
+    sent_at: datetime = Field(default_factory=utc_now)
+    # The run that has it, or is about to.
+    taken_by: str | None = None
+    # When that run's own record had it. Kept a while, to recognize a repeat.
+    read_at: datetime | None = None
+    # Whether the prompt-injection check has seen it.
+    checked: bool = False
+
+    @field_validator("text")
+    @classmethod
+    def _text(cls, value: str) -> str:
+        if not value or not value.strip():
+            raise ValueError("the message is empty")
+        return value
+
+
+class AgentStop(StrictModel):
+    """An agent whose background work somebody stopped. Kept apart from the
+    agent's spec, which every process that registers the agent writes again."""
+
+    agent_id: str
+    stopped_at: datetime = Field(default_factory=utc_now)
+    reason: str | None = None
+
+
 class BackgroundTaskSpec(StrictModel):
     task_id: str
     agent_id: str

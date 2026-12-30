@@ -37,6 +37,30 @@ class TaskStoreError(BackgroundAgentError):
     """Raised when task-store operations fail."""
 
 
+class AgentStoppedError(BackgroundAgentError):
+    """Raised when starting background work of an agent that was stopped."""
+
+
+class GoalNotFoundError(BackgroundAgentError):
+    """Raised when a goal cannot be found."""
+
+
+class GoalAlreadyExistsError(BackgroundAgentError):
+    """Raised when a goal with the same id exists."""
+
+
+class GoalClosedError(BackgroundAgentError):
+    """Raised when changing a goal that is over."""
+
+
+class NotYourGoalError(BackgroundAgentError, PermissionError):
+    """Raised when someone acts on a goal that answers to someone else."""
+
+
+class GoalConflictError(TaskStoreError):
+    """Raised when a goal changed since it was read, so a save would undo it."""
+
+
 class RunCancellationRequestedError(TaskStoreError):
     """Raised when a cancellation request wins a non-terminal transition race."""
 

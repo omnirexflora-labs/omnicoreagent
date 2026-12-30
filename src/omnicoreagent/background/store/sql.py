@@ -46,21 +46,31 @@ from omnicoreagent.background.errors import (
     TaskNotFoundError,
     TaskStoreError,
 )
+from omnicoreagent.background.goal_models import Goal, GoalStatus
 from omnicoreagent.background.models import (
     ACTIVE_RUN_STATUSES,
     TERMINAL_RUN_STATUSES,
+    AgentStop,
     BackgroundAgentSpec,
     BackgroundAttempt,
     BackgroundRun,
     BackgroundScheduleState,
     BackgroundTaskSpec,
+    Message,
+    Notice,
     OverlapPolicy,
     RunStatus,
     ScheduleType,
     build_occurrence_id,
     initial_schedule_due,
 )
-from omnicoreagent.background.store.base import AbstractTaskStore, ended_before
+from omnicoreagent.background.store.base import (
+    AbstractTaskStore,
+    ended_before,
+    goal_conflict,
+    claimed,
+    goal_to_save,
+)
 from omnicoreagent.core.sql_schema import create_tables
 
 T = TypeVar("T")
@@ -366,6 +376,231 @@ class SqlTaskStore(AbstractTaskStore):
         with self._connection() as connection:
             rows = connection.execute(agents.select().order_by(agents.c.created_at)).all()
         return [self._model(BackgroundAgentSpec, row) for row in rows]
+
+    # --- messages ---------------------------------------------------------
+
+    async def save_message(self, message: Message) -> bool:
+        return await self._call(self._save_message, message)
+
+    def _save_message(self, message: Message) -> bool:
+        from sqlalchemy.exc import IntegrityError
+
+        row = {
+            "message_id": message.message_id,
+            "task_id": message.task_id,
+            "taken_by": message.taken_by,
+            "sent_at": _naive(message.sent_at),
+            "read_at": None,
+            "data": message.model_dump_json(),
+        }
+        try:
+            with self._transaction() as connection:
+                connection.execute(self._tables.messages.insert().values(**row))
+        except IntegrityError:
+            return False
+        return True
+
+    async def list_messages(self, task_id: str | None = None) -> list[Message]:
+        return await self._call(self._list_messages, task_id)
+
+    def _list_messages(self, task_id: str | None) -> list[Message]:
+        messages = self._tables.messages
+        query = messages.select().where(messages.c.read_at.is_(None)).order_by(messages.c.sent_at)
+        if task_id is not None:
+            query = query.where(messages.c.task_id == task_id)
+        with self._connection() as connection:
+            rows = connection.execute(query).fetchall()
+        # The columns say who has it; the message is saved once and stays as sent.
+        return [
+            self._model(Message, row).model_copy(update={"taken_by": row.taken_by}) for row in rows
+        ]
+
+    async def take_message(self, message_id: str, run_id: str, taken_by: str | None) -> bool:
+        return await self._call(self._take_message, message_id, run_id, taken_by)
+
+    def _take_message(self, message_id: str, run_id: str, taken_by: str | None) -> bool:
+        messages = self._tables.messages
+        with self._transaction() as connection:
+            won = connection.execute(
+                messages.update()
+                .where(
+                    messages.c.message_id == message_id,
+                    messages.c.read_at.is_(None),
+                    messages.c.taken_by.is_(None) if taken_by is None else messages.c.taken_by == taken_by,
+                )
+                .values(taken_by=run_id)
+            )
+        return bool(won.rowcount)
+
+    async def mark_message_read(self, message_id: str) -> None:
+        await self._call(self._mark_message_read, message_id)
+
+    def _mark_message_read(self, message_id: str) -> None:
+        messages = self._tables.messages
+        with self._transaction() as connection:
+            connection.execute(
+                messages.update()
+                .where(messages.c.message_id == message_id)
+                .values(read_at=_naive(_now()))
+            )
+
+    async def delete_read_messages(self, before: datetime) -> None:
+        await self._call(self._delete_read_messages, before)
+
+    def _delete_read_messages(self, before: datetime) -> None:
+        messages = self._tables.messages
+        with self._transaction() as connection:
+            connection.execute(messages.delete().where(messages.c.read_at < _naive(before)))
+
+    # --- notices ----------------------------------------------------------
+
+    async def save_notice(self, notice: Notice) -> None:
+        await self._call(self._save_notice, notice)
+
+    @staticmethod
+    def _notice_row(notice: Notice) -> dict[str, Any]:
+        return {
+            "notice_key": notice.key,
+            "due_at": _naive(notice.due_at),
+            "tries": notice.tries,
+            "data": notice.model_dump_json(),
+        }
+
+    def _save_notice(self, notice: Notice) -> None:
+        from sqlalchemy.exc import IntegrityError
+
+        try:
+            with self._transaction() as connection:
+                connection.execute(self._tables.notices.insert().values(**self._notice_row(notice)))
+        except IntegrityError:
+            pass  # kept already
+
+    async def claim_notice(self) -> Notice | None:
+        return await self._call(self._claim_notice)
+
+    def _claim_notice(self) -> Notice | None:
+        notices = self._tables.notices
+        while True:
+            now = _now()
+            due = notices.select().where(notices.c.due_at <= _naive(now)).order_by(notices.c.due_at)
+            with self._connection() as connection:
+                row = connection.execute(due.limit(1)).first()
+            if row is None:
+                return None
+            before = self._model(Notice, row)
+            notice = claimed(before, now)
+            with self._transaction() as connection:
+                won = connection.execute(
+                    notices.update()
+                    .where(notices.c.notice_key == notice.key, notices.c.tries == before.tries)
+                    .values(**self._notice_row(notice))
+                )
+            if won.rowcount:
+                return notice
+            # Another worker claimed or deleted it first: look for the next.
+
+    async def delete_notice(self, key: str) -> None:
+        await self._call(self._delete_notice, key)
+
+    def _delete_notice(self, key: str) -> None:
+        notices = self._tables.notices
+        with self._transaction() as connection:
+            connection.execute(notices.delete().where(notices.c.notice_key == key))
+
+    # --- stopped agents ---------------------------------------------------
+
+    async def save_agent_stop(self, stop: AgentStop) -> None:
+        await self._call(self._save_agent_stop, stop)
+
+    def _save_agent_stop(self, stop: AgentStop) -> None:
+        stops = self._tables.agent_stops
+        with self._transaction() as connection:
+            connection.execute(stops.delete().where(stops.c.agent_id == stop.agent_id))
+            connection.execute(
+                stops.insert().values(agent_id=stop.agent_id, data=stop.model_dump_json())
+            )
+
+    async def get_agent_stop(self, agent_id: str) -> AgentStop | None:
+        return await self._call(self._get_agent_stop, agent_id)
+
+    def _get_agent_stop(self, agent_id: str) -> AgentStop | None:
+        stops = self._tables.agent_stops
+        with self._connection() as connection:
+            row = connection.execute(stops.select().where(stops.c.agent_id == agent_id)).first()
+        return self._model(AgentStop, row) if row else None
+
+    async def delete_agent_stop(self, agent_id: str) -> None:
+        await self._call(self._delete_agent_stop, agent_id)
+
+    def _delete_agent_stop(self, agent_id: str) -> None:
+        stops = self._tables.agent_stops
+        with self._transaction() as connection:
+            connection.execute(stops.delete().where(stops.c.agent_id == agent_id))
+
+    # --- goals ------------------------------------------------------------
+
+    async def save_goal(self, goal: Goal, expected_version: int | None) -> Goal:
+        return await self._call(self._save_goal, goal, expected_version)
+
+    def _save_goal(self, goal: Goal, expected_version: int | None) -> Goal:
+        from sqlalchemy.exc import IntegrityError
+
+        goals = self._tables.goals
+        saved = goal_to_save(goal, expected_version)
+        row = {
+            "goal_id": saved.goal_id,
+            "agent_id": saved.agent_id,
+            "status": saved.status.value,
+            "parent_goal_id": saved.parent_goal_id,
+            "created_at": _naive(saved.created_at),
+            "version": saved.version,
+            "data": saved.model_dump_json(),
+        }
+        try:
+            with self._transaction() as connection:
+                if expected_version is None:
+                    connection.execute(goals.insert().values(**row))
+                    return saved
+                updated = connection.execute(
+                    goals.update()
+                    .where(goals.c.goal_id == goal.goal_id, goals.c.version == expected_version)
+                    .values(**row)
+                )
+        except IntegrityError:
+            raise goal_conflict(goal, expected_version) from None
+        if updated.rowcount == 0:
+            raise goal_conflict(goal, expected_version)
+        return saved
+
+    async def get_goal(self, goal_id: str) -> Goal | None:
+        return await self._call(self._get_goal, goal_id)
+
+    def _get_goal(self, goal_id: str) -> Goal | None:
+        goals = self._tables.goals
+        with self._connection() as connection:
+            row = connection.execute(goals.select().where(goals.c.goal_id == goal_id)).first()
+        return self._model(Goal, row) if row else None
+
+    async def list_goals(
+        self,
+        agent_id: str | None = None,
+        statuses: set[GoalStatus] | None = None,
+        parent_goal_id: str | None = None,
+    ) -> list[Goal]:
+        return await self._call(self._list_goals, agent_id, statuses, parent_goal_id)
+
+    def _list_goals(self, agent_id, statuses, parent_goal_id) -> list[Goal]:
+        goals = self._tables.goals
+        statement = goals.select().order_by(goals.c.created_at)
+        if agent_id is not None:
+            statement = statement.where(goals.c.agent_id == agent_id)
+        if statuses is not None:
+            statement = statement.where(goals.c.status.in_([item.value for item in statuses]))
+        if parent_goal_id is not None:
+            statement = statement.where(goals.c.parent_goal_id == parent_goal_id)
+        with self._connection() as connection:
+            rows = connection.execute(statement).all()
+        return [self._model(Goal, row) for row in rows]
 
     # --- tasks ------------------------------------------------------------
 

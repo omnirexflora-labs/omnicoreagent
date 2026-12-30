@@ -1,11 +1,19 @@
 """Durable background execution for OmniCoreAgent."""
 
+from omnicoreagent.background.agent_goals import AgentGoals
+from omnicoreagent.background.attention import Attention, AttentionKind
 from omnicoreagent.background.errors import (
     AgentAlreadyRegisteredError,
     AgentNotFoundError,
+    AgentStoppedError,
     BackgroundAgentError,
+    GoalAlreadyExistsError,
+    GoalClosedError,
+    GoalConflictError,
+    GoalNotFoundError,
     InvalidScheduleError,
     InvalidTaskStoreError,
+    NotYourGoalError,
     RunCancellationRequestedError,
     RunCancelledError,
     RunExecutionError,
@@ -16,8 +24,11 @@ from omnicoreagent.background.errors import (
     TaskNotFoundError,
     TaskStoreError,
 )
+from omnicoreagent.background.messages import MessageState, SentMessage
+from omnicoreagent.background.goal_models import Goal, GoalNote, GoalResult, GoalStatus, ResultState
 from omnicoreagent.background.manager import BackgroundAgentManager
 from omnicoreagent.background.models import (
+    AgentStop,
     BackgroundAgentSpec,
     BackgroundAttempt,
     BackgroundRun,
@@ -44,7 +55,12 @@ from omnicoreagent.background.store import (
 __all__ = [
     "AbstractTaskStore",
     "AgentAlreadyRegisteredError",
+    "AgentGoals",
     "AgentNotFoundError",
+    "AgentStop",
+    "AgentStoppedError",
+    "Attention",
+    "AttentionKind",
     "BackgroundAgentError",
     "BackgroundAgentManager",
     "BackgroundAgentSpec",
@@ -52,12 +68,23 @@ __all__ = [
     "BackgroundRun",
     "BackgroundScheduleState",
     "BackgroundTaskSpec",
+    "Goal",
+    "GoalAlreadyExistsError",
+    "GoalClosedError",
+    "GoalConflictError",
+    "GoalNotFoundError",
+    "GoalNote",
+    "GoalResult",
+    "GoalStatus",
     "InMemoryTaskStore",
     "InvalidScheduleError",
     "InvalidTaskStoreError",
+    "MessageState",
     "MongoDbTaskStore",
+    "NotYourGoalError",
     "OverlapPolicy",
     "RedisTaskStore",
+    "ResultState",
     "RetryPolicy",
     "RunCancellationRequestedError",
     "RunCancelledError",
@@ -68,6 +95,7 @@ __all__ = [
     "RunTimeoutError",
     "ScheduleSpec",
     "SessionPolicy",
+    "SentMessage",
     "SqlTaskStore",
     "TaskAlreadyRegisteredError",
     "TaskNotFoundError",

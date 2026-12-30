@@ -40,7 +40,9 @@ from omnicoreagent.background.errors import (
     TaskNotFoundError,
     TaskStoreError,
 )
+from omnicoreagent.background.goal_models import Goal, GoalStatus
 from omnicoreagent.background.models import (
+    AgentStop,
     ACTIVE_RUN_STATUSES,
     TERMINAL_RUN_STATUSES,
     BackgroundAgentSpec,
@@ -48,13 +50,21 @@ from omnicoreagent.background.models import (
     BackgroundRun,
     BackgroundScheduleState,
     BackgroundTaskSpec,
+    Message,
+    Notice,
     OverlapPolicy,
     RunStatus,
     ScheduleType,
     build_occurrence_id,
     initial_schedule_due,
 )
-from omnicoreagent.background.store.base import AbstractTaskStore, ended_before
+from omnicoreagent.background.store.base import (
+    AbstractTaskStore,
+    ended_before,
+    goal_conflict,
+    claimed,
+    goal_to_save,
+)
 
 T = TypeVar("T")
 
@@ -206,6 +216,10 @@ class MongoDbTaskStore(AbstractTaskStore):
         await runs.create_index([("task_id", 1), ("occurrence_id", 1)])
         await runs.create_index([("lease_expires_at", 1)])
         await self._collection("tasks").create_index([("agent_id", 1)])
+        await self._collection("messages").create_index([("read_at", 1), ("task_id", 1)])
+        await self._collection("notices").create_index([("due_at", 1)])
+        await self._collection("goals").create_index([("status", 1)])
+        await self._collection("goals").create_index([("parent_goal_id", 1)])
         await self._collection("attempts").create_index(
             [("run_id", 1), ("attempt_number", 1)]
         )
@@ -252,6 +266,145 @@ class MongoDbTaskStore(AbstractTaskStore):
             async for document in agents.find().sort("created_at", 1)
         ]
         return self._sorted([agent for agent in found if agent is not None])
+
+    # --- messages ---------------------------------------------------------
+
+    async def save_message(self, message: Message) -> bool:
+        messages = await self._ready("messages")
+        saved = await messages.update_one(
+            {"_id": message.message_id},
+            {
+                "$setOnInsert": self._document(
+                    message,
+                    task_id=message.task_id,
+                    sent_at=_naive(message.sent_at),
+                    taken_by=message.taken_by,
+                    read_at=_naive(message.read_at),
+                )
+            },
+            upsert=True,
+        )
+        return saved.upserted_id is not None
+
+    async def list_messages(self, task_id: str | None = None) -> list[Message]:
+        messages = await self._ready("messages")
+        wanted = {"read_at": None, **({"task_id": task_id} if task_id is not None else {})}
+        return [
+            self._model(document, Message).model_copy(update={"taken_by": document["taken_by"]})
+            async for document in messages.find(wanted).sort("sent_at", 1)
+        ]
+
+    async def take_message(self, message_id: str, run_id: str, taken_by: str | None) -> bool:
+        messages = await self._ready("messages")
+        won = await messages.update_one(
+            {"_id": message_id, "read_at": None, "taken_by": taken_by}, {"$set": {"taken_by": run_id}}
+        )
+        return won.matched_count > 0
+
+    async def mark_message_read(self, message_id: str) -> None:
+        messages = await self._ready("messages")
+        await messages.update_one({"_id": message_id}, {"$set": {"read_at": _naive(_now())}})
+
+    async def delete_read_messages(self, before: datetime) -> None:
+        messages = await self._ready("messages")
+        await messages.delete_many({"read_at": {"$ne": None, "$lt": _naive(before)}})
+
+    # --- notices ----------------------------------------------------------
+
+    async def save_notice(self, notice: Notice) -> None:
+        notices = await self._ready("notices")
+        await notices.update_one(
+            {"_id": notice.key}, {"$setOnInsert": self._notice_document(notice)}, upsert=True
+        )
+
+    def _notice_document(self, notice: Notice) -> dict[str, Any]:
+        # What a claim asks for stands beside the data: inside it, no query
+        # can see it.
+        return self._document(notice, due_at=_naive(notice.due_at), tries=notice.tries)
+
+    async def claim_notice(self) -> Notice | None:
+        notices = await self._ready("notices")
+        while True:
+            now = _now()
+            document = await notices.find_one({"due_at": {"$lte": _naive(now)}}, sort=[("due_at", 1)])
+            if document is None:
+                return None
+            before = self._model(document, Notice)
+            notice = claimed(before, now)
+            won = await notices.update_one(
+                {"_id": notice.key, "tries": before.tries}, {"$set": self._notice_document(notice)}
+            )
+            if won.modified_count:
+                return notice
+            # Another worker claimed or deleted it first: look for the next.
+
+    async def delete_notice(self, key: str) -> None:
+        notices = await self._ready("notices")
+        await notices.delete_one({"_id": key})
+
+    # --- stopped agents ---------------------------------------------------
+
+    async def save_agent_stop(self, stop: AgentStop) -> None:
+        await self._put("agent_stops", stop.agent_id, self._document(stop))
+
+    async def get_agent_stop(self, agent_id: str) -> AgentStop | None:
+        stops = await self._ready("agent_stops")
+        return self._model(await stops.find_one({"_id": agent_id}), AgentStop)
+
+    async def delete_agent_stop(self, agent_id: str) -> None:
+        stops = await self._ready("agent_stops")
+        await stops.delete_one({"_id": agent_id})
+
+    # --- goals ------------------------------------------------------------
+
+    async def save_goal(self, goal: Goal, expected_version: int | None) -> Goal:
+        from pymongo.errors import DuplicateKeyError
+
+        goals = await self._ready("goals")
+        saved = goal_to_save(goal, expected_version)
+        document = self._document(
+            saved,
+            agent_id=saved.agent_id,
+            status=saved.status.value,
+            parent_goal_id=saved.parent_goal_id,
+            created_at=_naive(saved.created_at),
+            version=saved.version,
+        )
+        if expected_version is None:
+            try:
+                await goals.insert_one({"_id": saved.goal_id, **document})
+            except DuplicateKeyError:
+                raise goal_conflict(goal, expected_version) from None
+            return saved
+        result = await goals.update_one(
+            {"_id": goal.goal_id, "version": expected_version}, {"$set": document}
+        )
+        if result.matched_count == 0:
+            raise goal_conflict(goal, expected_version)
+        return saved
+
+    async def get_goal(self, goal_id: str) -> Goal | None:
+        goals = await self._ready("goals")
+        return self._model(await goals.find_one({"_id": goal_id}), Goal)
+
+    async def list_goals(
+        self,
+        agent_id: str | None = None,
+        statuses: set[GoalStatus] | None = None,
+        parent_goal_id: str | None = None,
+    ) -> list[Goal]:
+        goals = await self._ready("goals")
+        wanted: dict[str, Any] = {}
+        if agent_id is not None:
+            wanted["agent_id"] = agent_id
+        if statuses is not None:
+            wanted["status"] = {"$in": [item.value for item in statuses]}
+        if parent_goal_id is not None:
+            wanted["parent_goal_id"] = parent_goal_id
+        return [
+            self._model(document, Goal)
+            async for document in goals.find(wanted).sort("created_at", 1)
+        ]
 
     # --- tasks ------------------------------------------------------------
 

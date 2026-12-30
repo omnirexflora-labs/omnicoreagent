@@ -167,6 +167,11 @@ class RunTracker:
         # session of its own, but what it saves is its lead's to read.
         lead = current_run()
         self.artifact_session: str = lead.artifact_session if lead is not None else session_id
+        # Awaited before each tool call, a worker's too (core/work.py).
+        self.before_a_call = lead.before_a_call if lead is not None else None
+        # Messages sent to the work this run is part of (core/work.py). Its
+        # lead's alone: a worker would answer in its place.
+        self.messages: Any = None
         # This process's claim on the run; a recovered run gets a new owner.
         self.owner = f"owner_{uuid4().hex}"
         # The owner stored when this tracker loaded the record (a resume),
@@ -339,23 +344,10 @@ class RunTracker:
         self._version = stored["version"]
         return True
 
-    async def check_external(self) -> tuple[list[dict[str, Any]], bool]:
-        """At a step boundary: messages steered to this run, and whether it was
-        asked to stop. Delivered messages are marked so they arrive once."""
-        if not self.enabled:
-            return [], False
-        async with self._lock:
-            stored = await self.store.get_run_state(self.run_id)
-            if stored is None:
-                return [], False
-            if stored["version"] != self._version:
-                await self._merge_external()
-            delivered = await self._take_inbox()
-            return delivered, bool(self.record.get("interrupt_requested"))
-
     async def begin_step(self, number: int) -> tuple[list[dict[str, Any]], bool]:
-        """The step boundary: save the new step number, and answer what
-        ``check_external`` does (steered messages, whether to stop).
+        """The step boundary: save the new step number, and give the messages
+        that wait for this run and whether it was asked to stop. The caller adds
+        the messages to the conversation, then calls ``messages_delivered``.
 
         The boundary was a read of the record and then a save of the step. The
         save names the version it read, and one that finds another writer
@@ -364,32 +356,70 @@ class RunTracker:
         desk made three of them for nothing (2026-10-07). A run asked to stop
         keeps its step number: it never began this one.
         """
+        sent = await self._sent_to_it()
         if not self.enabled:
-            return [], False
+            await self._arrived(sent)
+            return sent, False
         async with self._lock:
             previous = self.record["step"]
             self.record["step"] = number
+            inbox = self.record.setdefault("inbox", [])
+            known = {message["id"] for message in inbox}
+            inbox += [{**message, "delivered": False} for message in sent if message["id"] not in known]
             await self._save()
+            # On this run's record now, so they are read once whatever happens.
+            await self._arrived(sent)
             if self.record.get("interrupt_requested"):
                 self.record["step"] = previous
                 return [], True
-            return await self._take_inbox(), False
+            return [dict(m) for m in self.record["inbox"] if not m.get("delivered")], False
 
-    async def _take_inbox(self) -> list[dict[str, Any]]:
-        """Mark the waiting steering messages delivered, so they arrive once.
-        The lock is held."""
-        waiting = [m for m in self.record.get("inbox", []) if not m.get("delivered")]
-        delivered = [dict(m) for m in waiting]
-        for message in waiting:
-            # The text now lives in the run's history (redacted as history
-            # is); the inbox keeps only a digest of it.
-            message["delivered"] = True
-            message["delivered_at"] = _now()
-            message["content_digest"] = arguments_digest(message.get("content"))
-            message["content"] = None
-        if waiting:
+    async def _sent_to_it(self) -> list[dict[str, Any]]:
+        if self.messages is None:
+            return []
+        try:
+            return await self.messages.take()
+        except Exception as exc:  # noqa: BLE001 - they stay for the next step.
+            logger.warning(f"Run {self.run_id} could not read its messages: {type(exc).__name__}: {exc}")
+            return []
+
+    async def _arrived(self, sent: list[dict[str, Any]]) -> None:
+        if not sent:
+            return
+        try:
+            await self.messages.arrived([message["id"] for message in sent])
+        except Exception as exc:  # noqa: BLE001 - the record has them, and the next look sees that.
+            logger.warning(f"Run {self.run_id} read messages it could not mark: {type(exc).__name__}: {exc}")
+
+    async def already_in_history(self, message_id: str) -> dict[str, Any] | None:
+        """A waiting message that the session's history holds: the process died
+        after it was written there and before the record said so. Only a run
+        that was picked up again can meet one."""
+        if self._loaded_owner is None:
+            return None
+        for message in await self.store.get_messages(self.record["session_id"]):
+            if (message.get("metadata") or {}).get("steer_id") == message_id:
+                return message
+        return None
+
+    async def messages_delivered(self, message_ids: list[str], step: int) -> None:
+        """Save that these messages are in the run's conversation, with the
+        messages themselves (``add_message``), so they arrive once.
+
+        They used to be marked before they were added. A process that died in
+        between left a run that said it had read them, and nobody had: 2 of 147
+        messages were lost in a test that killed it at random (2026-12-29)."""
+        async with self._lock:
+            self.record["step"] = step
+            for message in self.record.get("inbox", []):
+                if message["id"] in message_ids and not message.get("delivered"):
+                    # The text now lives in the run's history (redacted as
+                    # history is); the inbox keeps only a digest of it.
+                    message["delivered"] = True
+                    message["delivered_at"] = _now()
+                    message["content_digest"] = arguments_digest(message.get("content"))
+                    message["content"] = None
             await self._save()
-        return delivered
 
     def attach_trace(self, trace_id: str | None) -> None:
         """Name this segment's trace on the record before anything is saved,

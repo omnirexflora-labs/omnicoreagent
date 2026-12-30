@@ -14,14 +14,18 @@ from omnicoreagent.background.errors import (
     TaskNotFoundError,
     TaskStoreError,
 )
+from omnicoreagent.background.goal_models import Goal, GoalStatus
 from omnicoreagent.background.models import (
     ACTIVE_RUN_STATUSES,
     TERMINAL_RUN_STATUSES,
+    AgentStop,
     BackgroundAgentSpec,
     BackgroundAttempt,
     BackgroundRun,
     BackgroundScheduleState,
     BackgroundTaskSpec,
+    Message,
+    Notice,
     OverlapPolicy,
     RunStatus,
     ScheduleType,
@@ -29,7 +33,13 @@ from omnicoreagent.background.models import (
     initial_schedule_due,
     utc_now,
 )
-from omnicoreagent.background.store.base import AbstractTaskStore, ended_before
+from omnicoreagent.background.store.base import (
+    AbstractTaskStore,
+    ended_before,
+    goal_conflict,
+    claimed,
+    goal_to_save,
+)
 
 
 _ALLOWED_TRANSITIONS: dict[RunStatus, set[RunStatus]] = {
@@ -79,6 +89,10 @@ class InMemoryTaskStore(AbstractTaskStore):
         self._runs: dict[str, BackgroundRun] = {}
         self._attempts: dict[str, BackgroundAttempt] = {}
         self._cancel_requested: set[str] = set()
+        self._goals: dict[str, Goal] = {}
+        self._agent_stops: dict[str, AgentStop] = {}
+        self._notices: dict[str, Notice] = {}
+        self._messages: dict[str, Message] = {}
         self._closed = False
 
     async def initialize(self) -> None:
@@ -103,6 +117,101 @@ class InMemoryTaskStore(AbstractTaskStore):
     async def list_agents(self) -> list[BackgroundAgentSpec]:
         async with self._lock:
             return [_copy_model(agent) for agent in self._sorted(self._agents.values())]
+
+    async def save_message(self, message: Message) -> bool:
+        async with self._lock:
+            if message.message_id in self._messages:
+                return False
+            self._messages[message.message_id] = _copy_model(message)
+            return True
+
+    async def list_messages(self, task_id: str | None = None) -> list[Message]:
+        async with self._lock:
+            unread = [
+                _copy_model(message) for message in self._messages.values()
+                if message.read_at is None and task_id in (None, message.task_id)
+            ]
+        return sorted(unread, key=lambda message: message.sent_at)
+
+    async def take_message(self, message_id: str, run_id: str, taken_by: str | None) -> bool:
+        async with self._lock:
+            message = self._messages.get(message_id)
+            if message is None or message.read_at is not None or message.taken_by != taken_by:
+                return False
+            message.taken_by = run_id
+            return True
+
+    async def mark_message_read(self, message_id: str) -> None:
+        async with self._lock:
+            if message_id in self._messages:
+                self._messages[message_id].read_at = _now()
+
+    async def delete_read_messages(self, before: datetime) -> None:
+        async with self._lock:
+            self._messages = {
+                key: message for key, message in self._messages.items()
+                if message.read_at is None or message.read_at >= before
+            }
+
+    async def save_notice(self, notice: Notice) -> None:
+        async with self._lock:
+            self._notices.setdefault(notice.key, _copy_model(notice))
+
+    async def claim_notice(self) -> Notice | None:
+        async with self._lock:
+            now = _now()
+            due = [notice for notice in self._notices.values() if notice.due_at <= now]
+            if not due:
+                return None
+            notice = claimed(min(due, key=lambda item: item.due_at), now)
+            self._notices[notice.key] = notice
+            return _copy_model(notice)
+
+    async def delete_notice(self, key: str) -> None:
+        async with self._lock:
+            self._notices.pop(key, None)
+
+    async def save_agent_stop(self, stop: AgentStop) -> None:
+        async with self._lock:
+            self._agent_stops[stop.agent_id] = _copy_model(stop)
+
+    async def get_agent_stop(self, agent_id: str) -> AgentStop | None:
+        async with self._lock:
+            stop = self._agent_stops.get(agent_id)
+            return _copy_model(stop) if stop else None
+
+    async def delete_agent_stop(self, agent_id: str) -> None:
+        async with self._lock:
+            self._agent_stops.pop(agent_id, None)
+
+    async def save_goal(self, goal: Goal, expected_version: int | None) -> Goal:
+        async with self._lock:
+            current = self._goals.get(goal.goal_id)
+            if (current.version if current else None) != expected_version:
+                raise goal_conflict(goal, expected_version)
+            saved = goal_to_save(goal, expected_version)
+            self._goals[goal.goal_id] = saved
+            return _copy_model(saved)
+
+    async def get_goal(self, goal_id: str) -> Goal | None:
+        async with self._lock:
+            goal = self._goals.get(goal_id)
+            return _copy_model(goal) if goal else None
+
+    async def list_goals(
+        self,
+        agent_id: str | None = None,
+        statuses: set[GoalStatus] | None = None,
+        parent_goal_id: str | None = None,
+    ) -> list[Goal]:
+        async with self._lock:
+            return [
+                _copy_model(goal)
+                for goal in self._sorted(self._goals.values())
+                if (agent_id is None or goal.agent_id == agent_id)
+                and (statuses is None or goal.status in statuses)
+                and (parent_goal_id is None or goal.parent_goal_id == parent_goal_id)
+            ]
 
     async def save_task(self, spec: BackgroundTaskSpec) -> None:
         async with self._lock:

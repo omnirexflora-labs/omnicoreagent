@@ -64,12 +64,28 @@ class BetweenRuns:
         self.task_store = task_store
         self._checkpoint = checkpoint
 
-    async def prepare(self, run: BackgroundRun, agent: Any) -> tuple[WorkContext, str]:
-        """The work context and the wake-up note of a run about to start."""
+    async def prepare(
+        self,
+        run: BackgroundRun,
+        agent: Any,
+        *,
+        keep_refusals: bool = False,
+        last_known: list[dict[str, Any]] | None = None,
+    ) -> tuple[WorkContext, str]:
+        """The work context and the wake-up note of a run about to start.
+        ``last_known`` stands in when no earlier run has a record any more."""
         earlier = await self._earlier_runs(run)
-        left_open = await self._left_open(earlier, getattr(agent, "memory_router", None))
+        left_open = await self._left_open(
+            earlier, getattr(agent, "memory_router", None), keep_refusals
+        )
+        if left_open is None:
+            left_open = [dict(call) for call in last_known or []]
         await ask_the_checks(left_open, getattr(agent, "local_tools", None))
-        note = wake_up_note(run, earlier[0] if earlier else None, left_open)
+        note = wake_up_note(
+            run,
+            earlier[0] if earlier else None,
+            [call for call in left_open if not call.get("repeat_answer", {}).get("earlier_run")],
+        )
         # One that did not happen is no repeat of anything: the run may do it.
         carried = [call for call in left_open if call.pop("happened", None) is not False]
         return WorkContext(carried=carried), note
@@ -88,14 +104,16 @@ class BetweenRuns:
         ended.sort(key=lambda item: ensure_utc(item.finished_at or item.triggered_at), reverse=True)
         return ended
 
-    async def _left_open(self, earlier: list[BackgroundRun], store: Any) -> list[dict[str, Any]]:
+    async def _left_open(
+        self, earlier: list[BackgroundRun], store: Any, keep_refusals: bool
+    ) -> list[dict[str, Any]] | None:
         """Each run is handed what the one before left open and passes on what
         it does not settle, so the latest run with a record has it all."""
         for previous in earlier[:LOOK_BACK]:
             record = await self._checkpoint(previous)
             if record is not None:
-                return await unsettled_calls(record, store)
-        return []
+                return await unsettled_calls(record, store, keep_refusals=keep_refusals)
+        return None
 
 
 async def ask_the_checks(calls: list[dict[str, Any]], local_tools: Any) -> None:
@@ -109,6 +127,7 @@ async def ask_the_checks(calls: list[dict[str, Any]], local_tools: Any) -> None:
             getattr(tool, "check", None) is None
             or call.get("provider") != "local"
             or call.get("arguments") is None
+            or call.get("repeat_answer") is not None
         ):
             continue
         try:
@@ -151,6 +170,8 @@ def wake_up_note(
 
 
 def _why(run: BackgroundRun, now: datetime) -> str:
+    if run.metadata.get("woken_by_message"):
+        return "Someone sent you a message. It follows."
     if run.trigger_type == TriggerType.MANUAL:
         return "You were asked to run now."
     if run.trigger_type == TriggerType.EVENT:

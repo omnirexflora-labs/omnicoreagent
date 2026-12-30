@@ -178,7 +178,7 @@ class NativeToolCatalog:
             for key, binding in self.bindings.items()
             if not advanced
             or binding.name in ALWAYS_VISIBLE_TOOL_NAMES
-            or binding.provider == "subagent"
+            or binding.provider in {"subagent", "goal"}
         }
 
     def definitions(self) -> list[dict[str, Any]]:

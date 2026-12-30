@@ -21,6 +21,10 @@ class TaskStoreTables:
     schedules: Any
     runs: Any
     attempts: Any
+    goals: Any
+    agent_stops: Any
+    notices: Any
+    messages: Any
 
 
 def build_tables(prefix: str = "") -> TaskStoreTables:
@@ -112,6 +116,52 @@ def build_tables(prefix: str = "") -> TaskStoreTables:
         Index(named("background_attempts_run"), "run_id", "attempt_number"),
     )
 
+    # Its status names the goals a worker looks after; its version is what a
+    # save must match, so two workers never overwrite each other's progress.
+    goals = Table(
+        named("background_goals"),
+        metadata,
+        key("goal_id", primary_key=True),
+        key("agent_id", nullable=False),
+        key("status", nullable=False),
+        key("parent_goal_id"),
+        Column("created_at", DateTime),
+        Column("version", Integer, nullable=False),
+        Column("data", Text, nullable=False),
+        Index(named("background_goals_status"), "status"),
+        Index(named("background_goals_parent"), "parent_goal_id"),
+    )
+
+    agent_stops = Table(
+        named("background_agent_stops"),
+        metadata,
+        key("agent_id", primary_key=True),
+        Column("data", Text, nullable=False),
+    )
+
+    notices = Table(
+        named("background_notices"),
+        metadata,
+        key("notice_key", primary_key=True),
+        Column("due_at", DateTime, nullable=False),
+        Column("tries", Integer, nullable=False),
+        Column("data", Text, nullable=False),
+        Index(named("background_notices_due"), "due_at"),
+    )
+
+    messages = Table(
+        named("background_messages"),
+        metadata,
+        key("message_id", primary_key=True),
+        key("task_id", nullable=False),
+        key("taken_by"),
+        Column("sent_at", DateTime, nullable=False),
+        Column("read_at", DateTime),
+        Column("data", Text, nullable=False),
+        # What a run asks before each step, and a worker every second.
+        Index(named("background_messages_unread"), "read_at", "task_id"),
+    )
+
     return TaskStoreTables(
         metadata=metadata,
         agents=agents,
@@ -119,4 +169,8 @@ def build_tables(prefix: str = "") -> TaskStoreTables:
         schedules=schedules,
         runs=runs,
         attempts=attempts,
+        goals=goals,
+        agent_stops=agent_stops,
+        notices=notices,
+        messages=messages,
     )

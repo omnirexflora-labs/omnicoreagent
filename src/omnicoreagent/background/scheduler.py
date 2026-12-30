@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from omnicoreagent.background.attention import Attendant
 from omnicoreagent.background.event_log import BackgroundEventLog
 from omnicoreagent.background.models import (
     BackgroundRun,
@@ -15,6 +16,7 @@ from omnicoreagent.background.models import (
     utc_now,
 )
 from omnicoreagent.background.run_helpers import build_run
+from omnicoreagent.background.stops import stopped
 from omnicoreagent.background.store.base import AbstractTaskStore
 from omnicoreagent.governance.capabilities import background_run_authority_request
 from omnicoreagent.core.logging import logger
@@ -37,6 +39,8 @@ class BackgroundScheduleDispatcher:
         governance_engine=None,
         emit_run: Callable[..., Awaitable[None]] | None = None,
     ) -> None:
+        # Replaced by the manager, which knows the app's function.
+        self.attendant = Attendant(None, None)
         self.task_store = task_store
         self.event_log = event_log
         self.governance_engine = governance_engine
@@ -55,6 +59,14 @@ class BackgroundScheduleDispatcher:
         due_items = await self.task_store.get_due_schedules(now, limit=remaining)
         for task, state, occurrence_id in due_items:
             if remaining <= 0 or state.next_due_at is None:
+                continue
+            stop = await self.task_store.get_agent_stop(task.agent_id)
+            if stop is not None:
+                # Paused, not passed over: when the agent goes on, its misfire
+                # policy decides about the time it missed.
+                await self.task_store.set_schedule_paused(
+                    task.task_id, True, reason=stopped(stop)
+                )
                 continue
             trigger = TriggerType(task.schedule.type.value)
             occurrences, final_next_due_at = schedule_due_occurrences(
@@ -108,6 +120,7 @@ class BackgroundScheduleDispatcher:
                             " Register the task again with replace=True to bind it "
                             "to the current policy."
                         )
+                    await self.attendant.about_pause(task.agent_id, task.task_id, reason)
                     await self.task_store.set_schedule_paused(task.task_id, True, reason=reason)
                     logger.warning(f"Background task {task.task_id!r} schedule paused. {reason}")
                     raise

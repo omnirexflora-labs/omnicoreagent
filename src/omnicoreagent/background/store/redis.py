@@ -46,22 +46,32 @@ from omnicoreagent.background.errors import (
     TaskNotFoundError,
     TaskStoreError,
 )
+from omnicoreagent.background.goal_models import OPEN_GOAL_STATUSES, Goal, GoalStatus
 from omnicoreagent.background.models import (
     ACTIVE_RUN_STATUSES,
     TERMINAL_RUN_STATUSES,
     WAITING_RUN_STATUSES,
+    AgentStop,
     BackgroundAgentSpec,
     BackgroundAttempt,
     BackgroundRun,
     BackgroundScheduleState,
     BackgroundTaskSpec,
+    Message,
+    Notice,
     OverlapPolicy,
     RunStatus,
     ScheduleType,
     build_occurrence_id,
     initial_schedule_due,
 )
-from omnicoreagent.background.store.base import AbstractTaskStore, ended_before
+from omnicoreagent.background.store.base import (
+    AbstractTaskStore,
+    ended_before,
+    goal_conflict,
+    claimed,
+    goal_to_save,
+)
 
 T = TypeVar("T")
 
@@ -260,6 +270,173 @@ class RedisTaskStore(AbstractTaskStore):
             if found is not None:
                 agents.append(found)
         return self._sorted(agents)
+
+    # --- messages ---------------------------------------------------------
+
+    async def save_message(self, message: Message) -> bool:
+        key = self.key("message", message.message_id)
+
+        async def work(pipe):
+            if await pipe.exists(key):
+                pipe.multi()
+                return False
+            pipe.multi()
+            self._write(pipe, key, message)
+            # Two short lists, by when they were sent: every unread message, and
+            # those of one task, which each of its runs asks for before a step.
+            at = {message.message_id: message.sent_at.timestamp()}
+            pipe.zadd(self.key("unread"), at)
+            pipe.zadd(self.key("unread", message.task_id), at)
+            return True
+
+        return await self._transaction([key], work)
+
+    async def list_messages(self, task_id: str | None = None) -> list[Message]:
+        client = await self._connection()
+        unread = self.key("unread", task_id) if task_id is not None else self.key("unread")
+        found = [
+            await self._load(self.key("message", message_id), Message)
+            for message_id in await client.zrange(unread, 0, -1)
+        ]
+        return [message for message in found if message is not None and message.read_at is None]
+
+    async def _edit_message(self, message_id: str, edit: Callable[[Message], bool]) -> bool:
+        key = self.key("message", message_id)
+
+        async def work(pipe):
+            data = await pipe.hget(key, "data")
+            message = Message.model_validate_json(data) if data else None
+            changed = message is not None and edit(message)
+            pipe.multi()
+            if changed:
+                self._write(pipe, key, message)
+                if message.read_at is not None:
+                    pipe.zrem(self.key("unread"), message_id)
+                    pipe.zrem(self.key("unread", message.task_id), message_id)
+                    pipe.zadd(self.key("read"), {message_id: message.read_at.timestamp()})
+            return changed
+
+        return await self._transaction([key], work)
+
+    async def take_message(self, message_id: str, run_id: str, taken_by: str | None) -> bool:
+        def edit(message: Message) -> bool:
+            if message.read_at is not None or message.taken_by != taken_by:
+                return False
+            message.taken_by = run_id
+            return True
+
+        return await self._edit_message(message_id, edit)
+
+    async def mark_message_read(self, message_id: str) -> None:
+        def edit(message: Message) -> bool:
+            message.read_at = _now()
+            return True
+
+        await self._edit_message(message_id, edit)
+
+    async def delete_read_messages(self, before: datetime) -> None:
+        client = await self._connection()
+        old = await client.zrangebyscore(self.key("read"), "-inf", f"({before.timestamp()}")
+        for message_id in old:
+            async with client.pipeline(transaction=True) as pipe:
+                pipe.delete(self.key("message", message_id))
+                pipe.zrem(self.key("read"), message_id)
+                await pipe.execute()
+
+    # --- notices ----------------------------------------------------------
+
+    async def save_notice(self, notice: Notice) -> None:
+        client = await self._connection()
+        async with client.pipeline(transaction=True) as pipe:
+            pipe.hsetnx(self.key("notices"), notice.key, notice.model_dump_json())
+            pipe.zadd(self.key("notices_due"), {notice.key: notice.due_at.timestamp()}, nx=True)
+            await pipe.execute()
+
+    async def claim_notice(self) -> Notice | None:
+        due, kept = self.key("notices_due"), self.key("notices")
+
+        async def work(pipe):
+            now = _now()
+            first = await pipe.zrangebyscore(due, "-inf", now.timestamp(), start=0, num=1)
+            data = await pipe.hget(kept, first[0]) if first else None
+            pipe.multi()
+            if data is None:
+                return None
+            notice = claimed(Notice.model_validate_json(data), now)
+            pipe.hset(kept, notice.key, notice.model_dump_json())
+            pipe.zadd(due, {notice.key: notice.due_at.timestamp()})
+            return notice
+
+        return await self._transaction([due], work)
+
+    async def delete_notice(self, key: str) -> None:
+        client = await self._connection()
+        async with client.pipeline(transaction=True) as pipe:
+            pipe.zrem(self.key("notices_due"), key)
+            pipe.hdel(self.key("notices"), key)
+            await pipe.execute()
+
+    # --- stopped agents ---------------------------------------------------
+
+    async def save_agent_stop(self, stop: AgentStop) -> None:
+        client = await self._connection()
+        await client.hset(self.key("agent_stops"), stop.agent_id, stop.model_dump_json())
+
+    async def get_agent_stop(self, agent_id: str) -> AgentStop | None:
+        client = await self._connection()
+        data = await client.hget(self.key("agent_stops"), agent_id)
+        return AgentStop.model_validate_json(data) if data else None
+
+    async def delete_agent_stop(self, agent_id: str) -> None:
+        client = await self._connection()
+        await client.hdel(self.key("agent_stops"), agent_id)
+
+    # --- goals ------------------------------------------------------------
+
+    async def save_goal(self, goal: Goal, expected_version: int | None) -> Goal:
+        key = self.key("goal", goal.goal_id)
+
+        async def work(pipe):
+            data = await pipe.hget(key, "data")
+            current = Goal.model_validate_json(data) if data else None
+            if (current.version if current else None) != expected_version:
+                raise goal_conflict(goal, expected_version)
+            saved = goal_to_save(goal, expected_version)
+            pipe.multi()
+            self._write(pipe, key, saved)
+            pipe.sadd(self.key("goals"), saved.goal_id)
+            # The ones a worker looks after, read every few seconds: finished
+            # goals stay in the store and out of that read.
+            if saved.is_open:
+                pipe.sadd(self.key("open_goals"), saved.goal_id)
+            else:
+                pipe.srem(self.key("open_goals"), saved.goal_id)
+            return saved
+
+        return await self._transaction([key], work)
+
+    async def get_goal(self, goal_id: str) -> Goal | None:
+        return await self._load(self.key("goal", goal_id), Goal)
+
+    async def list_goals(
+        self,
+        agent_id: str | None = None,
+        statuses: set[GoalStatus] | None = None,
+        parent_goal_id: str | None = None,
+    ) -> list[Goal]:
+        client = await self._connection()
+        only_open = statuses is not None and statuses <= OPEN_GOAL_STATUSES
+        found = []
+        for goal_id in await client.smembers(self.key("open_goals" if only_open else "goals")):
+            goal = await self.get_goal(goal_id)
+            if (
+                goal is not None
+                and (agent_id is None or goal.agent_id == agent_id)
+                and (statuses is None or goal.status in statuses)
+                and (parent_goal_id is None or goal.parent_goal_id == parent_goal_id)
+            ):
+                found.append(goal)
+        return self._sorted(found)
 
     # --- tasks ------------------------------------------------------------
 

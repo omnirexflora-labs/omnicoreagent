@@ -3,18 +3,24 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from datetime import datetime
+from datetime import datetime, timedelta
 
+from omnicoreagent.background.errors import GoalConflictError
+from omnicoreagent.background.goal_models import Goal, GoalStatus
 from omnicoreagent.background.models import (
+    AgentStop,
     BackgroundAgentSpec,
     BackgroundAttempt,
     BackgroundRun,
     BackgroundScheduleState,
     BackgroundTaskSpec,
+    Message,
+    Notice,
     OverlapPolicy,
     RunStatus,
     TERMINAL_RUN_STATUSES,
     ensure_utc,
+    utc_now,
 )
 
 
@@ -59,6 +65,74 @@ class AbstractTaskStore(ABC):
         raise NotImplementedError(
             f"{type(self).__name__} cannot remove old runs: it has no delete_finished_runs"
         )
+
+    # Messages to whoever works on a task. Not abstract, as goals are not.
+
+    async def save_message(self, message: Message) -> bool:
+        """Keep a message. False when its id is known: it was sent before."""
+        raise NotImplementedError(f"{type(self).__name__} cannot keep messages")
+
+    async def list_messages(self, task_id: str | None = None) -> list[Message]:
+        """The messages that nobody has read, the oldest first."""
+        raise NotImplementedError(f"{type(self).__name__} cannot keep messages")
+
+    async def take_message(self, message_id: str, run_id: str, taken_by: str | None) -> bool:
+        """Put a message in a run's hands, if it is still in those of ``taken_by``."""
+        raise NotImplementedError(f"{type(self).__name__} cannot keep messages")
+
+    async def mark_message_read(self, message_id: str) -> None:
+        raise NotImplementedError(f"{type(self).__name__} cannot keep messages")
+
+    async def delete_read_messages(self, before: datetime) -> None:
+        raise NotImplementedError(f"{type(self).__name__} cannot keep messages")
+
+    # What the app is to be told. Not abstract, as goals are not.
+
+    async def save_notice(self, notice: Notice) -> None:
+        """Keep a notice; one with the same key stays as it is."""
+        raise NotImplementedError(f"{type(self).__name__} cannot keep notices")
+
+    async def claim_notice(self) -> Notice | None:
+        """The next notice that is due, for this caller only: it is not due
+        again until its claim ends (``claimed``)."""
+        return None
+
+    async def delete_notice(self, key: str) -> None:
+        raise NotImplementedError(f"{type(self).__name__} cannot keep notices")
+
+    # Agents whose background work was stopped. Not abstract, as goals are not.
+
+    async def save_agent_stop(self, stop: AgentStop) -> None:
+        raise NotImplementedError(f"{type(self).__name__} cannot keep a stop")
+
+    async def get_agent_stop(self, agent_id: str) -> AgentStop | None:
+        """The stop an agent is under, or None. A store from before stops has
+        none to give."""
+        return None
+
+    async def delete_agent_stop(self, agent_id: str) -> None:
+        raise NotImplementedError(f"{type(self).__name__} cannot keep a stop")
+
+    # Goals. Not abstract: a store written before they existed still runs
+    # tasks, and only refuses a goal.
+
+    async def save_goal(self, goal: Goal, expected_version: int | None) -> Goal:
+        """Save a goal if it is still at ``expected_version`` (None: only if it
+        is new), and return it as saved. ``GoalConflictError`` otherwise: two
+        workers never overwrite each other's progress."""
+        raise NotImplementedError(f"{type(self).__name__} cannot keep goals")
+
+    async def get_goal(self, goal_id: str) -> Goal | None:
+        raise NotImplementedError(f"{type(self).__name__} cannot keep goals")
+
+    async def list_goals(
+        self,
+        agent_id: str | None = None,
+        statuses: set[GoalStatus] | None = None,
+        parent_goal_id: str | None = None,
+    ) -> list[Goal]:
+        """Goals, the oldest first."""
+        raise NotImplementedError(f"{type(self).__name__} cannot keep goals")
 
     @abstractmethod
     async def list_tasks(
@@ -203,6 +277,30 @@ class AbstractTaskStore(ABC):
 
     @abstractmethod
     async def is_cancel_requested(self, run_id: str) -> bool: ...
+
+
+def goal_conflict(goal: Goal, expected_version: int | None) -> GoalConflictError:
+    if expected_version is None:
+        return GoalConflictError(f"Goal {goal.goal_id} already exists")
+    return GoalConflictError(f"Goal {goal.goal_id} changed since version {expected_version}")
+
+
+# How long one delivery of a notice has before it is due again, doubled with each
+# try and an hour at most.
+_NOTICE_CLAIM_SECONDS = 60
+
+
+def claimed(notice: Notice, now: datetime) -> Notice:
+    wait = min(_NOTICE_CLAIM_SECONDS * 2**notice.tries, 3600)
+    return notice.model_copy(
+        update={"due_at": now + timedelta(seconds=wait), "tries": notice.tries + 1}
+    )
+
+
+def goal_to_save(goal: Goal, expected_version: int | None) -> Goal:
+    return goal.model_copy(
+        update={"version": (expected_version or 0) + 1, "updated_at": utc_now()}, deep=True
+    )
 
 
 def ended_before(run: BackgroundRun, before: datetime) -> bool:

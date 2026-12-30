@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
+from functools import partial
 import inspect
 import json
 from datetime import datetime, timedelta, timezone
@@ -217,6 +219,9 @@ class OmniCoreAgent:
         self._cumulative_usage = None
 
         self.memory_router = memory_router
+        # Tools of a run that a person started, given its session id: a manager
+        # puts them here when the agent may set goals.
+        self._conversation_tools: Callable[[str], list[Any]] | None = None
         self.telemetry_store = telemetry_store
         self.telemetry_recorder = telemetry_recorder
         self.telemetry_stream = telemetry_stream
@@ -1031,6 +1036,13 @@ class OmniCoreAgent:
                 )
             # Taken whatever happens next, so a worker this run starts does not.
             work = take_work()
+            if work is not None:
+                run_tracker.before_a_call = work.before_a_call
+                run_tracker.messages = work.messages
+            run_tools = [] if work is None else work.tools
+            if work is None and self._conversation_tools is not None and current_run() is None:
+                # Not for a worker: its lead is the one with work of its own.
+                run_tools = self._conversation_tools(session_id)
             if _resume is None:
                 run_tracker.record["surface"] = surface
                 # The request is part of the run from its first save. If the
@@ -1041,11 +1053,15 @@ class OmniCoreAgent:
                     "content": self.privacy_filter.redact(query, boundary="memory"),
                     "at": datetime.now(timezone.utc).isoformat(),
                 }
-                if work is not None:
+                if work is not None and work.carried is not None:
                     # On the record from its first save, so a resume, and the
                     # run after this one, still know what was left open. A run
                     # started over keeps what its earlier attempt settled.
                     run_tracker.record.setdefault("carried", list(work.carried))
+                if work is not None and work.budgets:
+                    # Read back by whatever looks at the run later: a resume, a
+                    # top-up, its budget status.
+                    run_tracker.record["goal_budgets"] = work.budgets
             # Load the model client off the event loop before the heartbeat
             # starts: imported on the loop at a process's first call, it froze
             # it for seconds to minutes, the heartbeat stalled and a second
@@ -1123,7 +1139,10 @@ class OmniCoreAgent:
 
             # A spawned worker spends its lead's budgets (``WorkerBudgets``).
             run_budgets = getattr(self, "_lead_budgets", None) or self._build_run_budgets(
-                run_id=run_id, session_id=session_id, resumed=_resume
+                run_id=run_id,
+                session_id=session_id,
+                resumed=_resume,
+                goals=run_tracker.record.get("goal_budgets"),
             )
             if run_budgets is not None and (_resume is not None or retry_of is not None):
                 # What an earlier attempt of this run held and never committed.
@@ -1137,7 +1156,12 @@ class OmniCoreAgent:
                         resume=_resume,
                         llm_connection=self.llm_connection,
                         add_message_to_history=self._store_message_with_telemetry,
-                        message_history=self._get_messages_with_telemetry,
+                        message_history=(
+                            self._get_messages_with_telemetry
+                            if work is None or work.history_messages is None
+                            else partial(self._get_messages_with_telemetry, last=work.history_messages)
+                        ),
+                        **({"run_tools": run_tools} if run_tools else {}),
                         debug=self.debug,
                         telemetry_recorder=self.telemetry_recorder,
                         telemetry_run_header=self._telemetry_run_header(),
@@ -1506,7 +1530,11 @@ class OmniCoreAgent:
         record = await self._run_record(run_id)
         if record is None:
             raise LookupError(f"No run {run_id}")
-        budgets = self._build_run_budgets(run_id=run_id, session_id=record.get("session_id"))
+        budgets = self._build_run_budgets(
+            run_id=run_id,
+            session_id=record.get("session_id"),
+            goals=record.get("goal_budgets"),
+        )
         if budgets is None or not budgets.enabled:
             return []
         settled = record.get("budgets") or {}
@@ -2157,7 +2185,11 @@ class OmniCoreAgent:
         if record is None or record.get("status") in _ENDED_RUN_STATUSES:
             return record
         spent = None
-        budgets = self._build_run_budgets(run_id=run_id, session_id=record.get("session_id"))
+        budgets = self._build_run_budgets(
+            run_id=run_id,
+            session_id=record.get("session_id"),
+            goals=record.get("goal_budgets"),
+        )
         if budgets is not None:
             await budgets.release_stale()
             spent = await budgets.settle()
@@ -2514,13 +2546,18 @@ class OmniCoreAgent:
             )
 
     def _build_run_budgets(
-        self, *, run_id: str, session_id: str | None, resumed: dict | None = None
+        self,
+        *,
+        run_id: str,
+        session_id: str | None,
+        resumed: dict | None = None,
+        goals: list[dict] | None = None,
     ):
         """The budgets covering this run, or nothing when none are set."""
         engine = getattr(getattr(self, "agent", None), "governance_engine", None)
         policy = getattr(engine, "policy", None)
         budgets = getattr(policy, "budgets", None)
-        if budgets is None:
+        if budgets is None and not goals:
             return None
         refused = {
             (request["key"], request["meter"])
@@ -2535,6 +2572,7 @@ class OmniCoreAgent:
             agent_name=self.name,
             telemetry_recorder=self.telemetry_recorder,
             refused=refused,
+            goals=goals,
         )
 
     async def _run_summary(self, trace_id: str, *, whole_run: bool = True) -> Dict[str, Any]:
@@ -2746,9 +2784,10 @@ class OmniCoreAgent:
         self,
         session_id: str,
         agent_name: str | None = None,
+        last: int | None = None,
     ) -> list[dict[str, Any]]:
         if self.telemetry_recorder is None:
-            messages = await self._read_session_messages(session_id, agent_name)
+            messages = _latest(await self._read_session_messages(session_id, agent_name), last)
             await _keep_run_history(messages)
             return messages
         span = await self.telemetry_recorder.start_span(
@@ -2758,7 +2797,7 @@ class OmniCoreAgent:
             input={"session_id": session_id, "agent_name": agent_name},
         )
         try:
-            messages = await self._read_session_messages(session_id, agent_name)
+            messages = _latest(await self._read_session_messages(session_id, agent_name), last)
             await _keep_run_history(messages)
             message_digests = [stable_message_digest(message) for message in messages]
             await self.telemetry_recorder.emit_event(
@@ -3515,6 +3554,18 @@ def _model_settings(model_config: dict[str, Any]) -> dict[str, Any]:
             continue
         settings[key] = value
     return settings
+
+
+def _latest(messages: list[dict[str, Any]], last: int | None) -> list[dict[str, Any]]:
+    """The last ``last`` messages, from a request on: a history that opens with
+    a tool result, or with an answer to nothing, is refused by some models."""
+    if last is None or len(messages) <= last:
+        return messages
+    kept = messages[-last:]
+    for index, message in enumerate(kept):
+        if message.get("role") == "user":
+            return kept[index:]
+    return []
 
 
 async def _keep_run_history(messages: list[dict[str, Any]]) -> None:

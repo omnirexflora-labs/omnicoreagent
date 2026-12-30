@@ -88,6 +88,8 @@ class BudgetScope(str, Enum):
     SESSION = "session"
     AGENT = "agent"
     APPLICATION = "application"
+    # Not set in a policy: a goal brings its own limits (background/goals.py).
+    GOAL = "goal"
 
 
 class BudgetExhausted(Exception):
@@ -673,8 +675,11 @@ class RunBudgets:
         agent_name: str | None = None,
         telemetry_recorder: Any = None,
         refused: set[tuple[str, str]] | None = None,
+        goals: list[dict[str, Any]] | None = None,
     ) -> None:
         self.ledger = ledger
+        # The limits of the goals this run works on: ``(goal id, limits)``.
+        self.goal_limits = _goal_limits(goals)
         self.budgets = budgets
         self.telemetry_recorder = telemetry_recorder
         self.identities = {
@@ -699,7 +704,7 @@ class RunBudgets:
 
     @property
     def enabled(self) -> bool:
-        return bool(self.budgets) and self.ledger.enabled
+        return bool(self.budgets or self.goal_limits) and self.ledger.enabled
 
     def limits(self, meter: str) -> list[tuple[BudgetScope, str, Any]]:
         """Every (scope, key, limit) that governs this meter for this run."""
@@ -708,12 +713,18 @@ class RunBudgets:
         governing = []
         for scope in BudgetScope:
             identity = self.identities.get(scope)
-            if not identity:
+            if not identity or not self.budgets:
                 continue
             for limit in self.budgets.limits_for(scope.value):
                 if limit.meter != meter:
                     continue
                 governing.append((scope, budget_key(scope, identity, limit.window), limit))
+        for goal_id, limits in self.goal_limits:
+            governing += [
+                (BudgetScope.GOAL, budget_key(BudgetScope.GOAL, goal_id, limit.window), limit)
+                for limit in limits
+                if limit.meter == meter
+            ]
         return governing
 
     async def charge(self, meter: str, amount: float) -> None:
@@ -1189,6 +1200,16 @@ class RunBudgets:
             await self.telemetry_recorder.emit_event(event, metadata=metadata)
         except Exception:  # a budget is not worth failing a run over telemetry
             logger.debug(f"Could not record {event}")
+
+
+def _goal_limits(goals: list[dict[str, Any]] | None) -> list[tuple[str, list[Any]]]:
+    from omnicoreagent.governance.models import BudgetLimit
+
+    # The goal itself last: where one number per scope is kept, it is that one.
+    return [
+        (item["goal_id"], [BudgetLimit(**limit) for limit in item["limits"]])
+        for item in reversed(goals or [])
+    ]
 
 
 class WorkerBudgets:

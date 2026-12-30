@@ -1,0 +1,250 @@
+"""Your app is told when a person is needed, and a crash loses none of it.
+
+Building a small persistent agent on 0.8.2 (2026-12-29), the news that a run was
+waiting was on the telemetry stream, and the app had to write its own listener.
+Nobody was told of a budget that ran out or of a schedule that stopped.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from omnicoreagent.background import (
+    AttentionKind,
+    BackgroundAgentManager,
+    GoalStatus,
+    RunStatus,
+)
+from omnicoreagent.background import attention as attention_module
+from omnicoreagent.background.models import Notice
+from omnicoreagent.governance import PolicyEffect, PolicyRule, build_default_policy
+from test_goals import _agent, _look_often, _until, note  # noqa: F401
+from test_pause_after_failures import EVERY_SECOND, Broken
+from test_uncertain_repeat_asks import call
+from omnicoreagent.core.tools.local_tools_registry import ToolRegistry
+
+
+@pytest.fixture(autouse=True)
+def _deliver_often(monkeypatch):
+    monkeypatch.setattr(attention_module, "LOOK_EVERY_SECONDS", 0.05)
+
+
+async def _setup(*turns, tell, store="in_memory", start=True, **config):
+    agent = await _agent(*turns, **config)
+    manager = BackgroundAgentManager(task_store=store, on_attention=tell)
+    await manager.register_agent("steward", agent, replace=True)
+    if start:
+        await manager.start()
+    return agent, manager
+
+
+async def _told(items, count=1, seconds=8):
+    for _ in range(int(seconds / 0.05)):
+        if len(items) >= count:
+            await asyncio.sleep(0.3)  # and no more than that
+            assert len(items) == count, items
+            return items
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"told {items}")
+
+
+def _pays(**governance):
+    tools = ToolRegistry()
+
+    @tools.register_tool("pay", description="Pays.")
+    def pay(order_id: str, amount: float) -> dict:
+        return {}
+
+    policy = build_default_policy("permissive-dev")
+    policy.rules.ask.insert(0, PolicyRule(rule_id="ask", effect=PolicyEffect.ASK, target={"tool_name": "pay"}, capability="tool.local.call"))
+    return {"tools": tools, "governance_config": {"enabled": True, "policy": policy}}
+
+
+@pytest.mark.asyncio
+async def test_an_approval_is_told_with_what_an_app_needs_to_answer_it():
+    items = []
+
+    async def tell(item):
+        items.append(item)
+
+    agent, manager = await _setup([call("p1")], "paid", tell=tell, **_pays())
+    try:
+        await manager.goals.create("g", outcome="The order is paid", created_by="ada")
+        (item,) = await _told(items)
+        assert (item.kind, item.goal_id, item.person) == (AttentionKind.APPROVAL, "g", "ada")
+        assert item.question.startswith("May steward do this? pay {")
+        (approval,) = item.approvals
+        await agent.resolve_approval(item.run_id, approval["approval_id"], decision="approve", approver="ada")
+        await manager.resume_run(item.run_id)
+        await _until(manager, "g", runs=1)
+        run = await manager.task_store.get_run(item.run_id)
+        assert run.status == RunStatus.COMPLETED
+        assert await manager.task_store.claim_notice() is None, "nothing is left to tell"
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_goal_to_accept_and_a_goal_that_is_over_are_told():
+    items = []
+    # A plain function is fine too.
+    _, manager = await _setup(note("Alma, Rua Nova", done=True), "ready", tell=items.append)
+    try:
+        await manager.goals.create("g", outcome="Hotels are listed", created_by="ada")
+        (claim,) = await _told(items)
+        assert claim.kind == AttentionKind.ACCEPT and claim.person == "ada"
+        assert "Is this done? Hotels are listed." in claim.question and "Alma, Rua Nova" in claim.question
+        await manager.goals.accept("g", by="ada")
+        _, over = await _told(items, 2)
+        assert over.kind == AttentionKind.GOAL_OVER and over.question == 'The goal "Hotels are listed" is met'
+        assert claim.id != over.id
+        # A stop is no news to whoever asked for it.
+        await manager.goals.create("h", outcome="x")
+        await manager.goals.stop("h")
+        await _told(items, 2)
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_budget_that_ran_out_is_told():
+    items = []
+    _, manager = await _setup(note("one"), note("two", "n2"), "done", tell=items.append)
+    try:
+        await manager.goals.create("g", outcome="x", budget=[{"meter": "model_calls", "limit": 1}])
+        (item,) = await _told(items)
+        assert item.kind == AttentionKind.BUDGET and "ran out of budget" in item.question, item
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_schedule_and_a_goal_that_stopped_for_failures_are_told():
+    items = []
+    agent, manager = await _setup(tell=items.append)
+    agent.llm_connection = Broken()
+    try:
+        await manager.register_task(
+            task_id="t", agent_id="steward", query="q", schedule=EVERY_SECOND, pause_after_failures=1
+        )
+        (item,) = await _told(items)
+        assert (item.kind, item.task_id) == (AttentionKind.PAUSED, "t")
+        assert "Task t is paused. 1 run in a row failed." in item.question
+        await manager.goals.create("g", outcome="x", pause_after_failures=1)
+        _, goal = await _told(items, 2)
+        assert goal.kind == AttentionKind.GOAL_OVER and "ended without being met. 1 run in a row" in goal.question
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_function_that_fails_is_called_again(monkeypatch):
+    from omnicoreagent.background.store import base
+
+    monkeypatch.setattr(base, "_NOTICE_CLAIM_SECONDS", 0.2)
+    tries = []
+
+    async def tell(item):
+        tries.append(item.id)
+        if len(tries) < 3:
+            raise ConnectionError("the chat is down")
+
+    _, manager = await _setup(note("x", done=True), "ready", tell=tell)
+    try:
+        await manager.goals.create("g", outcome="x")
+        await _told(tries, 3)
+        assert len(set(tries)) == 1, "the same id each time, so a repeat can be left out"
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_function_that_hangs_holds_up_no_agent():
+    async def tell(item):
+        await asyncio.sleep(60)
+
+    _, manager = await _setup(note("x", done=True), "ready", "other work", tell=tell)
+    try:
+        await manager.goals.create("g", outcome="x")
+        await _until(manager, "g", GoalStatus.WAITING)
+        await manager.goals.create("h", outcome="y")
+        await _until(manager, "h", runs=1)
+    finally:
+        await asyncio.wait_for(manager.shutdown(), 5)
+
+
+@pytest.mark.asyncio
+async def test_a_long_run_does_not_hold_up_the_news():
+    items, tools, busy = [], ToolRegistry(), asyncio.Event()
+
+    @tools.register_tool("work", description="Works.")
+    async def work(n: int) -> dict:
+        busy.set()
+        await asyncio.sleep(3)
+        return {}
+
+    _, manager = await _setup([call("w", tool="work", n=1)], "done", tell=items.append, tools=tools)
+    try:
+        await manager.goals.create("long", outcome="x")
+        await asyncio.wait_for(busy.wait(), 5)
+        await manager.task_store.save_goal(
+            (await manager.goals.get("long")).model_copy(update={"goal_id": "g", "version": 0}), None
+        )
+        await manager.goals.accept("g", "r1")
+        await _told(items, seconds=2)
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_what_a_dead_process_did_not_tell_is_told_by_the_next(tmp_path):
+    store = {"backend": "sql", "url": f"sqlite:///{tmp_path}/tasks.db"}
+    # Not started: it saves the news and never delivers it, as one that died.
+    _, first = await _setup(tell=lambda item: None, store=store, start=False)
+    await first.goals.create("g", outcome="x")
+    await first.goals.accept("g", "r1")
+    # Died before the state was saved: about nothing, and dropped in the end.
+    ghost = Notice(
+        key="goal:g:expired:9", agent_id="steward", task_id="goal.g", goal_id="g", state="expired",
+        created_at=datetime.now(timezone.utc) - timedelta(minutes=5),
+    )
+    await first.task_store.save_notice(ghost)
+    await first.shutdown()
+
+    items = []
+    _, second = await _setup(tell=items.append, store=store)
+    try:
+        (item,) = await _told(items)
+        assert item.question == 'The goal "x" is met'
+        store_ = second.task_store
+        assert await store_.claim_notice() is None
+        with_ghost = [n async for n in _notices(store_)]
+        assert with_ghost == []
+    finally:
+        await second.shutdown()
+
+
+async def _notices(store):
+    from sqlalchemy import select
+
+    backend = getattr(store, "_store", store)
+    table = backend._tables.notices
+    with backend._connection() as connection:
+        for row in connection.execute(select(table.c.notice_key)):
+            yield row[0]
+
+
+@pytest.mark.asyncio
+async def test_without_a_function_nothing_is_kept():
+    _, manager = await _setup(note("x", done=True), "ready", tell=None)
+    try:
+        await manager.goals.create("g", outcome="x")
+        await _until(manager, "g", GoalStatus.WAITING)
+        assert await manager.task_store.claim_notice() is None
+    finally:
+        await manager.shutdown()
+    with pytest.raises(TypeError, match="on_attention"):
+        BackgroundAgentManager(task_store="in_memory", on_attention="tell")

@@ -8,10 +8,14 @@ from uuid import uuid4
 import pytest
 
 from omnicoreagent.background import (
+    AgentStop,
     BackgroundAgentSpec,
     BackgroundAttempt,
     BackgroundRun,
     BackgroundTaskSpec,
+    Goal,
+    GoalConflictError,
+    GoalStatus,
     InMemoryTaskStore,
     MongoDbTaskStore,
     OverlapPolicy,
@@ -25,6 +29,8 @@ from omnicoreagent.background import (
 )
 from omnicoreagent.background.models import (
     AttemptStatus,
+    Message,
+    Notice,
     ScheduleType,
     TriggerType,
     build_occurrence_id,
@@ -702,6 +708,134 @@ async def test_task_store_contract_removes_only_old_runs_that_ended(store_kind, 
         assert await store.delete_finished_runs(now - timedelta(days=30)) == 0
     finally:
         await store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("store_kind", SHARED_CONTRACT_BACKENDS)
+async def test_task_store_contract_messages(store_kind, tmp_path):
+    """A message is kept once, taken by one run at a time, and gone from the
+    unread ones as soon as it is read."""
+    store = await create_store(store_kind, tmp_path)
+    try:
+        now = datetime.now(timezone.utc)
+        for number, task_id in enumerate(("a", "b", "a")):
+            message = Message(message_id=f"m{number}", task_id=task_id, text="hi", sender="ada",
+                              sent_at=now + timedelta(seconds=number))
+            assert await store.save_message(message)
+        assert not await store.save_message(Message(message_id="m0", task_id="a", text="again"))
+        assert [item.message_id for item in await store.list_messages()] == ["m0", "m1", "m2"]
+        mine = await store.list_messages("a")
+        assert [(item.message_id, item.text, item.taken_by) for item in mine] == [("m0", "hi", None), ("m2", "hi", None)]
+
+        took = await asyncio.gather(*(store.take_message("m0", f"run{n}", None) for n in range(5)))
+        assert sum(took) == 1
+        winner = f"run{took.index(True)}"
+        assert (await store.list_messages("a"))[0].taken_by == winner
+        assert not await store.take_message("m0", "late", None)
+        assert await store.take_message("m0", "next", winner), "the run that had it died"
+
+        await store.mark_message_read("m0")
+        assert [item.message_id for item in await store.list_messages("a")] == ["m2"]
+        assert not await store.take_message("m0", "again", "next")
+        assert not await store.save_message(Message(message_id="m0", task_id="a", text="x")), "still known"
+        await store.delete_read_messages(datetime.now(timezone.utc) + timedelta(seconds=5))
+        assert await store.save_message(Message(message_id="m0", task_id="a", text="x")), "forgotten"
+        assert len(await store.list_messages()) == 3
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("store_kind", SHARED_CONTRACT_BACKENDS)
+async def test_task_store_contract_notices(store_kind, tmp_path):
+    """Each notice goes to one caller at a time, the oldest first, and is due
+    again later unless it was deleted."""
+    store = await create_store(store_kind, tmp_path)
+    try:
+        now = datetime.now(timezone.utc)
+        for number in range(6):
+            await store.save_notice(
+                Notice(key=f"n{number}", agent_id="agent", task_id="task", state="met",
+                       due_at=now - timedelta(seconds=60 - number))
+            )
+        await store.save_notice(Notice(key="n0", agent_id="agent", task_id="task", state="again"))
+        first = await store.claim_notice()
+        assert (first.key, first.state, first.tries) == ("n0", "met", 1)
+        assert first.due_at > now + timedelta(seconds=50)
+        claims = await asyncio.gather(*(store.claim_notice() for _ in range(9)))
+        assert sorted(item.key for item in claims if item) == ["n1", "n2", "n3", "n4", "n5"]
+        await store.delete_notice("n1")
+        await store.delete_notice("n1")
+        assert await store.claim_notice() is None
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("store_kind", SHARED_CONTRACT_BACKENDS)
+async def test_task_store_contract_agent_stops(store_kind, tmp_path):
+    """The stop of an agent outlives the agent being registered again."""
+    store = await create_store(store_kind, tmp_path)
+    try:
+        assert await store.get_agent_stop("agent") is None
+        stop = AgentStop(agent_id="agent", reason="first")
+        await store.save_agent_stop(stop)
+        await store.save_agent_stop(stop.model_copy(update={"reason": "again"}))
+        await store.save_agent(agent_spec())
+        assert (await store.get_agent_stop("agent")).reason == "again"
+        assert await store.get_agent_stop("other") is None
+        await store.delete_agent_stop("agent")
+        await store.delete_agent_stop("agent")
+        assert await store.get_agent_stop("agent") is None
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("store_kind", SHARED_CONTRACT_BACKENDS)
+async def test_task_store_contract_goals(store_kind, tmp_path):
+    """A goal is saved whole, only over the version that was read, and found
+    by agent, by status and by the goal above it."""
+    store = await create_store(store_kind, tmp_path)
+    try:
+        first = await store.save_goal(
+            Goal(goal_id="one", agent_id="agent", outcome="x", results=[{"text": "a"}]), None
+        )
+        await store.save_goal(
+            Goal(goal_id="two", agent_id="other", outcome="y", parent_goal_id="one"), None
+        )
+        assert first.version == 1
+        assert await store.get_goal("one") == first
+        assert await store.get_goal("none") is None
+        with pytest.raises(GoalConflictError, match="already exists"):
+            await store.save_goal(Goal(goal_id="one", agent_id="agent", outcome="z"), None)
+
+        met = first.model_copy(update={"status": GoalStatus.MET})
+        saved = await store.save_goal(met, 1)
+        assert (saved.version, saved.status) == (2, GoalStatus.MET)
+        with pytest.raises(GoalConflictError, match="changed since version 1"):
+            await store.save_goal(first, 1)
+
+        async def ids(**asked):
+            return [goal.goal_id for goal in await store.list_goals(**asked)]
+
+        assert await ids() == ["one", "two"]
+        assert await ids(agent_id="other") == ["two"]
+        assert await ids(parent_goal_id="one") == ["two"]
+        assert await ids(statuses={GoalStatus.MET}) == ["one"]
+        assert await ids(statuses={GoalStatus.ACTIVE, GoalStatus.WAITING}) == ["two"]
+
+        # Two workers from one version: one wins.
+        results = await asyncio.gather(
+            *(store.save_goal(saved, 2) for _ in range(5)), return_exceptions=True
+        )
+        assert sum(isinstance(item, Goal) for item in results) == 1
+        # A closed goal that opens again is looked after again.
+        again = (await store.get_goal("one")).model_copy(update={"status": GoalStatus.ACTIVE})
+        await store.save_goal(again, 3)
+        assert await ids(statuses={GoalStatus.ACTIVE}) == ["one", "two"]
+    finally:
+        await close_store(store)
 
 
 @pytest.mark.asyncio
