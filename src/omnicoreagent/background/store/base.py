@@ -13,6 +13,8 @@ from omnicoreagent.background.models import (
     BackgroundTaskSpec,
     OverlapPolicy,
     RunStatus,
+    TERMINAL_RUN_STATUSES,
+    ensure_utc,
 )
 
 
@@ -48,6 +50,15 @@ class AbstractTaskStore(ABC):
 
     @abstractmethod
     async def delete_runs_for_task(self, task_id: str) -> None: ...
+
+    async def delete_finished_runs(self, before: datetime) -> int:
+        """Remove the runs that ended before ``before``, with their attempts,
+        and return how many. A run that is queued, running or waiting is never
+        removed. Not abstract: a store written before this existed still
+        works, and is only never cleaned."""
+        raise NotImplementedError(
+            f"{type(self).__name__} cannot remove old runs: it has no delete_finished_runs"
+        )
 
     @abstractmethod
     async def list_tasks(
@@ -192,3 +203,11 @@ class AbstractTaskStore(ABC):
 
     @abstractmethod
     async def is_cancel_requested(self, run_id: str) -> bool: ...
+
+
+def ended_before(run: BackgroundRun, before: datetime) -> bool:
+    """Whether a run is over, and was by then."""
+    if run.status not in TERMINAL_RUN_STATUSES:
+        return False
+    ended = run.finished_at or run.queued_at or run.triggered_at
+    return ensure_utc(ended) < ensure_utc(before)

@@ -6,6 +6,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+import time
 import uuid
 
 from omnicoreagent.core.budgets import (
@@ -118,6 +119,10 @@ _ENDED_RUN_STATUSES = frozenset({"completed", "failed", "cancelled", "timeout", 
 # without its history.
 STORE_READ_RETRY_DELAYS = (0.5, 1.5)
 
+# How often a running agent applies its retention windows again.
+RETENTION_EVERY_SECONDS = 24 * 60 * 60.0
+
+
 class OmniCoreAgent:
     """
     Public facade for the OmniCoreAgent runtime.
@@ -214,10 +219,11 @@ class OmniCoreAgent:
         self.telemetry_store = telemetry_store
         self.telemetry_recorder = telemetry_recorder
         self.telemetry_stream = telemetry_stream
-        self._telemetry_retention_started = False
+        # When each window is applied next (monotonic seconds).
+        self._telemetry_retention_next = 0.0
         self._telemetry_retention_last: dict[str, Any] | None = None
         self._telemetry_retention_automatic_runs = 0
-        self._run_retention_started = False
+        self._run_retention_next = 0.0
         # Runs this process is executing now: the orphan sweep never claims
         # one of its own, whatever its heartbeat says.
         self._active_run_ids: set[str] = set()
@@ -859,14 +865,17 @@ class OmniCoreAgent:
     ) -> Dict[str, Any]:
         """``run``, once the session is this run's."""
         self._ensure_telemetry()
-        if not self._telemetry_retention_started:
-            # The configured retention window applies once per agent, before
-            # its first trace, so disk use stays bounded without a manual call.
-            self._telemetry_retention_started = True
+        now = time.monotonic()
+        if now >= self._telemetry_retention_next:
+            # The configured retention window applies before the agent's first
+            # trace and once a day after that, so disk use stays bounded
+            # without a manual call. It was applied once per agent: a server
+            # up for months kept everything since it started (2026-12-29).
+            self._telemetry_retention_next = now + RETENTION_EVERY_SECONDS
             await self._apply_telemetry_retention(trigger="automatic")
-        if not self._run_retention_started:
-            # Finished run records past their window go the same way, once.
-            self._run_retention_started = True
+        if now >= self._run_retention_next:
+            # Finished run records past their window go the same way.
+            self._run_retention_next = now + RETENTION_EVERY_SECONDS
             await self._apply_run_retention(trigger="automatic")
 
         # An ID this agent just made has no record to find: no read to know it.

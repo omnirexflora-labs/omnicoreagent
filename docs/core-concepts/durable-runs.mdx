@@ -895,7 +895,8 @@ agent = OmniCoreAgent(
 
 Finished run records are pruned that many days after they **started**; active,
 waiting, and interrupted runs are never pruned. Cleanup runs automatically at
-first run (and first trace read), or on demand:
+an agent's first run and once a day after that (and at the first trace read),
+or on demand:
 
 ```python
 print(await agent.prune_runs())

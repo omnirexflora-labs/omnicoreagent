@@ -192,6 +192,14 @@ async def pause_task(task_id: str) -> None: ...
 
 Stop scheduling a task; runs already queued or running continue.
 
+### `prune_runs`
+
+```python
+async def prune_runs(days: int | None = None) -> int: ...
+```
+
+Remove the runs that ended more than `days` days ago (`run_history_days` when not given), with their attempts, and return how many. A run that is queued, running or waiting is never removed, and nor are the files a run wrote. A started manager does this once a day when `run_history_days` is set.
+
 ### `recover_expired_runs`
 
 ```python

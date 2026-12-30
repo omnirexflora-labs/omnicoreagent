@@ -60,7 +60,7 @@ from omnicoreagent.background.models import (
     build_occurrence_id,
     initial_schedule_due,
 )
-from omnicoreagent.background.store.base import AbstractTaskStore
+from omnicoreagent.background.store.base import AbstractTaskStore, ended_before
 from omnicoreagent.core.sql_schema import create_tables
 
 T = TypeVar("T")
@@ -70,6 +70,8 @@ T = TypeVar("T")
 # this many blocked or contended runs ahead of it means the next poll can
 # take its turn.
 _CLAIM_CANDIDATES = 50
+# Old runs read, or removed, at once by a clean-up.
+_CLEANUP_PAGE = 500
 
 _UNFINISHED = {
     RunStatus.QUEUED,
@@ -454,6 +456,39 @@ class SqlTaskStore(AbstractTaskStore):
             if run_ids:
                 connection.execute(attempts.delete().where(attempts.c.run_id.in_(run_ids)))
             connection.execute(runs.delete().where(runs.c.task_id == task_id))
+
+    async def delete_finished_runs(self, before: datetime) -> int:
+        return await self._call(self._delete_finished_runs, before)
+
+    def _delete_finished_runs(self, before: datetime) -> int:
+        """In pages, each its own transaction, so a first clean-up of a long
+        history neither loads it whole nor holds up the workers."""
+        runs, attempts = self._tables.runs, self._tables.attempts
+        over = [status.value for status in TERMINAL_RUN_STATUSES]
+        removed, after = 0, ""
+        while True:
+            with self._transaction() as connection:
+                page = connection.execute(
+                    runs.select()
+                    .where(
+                        runs.c.status.in_(over),
+                        # Ended before the cutoff, so queued before it too.
+                        (runs.c.queued_at < _naive(before)) | runs.c.queued_at.is_(None),
+                        runs.c.run_id > after,
+                    )
+                    .order_by(runs.c.run_id)
+                    .limit(_CLEANUP_PAGE)
+                ).all()
+                ended = [
+                    row.run_id for row in page if ended_before(self._model(BackgroundRun, row), before)
+                ]
+                if ended:
+                    connection.execute(attempts.delete().where(attempts.c.run_id.in_(ended)))
+                    connection.execute(runs.delete().where(runs.c.run_id.in_(ended)))
+            removed += len(ended)
+            if len(page) < _CLEANUP_PAGE:
+                return removed
+            after = page[-1].run_id
 
     async def list_tasks(
         self, agent_id: str | None = None, enabled: bool | None = None

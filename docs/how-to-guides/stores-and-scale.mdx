@@ -343,12 +343,20 @@ share the stores above.
 | `agent_config["run_retention_days"]` | `30` | Finished run records (`completed`, `failed`, `blocked`, `cancelled`, `timeout`), counted from the run's start. Waiting, interrupted and running runs are never removed |
 | `telemetry_config["retention_days"]` | `7` | Finished traces, from the log and the archive; and a trace still `running` with no activity for that long, whose process died (reported as `abandoned`) |
 | `telemetry_config["payload_retention_days"]` | `7` | Offloaded payloads no kept trace points to |
+| `BackgroundAgentManager(run_history_days=...)` | `None` | Background runs that ended (`completed`, `failed`, `cancelled`, `timeout`, `skipped`), with their attempts, counted from when they ended. Queued, running and waiting runs are never removed |
 
-`None` keeps everything. Each window is applied once, when an agent starts its
-first run (the trace window also when a process first reads its traces, such
-as a first `get_run_trajectory`); `await agent.prune_runs()` and
-`await agent.prune_telemetry()` apply it now. Session history is not pruned by age (windows and summaries keep it
-short), and neither is background run history. Details:
+`None` keeps everything. An agent applies its windows when it starts its first
+run, and once a day after that, at the start of the day's next run (the trace
+window also when a process first reads its traces, such as a first
+`get_run_trajectory`); `await agent.prune_runs()` and
+`await agent.prune_telemetry()` apply them now. A started background manager
+applies `run_history_days` when it starts and once a day;
+`await manager.prune_runs(days=30)` does it now. For a served agent, set
+`OMNICOREAGENT_BACKGROUND_RUN_HISTORY_DAYS`. The files a background run wrote
+stay in the workspace. An event that is delivered again after its run was
+removed starts a new run, so keep the history longer than your event stream
+does. Session history is not pruned by age (windows and summaries keep it
+short). Details:
 [how long a run's evidence is kept](/docs/core-concepts/durable-runs#how-long-a-runs-evidence-is-kept).
 
 ## Close what you open

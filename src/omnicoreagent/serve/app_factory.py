@@ -165,6 +165,7 @@ def _build_background_manager(
         task_store=config.background_task_store_config(),
         telemetry_store=getattr(agent, "telemetry_store", None),
         governance_engine=_resolve_agent_governance_engine(agent),
+        run_history_days=config.background_run_history_days,
     )
 
 
