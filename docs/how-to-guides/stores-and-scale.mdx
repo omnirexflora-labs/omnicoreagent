@@ -341,6 +341,7 @@ share the stores above.
 | Setting | Default | Removes |
 |---|---|---|
 | `agent_config["run_retention_days"]` | `30` | Finished run records (`completed`, `failed`, `blocked`, `cancelled`, `timeout`), counted from the run's start. Waiting, interrupted and running runs are never removed |
+| `agent_config["tool_offload"]["retention_days"]` | `None` | Large tool results saved in the workspace, but none that a run or goal in progress may ask for ([which are kept](/docs/core-concepts/context-engineering#how-long-saved-results-are-kept)) |
 | `telemetry_config["retention_days"]` | `7` | Finished traces, from the log and the archive; and a trace still `running` with no activity for that long, whose process died (reported as `abandoned`) |
 | `telemetry_config["payload_retention_days"]` | `7` | Offloaded payloads no kept trace points to |
 | `BackgroundAgentManager(run_history_days=...)` | `None` | Background runs that ended (`completed`, `failed`, `cancelled`, `timeout`, `skipped`), with their attempts, counted from when they ended. Queued, running and waiting runs are never removed |
@@ -349,7 +350,7 @@ share the stores above.
 run, and once a day after that, at the start of the day's next run (the trace
 window also when a process first reads its traces, such as a first
 `get_run_trajectory`); `await agent.prune_runs()` and
-`await agent.prune_telemetry()` apply them now. A started background manager
+`await agent.prune_telemetry()` apply them now, and `await agent.prune_tool_results()` for tool results. A started background manager
 applies `run_history_days` when it starts and once a day;
 `await manager.prune_runs(days=30)` does it now. For a served agent, set
 `OMNICOREAGENT_BACKGROUND_RUN_HISTORY_DAYS`. The files a background run wrote

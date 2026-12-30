@@ -931,7 +931,8 @@ the same when an approval expires. `await manager.resume_run(run_id)` (or
 A background task that **fails** and is retried
 starts a new attempt from step 1; one that **times out** resumes the same run (see
 [Run again with the same run ID](#run-again-with-the-same-run-id)). When a
-background worker dies, it recovers under the same run ID once its worker lease
+background worker shuts down, [the next one goes on with its runs](/docs/core-concepts/background-agents#starting-and-shutting-down). When a
+background worker dies, its run is recovered under the same run ID once the worker lease
 (`BackgroundAgentManager(lease_seconds=30)`) lapses — set `run_lease_seconds`
 at or below the worker lease so recovery is not blocked by a longer run lease.
 
@@ -943,6 +944,7 @@ Each evidence store has its own retention window (`None` keeps forever):
 |---|---|---|---|---|
 | **Trace / trajectory** | Every step, prompt, response, tool call, policy decision, and event | Telemetry store (`./workspace/telemetry/`) | 7 days | `telemetry_config["retention_days"]` |
 | **Offloaded payloads** | Large blobs referenced by traces (`telemetry://payload/...`) | Next to traces | 7 days (never while referenced) | `telemetry_config["payload_retention_days"]` |
+| **Saved tool results** | Large results the model got as a preview | Workspace (`workspace/artifacts/`) | Forever | `agent_config["tool_offload"]["retention_days"]` ([which are kept](/docs/core-concepts/context-engineering#how-long-saved-results-are-kept)) |
 | **Run record** | Status, step, approvals, budget grants, usage, call outcomes, trace IDs | Memory store | 30 days | `agent_config["run_retention_days"]` |
 
 With defaults, days 8–30 retain summary run records (`get_run`), while

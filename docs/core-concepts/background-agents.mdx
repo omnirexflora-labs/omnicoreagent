@@ -288,14 +288,14 @@ timeout | attempts: 2 | error: Run exceeded its 3 second deadline
     completed are not run again. If the agent had just finished, the run ends
     `completed`; if it had just failed, the rule for a failure holds. (An agent
     class of yours whose own `run` does something after ours is still at work
-    then, so that run is retried or fails. After a kill or a shutdown, though, our
+    then, so that run is retried or fails. After a kill, though, our
     part of the run counts as the whole.) A non-idempotent call that was cut off is
     `unknown` (see [what is guaranteed](/docs/core-concepts/durable-runs#what-is-guaranteed)).
   - After a **failure** (a run that cannot be resumed), the retry starts over
     from the first step, but only if no call of a non-idempotent tool succeeded
     or has an unknown outcome. A tool that raised counts as unknown, because it
     can act and then raise; one that returned an error of its own does not. The
-    same check covers a worker shut down in the middle of a run, and one that
+    same check covers a run that a shutdown ends, and a worker that
     died just after its agent failed. (Up to 0.8.0 those cases were
     retried without it, so a refund could be issued twice.) If a
     call did succeed or has an unknown outcome, the run is **not retried**: it ends `failed`, its `error`
@@ -322,6 +322,10 @@ and its retry is scheduled for later: the run comes back `queued`, with its
 </Note>
 
 ## Pause a task that keeps failing
+
+<Info>
+Part of the next release, and not in the published version yet ([what is coming](/docs/changelog)).
+</Info>
 
 A schedule doesn't look at how the last run went. If a tool sends an email and then hangs,
 every run fails at its deadline, and the next one sends the email again. Say when to stop:
@@ -366,6 +370,10 @@ starts and once a day. Queued, running and waiting runs are never removed.
 `await manager.prune_runs(days=30)` does it now and returns how many went.
 
 ## Runs that remember the one before
+
+<Info>
+Part of the next release, and not in the published version yet ([what is coming](/docs/changelog)).
+</Info>
 
 By default each run of a task starts from the task's question alone. It isn't told
 why it woke, that it is late, or that the last run failed. And if a run sent an email
@@ -436,6 +444,10 @@ says "it did happen" or "it did not happen".
 
 ## Stop an agent
 
+<Info>
+Part of the next release, and not in the published version yet ([what is coming](/docs/changelog)).
+</Info>
+
 Pausing each task and cancelling each run leaves a gap: a run that is still going can
 start something new in between. `stop_agent` is one call for all of it:
 
@@ -469,6 +481,10 @@ or a goal that somebody stopped on its own, stays as it is.
 It covers background work. A run you start yourself with `agent.run` is yours to cancel.
 
 ## Tell your app when a person is needed
+
+<Info>
+Part of the next release, and not in the published version yet ([what is coming](/docs/changelog)).
+</Info>
 
 An agent that works by itself still needs people now and then, and they aren't watching.
 Give the manager one function, and it is called when there is something for a person:
@@ -515,6 +531,10 @@ judges the goal.
 - Something you do yourself, like a stop, isn't news to you and isn't told.
 
 ## Send the agent a message
+
+<Info>
+Part of the next release, and not in the published version yet ([what is coming](/docs/changelog)).
+</Info>
 
 People think of things while an agent works, and also while it sleeps. `send_message` finds
 the right way in:
@@ -918,8 +938,8 @@ Each worker took two runs, side by side. One run asked for the text instead
 of translating it: runs of one task share a memory session by default
 (`session_policy` `{"mode": "task"}`), so parallel runs read each other's
 turns. For runs that must not see each other, give the task
-`session_policy={"mode": "run"}`. If a worker dies, its
-lease runs out and another worker takes the run back. It continues from the
+`session_policy={"mode": "run"}`. If a worker shuts
+down, another one goes on with its run at once. If it dies, its lease runs out first. The run continues from the
 agent's checkpoint only if the agent has a durable `memory_router` (SQL, Redis
 or MongoDB). With the default in-memory one, as in `jobs.py` above, the
 checkpoint is lost: the run fails, or starts over if retries are left. (With `remember_between_runs` it starts over only
@@ -934,21 +954,27 @@ if it had changed nothing yet.) `list_attempts` shows the lost attempt with the 
   runs one queued run.
 - Without `start()`, nothing is scheduled; `run_now(wait=True)` and
   `run_until_terminal` run a queued run in your process.
-- `shutdown()` stops the loop, stops the runs it is executing, and closes the
-  store. Each stopped attempt is recorded as `failed` with the error
-  `worker shutdown`. A task with retries left puts the run back in the queue
-  (`queued`, for the next worker), unless the run already had a side effect
-  ([above](#retries-and-timeouts)); otherwise the run ends `failed` with that
-  error. It is not `cancelled`: only `cancel_run` cancels. Call `shutdown()`
-  before the process exits. **A run of a [goal](/docs/core-concepts/goals), or of a task with
-  `remember_between_runs`, goes on instead:** its attempt is `interrupted`, and the next worker
-  continues it from its last step, as after a crash. A deploy costs it no more than a kill does. One that hadn't
-  taken its first step goes back to the queue. Servers that share a task store need the same memory store too:
-  a server without the run's record fails it with an error that says so, and doesn't start it over
-if it may have changed something. The same holds for an agent of yours without `get_run`, or with a memory store that keeps no
-run records. While the memory store can't be read, a retry waits up to 10 seconds for it before it counts as failed;
-with one worker, other tasks wait as long. (After a
-  kill, a task without `remember_between_runs` that has retries left does start over there.)
+- `shutdown()` stops the loop, stops the runs it is executing, and closes the store. Call it before the
+  process exits. **A run it stops goes on with the next worker**, from its last step, as after a crash: its attempt is
+  `interrupted` and the run is `queued`. What it had done isn't done again, and a deploy costs it no more than a
+  kill does. One that hadn't taken its first step goes back to the queue as it was.
+  Whoever waits for the run in that process (`wait_for_run`, `run_until_terminal`, `run_now(wait=True)`) gets it back
+  as `queued`.
+
+  Three kinds of runs end instead, as `failed` with the error `worker shutdown`. With retries left they start over,
+  unless a call may have changed something ([above](#retries-and-timeouts)):
+  - a run that your own code executes in a process that never called `start()`, such as a script or a cron job. There
+    may be no worker to go on with it
+  - a run whose agent has a `run` method of your own, unless it belongs to a goal or to a task with
+    `remember_between_runs`. Your method would begin again from its first line, and the run's record doesn't show
+    what your lines did
+  - a run whose agent keeps no run records
+- Servers that share a task store need the same memory store too. A server that can't find the run's record starts the
+  run over only if it had changed nothing yet. Otherwise it fails the run with an error that says so. While the memory
+  store can't be read, a retry waits up to 10 seconds for it before it counts as failed; with one worker, other tasks
+  wait as long.
+- After a kill, a task without `remember_between_runs` that has retries left still starts over on a server
+  that has no record of the run.
 - A process that was frozen for longer than its lease, as when a laptop sleeps, continues its own run in the
   same way once it wakes.
 

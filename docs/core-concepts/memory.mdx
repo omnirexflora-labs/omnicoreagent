@@ -167,6 +167,10 @@ not copy anything: the new store starts with what it already holds.
 
 ## Whose conversation it is
 
+<Info>
+Part of the next release, and not in the published version yet ([what is coming](/docs/changelog)).
+</Info>
+
 One person has many conversations. Pass a `user_id`, and each session belongs to the first
 user who uses it:
 
@@ -336,6 +340,14 @@ logging.basicConfig(level=logging.WARNING)
 ```
 
 <AccordionGroup>
+  <Accordion title="HistoryUnreadableError: The message history of session 'user_123' could not be read from the memory store">
+    The database didn't answer, or answered with an error, when a run asked for the session's
+    earlier messages. The run fails before the model is called. Without this the agent would answer as if the
+    conversation had never happened, and could do again what it did yesterday. Try again once the database
+    answers; a background task does so by itself if it has retries left. An empty history is no
+    error: a new session starts with one. Catch it with
+    `from omnicoreagent.core.memory_store import HistoryUnreadableError`.
+  </Accordion>
   <Accordion title="ValueError: MemoryRouter(...) needs DATABASE_URL">
     The URL variable was not set when the `MemoryRouter` was created. Building
     the router raises rather than keeping history in process memory, where a

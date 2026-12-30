@@ -1472,6 +1472,11 @@ class OmniCoreAgent:
         self._tool_result_retention_last = summary
         if summary["removed"]:
             runtime_logger().info(f"Removed {summary['removed']} tool result(s) older than {days} days")
+        if summary["unmarked"]:
+            runtime_logger().info(
+                f"Kept {summary['unmarked']} older tool result(s) that this process can't tell are free: they were saved by "
+                "version 0.8.2 or earlier, or with another memory. prune_tool_results(unmarked=True) removes them"
+            )
         return summary
 
     async def _apply_run_retention(self, *, trigger: str) -> Dict[str, Any]:

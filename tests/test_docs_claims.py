@@ -456,3 +456,16 @@ def test_the_security_model_page_is_published_and_states_its_limits():
     # The page states the default, and how to leave it (0.5.0: on by default).
     assert "Governance is on by default" in text
     assert '{"enabled": False}' in text
+
+
+def test_a_page_says_when_a_feature_is_not_published_yet():
+    """The docs site is built from main, so it shows a feature before anyone can
+    install it. The pages say so while the changelog has a next release, and
+    stop saying so once that release is out."""
+    mark = "Part of the next release, and not in the published version yet"
+    marked = {path.as_posix() for path in Path("docs").rglob("*.mdx") if mark in path.read_text(encoding="utf-8")}
+    if '<Update label="Next release"' in Path("docs/changelog.mdx").read_text(encoding="utf-8"):
+        assert "docs/core-concepts/goals.mdx" in marked
+    else:
+        assert not marked, f"released, so take the mark off: {sorted(marked)}"
+        assert "come with the next release" not in Path("docs.json").read_text(encoding="utf-8"), "the banner too"

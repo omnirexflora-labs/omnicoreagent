@@ -138,8 +138,7 @@ would. It took 83 lines of code of its own to carry one small goal safely throug
     also completed (2026-12-30). A later note doesn't stand for an earlier one that wasn't saved.
 46. **The outcome comes before the failures.** The checks run before a third failure stops a goal.
 47. **Only a person ends a run for good.** A worker that is frozen, loses its lease or shuts down
-    leaves the record `interrupted`. For a plain task `shutdown` still fails the run, as documented
-    since 0.8: its retry policy decides.
+    leaves the record `interrupted`.
 48. **Saying what came of a lost call is an approval**, and over HTTP needs `can_approve`.
 49. **One run at a time is the store's to keep.** The look for another active run and the write of
     the new one are one step: a row lock in SQL, a short hold on the task in MongoDB, a script in
@@ -153,6 +152,19 @@ would. It took 83 lines of code of its own to carry one small goal safely throug
 51. **What isn't shown is said.** A run is shown the latest notes, is told how many older ones there
     are, and can look in them (`goal_status(notes=)`). In a trial with one invitation a wake-up, the
     first ones were gone from view after ten, without a word, and went out again (2026-12-30).
+52. **A deploy costs a plain task no more than a crash does.** Its run failed at a shutdown since 0.8,
+    or started over. It goes on now, as a goal's does, with three exceptions. A run that a script executes
+    itself, with no worker, ends as before: queued again, it had every later run of the script
+    skipped. A run of an agent class with a `run` of the app's ends too: it charged a customer twice in a
+    review. So does one without a record (2026-12-30).
+53. **No answer is not an empty answer.** A memory store that couldn't be read gave a run an empty history, and
+    the agent began from nothing. The run fails instead. The same holds for a run's record: it is
+    known, not kept by this store, or unreadable just now, and only the last is waited for.
+54. **Old tool results stay until somebody gives a number.** `retention_days` said 7 and removed nothing
+    since the first version, so making the 7 work would delete results that people count on, for good.
+    What can't be shown to be over, or to be this agent's, stays.
+55. **A tool call's ID is the run's own.** Some models number their calls from zero in every answer. The
+    record of an earlier `call_0` then stood for a later one, in 10 of 10 runs. A used ID gets a suffix.
 
 ## What a crash can leave, and what puts it right
 
@@ -163,9 +175,10 @@ would. It took 83 lines of code of its own to carry one small goal safely throug
 | after some of the goals under one were resumed | the next resume brings back the rest |
 | after the goal is saved, before its schedule is moved up | it wakes at its first regular check |
 | during a run | the run is recovered from its checkpoint, as any background run |
-| during a run, frozen or shut down and not killed | the same, by the next worker or by itself once it wakes |
+| during a run, frozen or shut down and not killed | the same, by the next worker or by itself once it wakes. The run of a plain task too, except for a script without a worker or an app's own `run` |
+| shut down while the memory can't be read | the run goes back to the queue, and the next worker waits for its record |
 | shut down between taking a run and its agent's first step | it goes back to the queue as it was, with the answer a person gave. A client may finish it there |
-| shut down, and the next server has another memory | the run fails and says why, also with retries left: from the first step it would repeat what it did |
+| shut down, and the next server has another memory | the run starts over if it had changed nothing yet. Otherwise it fails and says why, also with retries left: from the first step it would repeat what it did |
 | killed between taking a run and its agent's first step | that run fails, and the next wake-up does the work: a missing record could also mean another server's memory |
 | after a call worked, before the agent recorded it | the next run is told of the call |
 | after the agent has finished, or asked, before the run says so | the run is finished with that answer, or waits with that question |

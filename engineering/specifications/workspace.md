@@ -555,7 +555,7 @@ Default `OffloadConfig`:
 | `threshold_bytes` | `2000` |
 | `max_preview_tokens` | `150` |
 | `max_preview_lines` | `10` |
-| `retention_days` | `7` |
+| `retention_days` | `None` |
 | `include_metadata` | `True` |
 
 `should_offload(response)` returns `True` when:
@@ -577,7 +577,20 @@ It returns `False` when disabled or under both thresholds.
 - write metadata JSON when enabled
 - store artifact in the current offloader session index
 - update offload count and tokens saved
+- write the metadata before the response, with a digest of its session and the agent, memory and
+  goal it belongs to, so that a clean-up can tell whose a file is
 - return an `OffloadedResponse`
+
+Removal (`retention_days`, `core/runtime/tool_results.py`) must:
+
+- remove nothing while `retention_days` is `None`
+- keep whatever a run or a goal still in progress may ask for, and look at that again between batches
+- keep a file that isn't a tool result, or that doesn't say whose it is
+- keep what an agent with another memory saved: which of its runs are over can't be told
+- remove nothing when the run records can't be read
+- never fail or hold up a run
+
+Required tests: `tests/test_old_tool_results_are_removed.py`
 
 `OffloadedResponse.context_message` must include:
 

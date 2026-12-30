@@ -310,7 +310,7 @@ Send a message to whoever works on a goal or a task. It is saved first, then it 
 async def shutdown() -> None: ...
 ```
 
-Stop the worker loop and cancel the runs it is executing; their attempts are recorded.
+Stop the worker loop and the runs it is executing. The next worker goes on with them from their last step, as after a crash.
 
 ### `start`
 
@@ -352,7 +352,7 @@ Change a task: `patch` holds the fields to change (query, schedule, enabled, tim
 async def wait_for_run(run_id: str, timeout_seconds: float | None = None, poll_interval_seconds: float = 0.05) -> BackgroundRun: ...
 ```
 
-Wait for one specific run to become terminal without executing work.
+Wait for one specific run to become terminal without executing work. Once this manager shuts down it returns the run as it is: one that is `queued` goes on with the next worker.
 
 ## `manager.goals`
 
@@ -489,6 +489,14 @@ async def resume(goal_id: str, *, by: str | None = None) -> Goal: ...
 ```
 
 Let a stopped goal go on, with the goals its stop stopped.
+
+### `sessions_over_before`
+
+```python
+async def sessions_over_before(agent_id: str, moment: datetime) -> list[str]: ...
+```
+
+The sessions of an agent's goals that ended before then: what their work saved may go.
 
 ### `set_next_wakeup`
 
