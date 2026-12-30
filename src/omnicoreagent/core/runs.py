@@ -125,7 +125,7 @@ def supports_run_state(store: Any) -> bool:
 
 # Kept as a session's owner is, which every store saves once and for all.
 _MEMORY_NAME = "omnicoreagent.name-of-this-memory"
-_NAME_WITHIN = 5.0
+_NAME_WITHIN = 2.0
 _NAME_AGAIN_AFTER = 60.0
 
 
