@@ -889,6 +889,18 @@
             "title": "Query",
             "type": "string"
           },
+          "remember_between_runs": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Tell each run why it woke and how the last one ended, and do not repeat blindly a tool call that an earlier run lost",
+            "title": "Remember Between Runs"
+          },
           "replace": {
             "default": false,
             "description": "Replace an existing task",

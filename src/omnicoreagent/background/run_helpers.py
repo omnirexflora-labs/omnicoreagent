@@ -44,7 +44,9 @@ def build_run(
     )
 
 
-def build_run_context(run: BackgroundRun) -> str:
+def build_run_context(run: BackgroundRun, note: str | None = None) -> str:
+    """What the agent is asked: how to work in the background, the wake-up note
+    of a task that remembers its runs, and the task's own query."""
     workspace_root = f"/workspace/{run.workspace_path}"
     return (
         "This is a background run.\n"
@@ -58,6 +60,7 @@ def build_run_context(run: BackgroundRun) -> str:
         f"- generated artifacts and data files: {workspace_root}/artifacts/\n"
         f"- delegated subagent outputs: {workspace_root}/subagents/\n"
         "Keep your final response concise; put durable detail in workspace files.\n\n"
+        f"{note + chr(10) * 2 if note else ''}"
         f"{run.query_snapshot}"
     )
 

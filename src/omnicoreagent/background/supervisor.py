@@ -27,6 +27,7 @@ from omnicoreagent.background.models import (
     utc_now,
 )
 from omnicoreagent.background.recovery import BackgroundRunRecovery
+from omnicoreagent.background.between_runs import BetweenRuns, remembers
 from omnicoreagent.background.run_helpers import (
     build_run_context,
     is_run_due,
@@ -38,6 +39,7 @@ from omnicoreagent.background.run_helpers import (
     run_until_terminal_sleep_seconds,
 )
 from omnicoreagent.background.store.base import AbstractTaskStore
+from omnicoreagent.core.work import WorkContext, working_on
 from omnicoreagent.core.telemetry import (
     TelemetryContext,
     reset_telemetry_context,
@@ -108,6 +110,7 @@ class BackgroundSupervisor:
             emit_run=self.emit_run,
             checkpoint=self.checkpoint_of,
         )
+        self.between_runs = BetweenRuns(task_store=self.task_store, checkpoint=self.checkpoint_of)
         self.inline_execution_tasks: dict[str, asyncio.Task] = {}
         self.active_agent_tasks: dict[str, asyncio.Task] = {}
         # Runs this worker stopped because it lost their lease.
@@ -586,7 +589,10 @@ class BackgroundSupervisor:
             await self.mark_attempt_cancelled(running.attempt, running.run)
             await self.mark_terminal(running.run, RunStatus.CANCELLED, "cancelled")
             return _ATTEMPT_ALREADY_TERMINAL
-        query = build_run_context(running.run)
+        work, note = None, None
+        if remembers(running.task):
+            work, note = await self.between_runs.prepare(running.run, running.agent)
+        query = build_run_context(running.run, note)
         agent_task = asyncio.create_task(
             self.run_agent_with_run_context(
                 agent=running.agent,
@@ -594,6 +600,7 @@ class BackgroundSupervisor:
                 run=running.run,
                 timeout_seconds=running.task.timeout_seconds,
                 attempt=running.attempt,
+                work=work,
             )
         )
         self.track_active_agent_task(running.run.run_id, agent_task)
@@ -762,6 +769,7 @@ class BackgroundSupervisor:
         run: BackgroundRun,
         timeout_seconds: int | None,
         attempt: BackgroundAttempt | None = None,
+        work: WorkContext | None = None,
     ) -> Any:
         kwargs: dict[str, Any] = {"query": query, "session_id": run.session_id}
         event_meta = run.metadata.get("event") if isinstance(run.metadata, dict) else None
@@ -822,7 +830,8 @@ class BackgroundSupervisor:
                     # attempt would wipe its tool calls, and a refund the first
                     # attempt issued would be issued again.
                     return await agent.resume(run.run_id, trigger="background_retry")
-                return await agent.run(**kwargs)
+                with working_on(work):
+                    return await agent.run(**kwargs)
 
             # A deadline marks the run as timed out, not cancelled, in its trace.
             return await run_with_timeout(invoke(), timeout_seconds)

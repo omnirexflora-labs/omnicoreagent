@@ -11,6 +11,31 @@ from omnicoreagent.core.tools.call_start import current_start_box, note_may_have
 # Built-in tool families governance classifies by their own capabilities.
 INTERNAL_TOOL_PROVIDERS = frozenset({"workspace", "artifact", "skill", "sandbox", "code"})
 
+
+def _valid_check(name: str, check: Callable | None, function: Callable) -> Callable | None:
+    """A check that asks for an argument its tool does not take would fail only
+    after a crash, when it is needed: it is refused when the tool is made."""
+    if check is None:
+        return None
+    if not callable(check):
+        raise TypeError(f"check of tool {name!r} must be a function")
+    takes = inspect.signature(function).parameters
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in takes.values()):
+        return check
+    unknown = [
+        p.name
+        for p in inspect.signature(check).parameters.values()
+        if p.name not in takes
+        and p.default is inspect.Parameter.empty
+        and p.kind not in {inspect.Parameter.VAR_KEYWORD, inspect.Parameter.VAR_POSITIONAL}
+    ]
+    if unknown:
+        raise ValueError(
+            f"check of tool {name!r} asks for {', '.join(unknown)}, which the tool does not take"
+        )
+    return check
+
+
 class Tool:
     def __init__(
         self,
@@ -19,6 +44,7 @@ class Tool:
         inputSchema: dict[str, Any],
         function: Callable,
         idempotent: bool = False,
+        check: Callable | None = None,
     ):
         self.name = name
         self.description = description
@@ -28,6 +54,9 @@ class Tool:
         # Safe to run again with the same arguments (a recovered run re-runs
         # an interrupted call only when this is true).
         self.idempotent = bool(idempotent)
+        # Says whether a call whose outcome was lost took effect
+        # (core/tools/uncertain_repeat.py).
+        self.check = _valid_check(name, check, function)
         self.internal_provider = False
         self.is_async = asyncio.iscoroutinefunction(function)
 
@@ -126,6 +155,7 @@ class ToolRegistry:
         inputSchema: dict[str, Any] | None = None,
         description: str = "",
         idempotent: bool = False,
+        check: Callable | None = None,
     ):
         """Register a function as a tool.
 
@@ -133,6 +163,12 @@ class ToolRegistry:
         arguments has no further effect, so a run recovered after a crash may
         re-run an interrupted call; otherwise the model is told its outcome
         is unknown.
+
+        ``check`` answers for a call whose outcome was lost (the process died,
+        or the call was cut off): did it take effect? It takes the call's
+        arguments, any or all of them by name, may be async, and returns True
+        (it did: the same call is not run again), False (it did not: it may
+        run) or None (it cannot tell: a person is asked, as without a check).
         """
 
         def decorator(func: Callable):
@@ -150,6 +186,7 @@ class ToolRegistry:
                 inputSchema=final_schema,
                 function=func,
                 idempotent=idempotent,
+                check=check,
             )
             self.tools[tool_name.lower()] = tool
             self._internal_tool_providers.pop(tool_name.lower(), None)

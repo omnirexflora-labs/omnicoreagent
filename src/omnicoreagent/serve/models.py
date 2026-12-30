@@ -65,6 +65,13 @@ class BackgroundTaskCreateRequest(BaseModel):
     session_policy: SessionPolicy = Field(default_factory=SessionPolicy)
     workspace_policy: WorkspacePolicy = Field(default_factory=WorkspacePolicy)
     metadata: dict[str, Any] = Field(default_factory=dict)
+    remember_between_runs: bool | None = Field(
+        default=None,
+        description=(
+            "Tell each run why it woke and how the last one ended, and do not repeat "
+            "blindly a tool call that an earlier run lost"
+        ),
+    )
     replace: bool = Field(default=False, description="Replace an existing task")
 
 

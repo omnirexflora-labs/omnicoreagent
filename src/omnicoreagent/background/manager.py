@@ -34,6 +34,7 @@ from omnicoreagent.background.models import (
     coerce_model,
     utc_now,
 )
+from omnicoreagent.background.between_runs import REMEMBER_KEY, check_can_remember
 from omnicoreagent.background.event_log import BackgroundEventLog
 from omnicoreagent.background.run_helpers import (
     build_run,
@@ -439,11 +440,18 @@ class BackgroundAgentManager:
         session_policy: dict[str, Any] | None = None,
         workspace_policy: dict[str, Any] | None = None,
         metadata: dict[str, Any] | None = None,
+        remember_between_runs: bool | None = None,
         replace: bool = False,
     ) -> BackgroundTaskSpec:
         """Create a task: which agent runs which query, on what schedule (manual,
         once, interval or cron), with its timeout, retries, overlap, session and
-        workspace policies. ``replace`` overwrites an existing one."""
+        workspace policies. ``replace`` overwrites an existing one.
+
+        ``remember_between_runs=True`` joins one run to the next. Each run is
+        told why it woke, how late it is and how the last run ended; and a tool
+        call that an earlier run lost (it was cut off, so nobody knows whether
+        it happened) is not repeated blindly. Off by default: a task without it
+        runs as it always has."""
         if spec is not None and any([task_id, agent_id, query, schedule]):
             raise ValueError("Pass either spec or task keyword fields, not both")
 
@@ -464,6 +472,11 @@ class BackgroundAgentManager:
                 metadata=metadata or {},
             )
         )
+        if remember_between_runs is not None:
+            task = task.model_copy(
+                update={"metadata": {**task.metadata, REMEMBER_KEY: remember_between_runs}}
+            )
+        check_can_remember(task)
         if not await self.task_store.get_agent(task.agent_id):
             raise AgentNotFoundError(f"Agent not found: {task.agent_id}")
         existing = await self.task_store.get_task(task.task_id)
@@ -517,6 +530,7 @@ class BackgroundAgentManager:
         data.update(patch)
         data["updated_at"] = utc_now()
         updated = BackgroundTaskSpec(**data)
+        check_can_remember(updated)
         if self.governance_engine is not None:
             await self.governance_engine.authorize(
                 background_task_authority_request(task=updated, action="update")

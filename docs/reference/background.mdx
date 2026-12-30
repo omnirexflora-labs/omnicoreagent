@@ -227,10 +227,12 @@ Register an agent from a spec (its model, tools and settings) that the store kee
 ### `register_task`
 
 ```python
-async def register_task(spec: BackgroundTaskSpec | dict[str, Any] | None = None, *, task_id: str | None = None, agent_id: str | None = None, query: str | None = None, schedule: ScheduleSpec | dict[str, Any] | None = None, enabled: bool = True, timeout_seconds: int | None = None, retry_policy: dict[str, Any] | None = None, overlap_policy: OverlapPolicy | str | None = None, session_policy: dict[str, Any] | None = None, workspace_policy: dict[str, Any] | None = None, metadata: dict[str, Any] | None = None, replace: bool = False) -> BackgroundTaskSpec: ...
+async def register_task(spec: BackgroundTaskSpec | dict[str, Any] | None = None, *, task_id: str | None = None, agent_id: str | None = None, query: str | None = None, schedule: ScheduleSpec | dict[str, Any] | None = None, enabled: bool = True, timeout_seconds: int | None = None, retry_policy: dict[str, Any] | None = None, overlap_policy: OverlapPolicy | str | None = None, session_policy: dict[str, Any] | None = None, workspace_policy: dict[str, Any] | None = None, metadata: dict[str, Any] | None = None, remember_between_runs: bool | None = None, replace: bool = False) -> BackgroundTaskSpec: ...
 ```
 
 Create a task: which agent runs which query, on what schedule (manual, once, interval or cron), with its timeout, retries, overlap, session and workspace policies. `replace` overwrites an existing one.
+
+`remember_between_runs=True` joins one run to the next. Each run is told why it woke, how late it is and how the last run ended; and a tool call that an earlier run lost (it was cut off, so nobody knows whether it happened) is not repeated blindly. Off by default: a task without it runs as it always has.
 
 ### `resume_run`
 
