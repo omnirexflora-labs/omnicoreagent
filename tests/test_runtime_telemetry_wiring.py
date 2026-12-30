@@ -816,7 +816,10 @@ async def test_live_telemetry_stream_scopes_by_run_id_inside_same_session() -> N
 
 
 @pytest.mark.asyncio
-async def test_parallel_runs_share_session_without_mixing_trace_context() -> None:
+async def test_parallel_runs_do_not_mix_trace_context() -> None:
+    """In two sessions: a second run in a session that has one in progress is
+    refused (test_session_busy.py). With the real loop it always was; this
+    test replaces the loop, and used to run both in one session."""
     store = InMemoryTelemetryStore()
     agent = _initialized_agent(store=store)
 
@@ -827,14 +830,18 @@ async def test_parallel_runs_share_session_without_mixing_trace_context() -> Non
     agent.agent.run = AsyncMock(side_effect=fake_run)
 
     first, second = await asyncio.gather(
-        agent.run("first", session_id="shared-session"),
-        agent.run("second", session_id="shared-session"),
+        agent.run("first", session_id="session-1"),
+        agent.run("second", session_id="session-2"),
     )
 
     assert first["run_id"] != second["run_id"]
     assert first["trace_id"] != second["trace_id"]
 
-    traces = await store.list_traces(TraceFilter(session_id="shared-session"))
+    traces = [
+        trace
+        for session_id in ("session-1", "session-2")
+        for trace in await store.list_traces(TraceFilter(session_id=session_id))
+    ]
     assert {trace.trace_id for trace in traces} == {
         first["trace_id"],
         second["trace_id"],

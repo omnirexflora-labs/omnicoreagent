@@ -1049,6 +1049,18 @@ store for runs and readiness checks are on
     overwrite a task.
   </Accordion>
 
+  <Accordion title="409 SessionBusy">
+    A run is still in progress in that session. `/run`, `/run/sync` and
+    `/runs/{run_id}/resume` refuse the message before anything of it is saved,
+    and name the run, so you can send it there with `POST /runs/{run_id}/steer`:
+
+    ```json
+    {"error": "SessionBusy", "message": "This session already has a run in progress, and this message was not saved. ...", "session_id": "desk", "run_id": "run_prime"}
+    ```
+
+    Or wait for that run to end, or use another `session_id`.
+  </Accordion>
+
   <Accordion title="422 a body that does not validate">
     ```text
     {"detail":[{"type":"literal_error","loc":["body","decision"],"msg":"Input should be 'approve' or 'deny'","input":"maybe","ctx":{"expected":"'approve' or 'deny'"}}]}

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from typing import Any
+from weakref import WeakValueDictionary
 
 from omnicoreagent.core.telemetry import ActorType, SpanStatus, TelemetryActor
 from omnicoreagent.core.agents.subagent_helpers import (
@@ -19,6 +20,14 @@ class SubAgentCallRunner:
 
     def __init__(self, agent_name: str):
         self.agent_name = agent_name
+        # One turn at a time for each child: calls of one step run together,
+        # and two to the same child share its session. The first used to
+        # answer the second's question, and the second failed (2026-12-29).
+        # Another session's calls do not wait. A turn goes with its last user.
+        self._turns: WeakValueDictionary[tuple[str, str], asyncio.Lock] = WeakValueDictionary()
+
+    def _turn(self, agent_name: str, session_id: str) -> asyncio.Lock:
+        return self._turns.setdefault((agent_name, session_id), asyncio.Lock())
 
     async def run(
         self,
@@ -102,12 +111,13 @@ class SubAgentCallRunner:
                 await agent.connect_mcp_servers()
 
             logger.info(f"Running sub-agent: {agent_name}")
-            if resume_run_id and hasattr(agent, "resume"):
-                # Parked on an ask the lead has since decided: continues from
-                # where it stopped (the rc7 gate, B7-1).
-                result = await agent.resume(resume_run_id)
-            else:
-                result = await agent.run(**kwargs)
+            async with self._turn(agent_name, session_id):
+                if resume_run_id and hasattr(agent, "resume"):
+                    # Parked on an ask the lead has since decided: continues
+                    # from where it stopped (the rc7 gate, B7-1).
+                    result = await agent.resume(resume_run_id)
+                else:
+                    result = await agent.run(**kwargs)
             cleanup_attempted = True
             await self._cleanup_agent(agent_name, agent)
             succeeded = (

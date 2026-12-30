@@ -27,6 +27,7 @@ from omnicoreagent.core.runs import (
     RunSuspended,
     current_run,
 )
+from omnicoreagent.core.sessions import SessionBusyError
 from omnicoreagent.core.tools.tool_runtime_registry import ToolRuntimeRegistry
 from omnicoreagent.core.telemetry import ActorType, SpanStatus, TelemetryActor
 from omnicoreagent.core.logging import logger
@@ -509,6 +510,10 @@ class BaseReactAgent:
         ``resume`` is a paused run's record: the run continues from its own
         saved context, first running the calls that were waiting for approval.
         """
+        # Before the reset: a run in progress keeps its messages, and the
+        # refused one is saved nowhere.
+        if self.session_state_store.busy(session_id):
+            raise SessionBusyError(session_id)
         session_state = self.session_state_store.reset_for_run(
             session_id=session_id, debug=debug
         )
@@ -592,14 +597,6 @@ class BaseReactAgent:
                 session_id=session_id,
                 metadata={"agent_name": self.agent_name, "context_prefix": context_prefix},
             )
-        if session_state.state not in [
-            AgentState.IDLE,
-            AgentState.ERROR,
-        ]:
-            raise RuntimeError(
-                f"Agent is not in a valid state to run: {session_state.state}"
-            )
-
         async with self.agent_session_state_context(
             new_state=AgentState.RUNNING, session_id=session_id, debug=debug
         ):
