@@ -41,6 +41,9 @@ works as it did. What changes for an app that upgrades is in
 - **[`goals.settle_call`](/docs/core-concepts/goals#once-you-know-what-happened)** says what came of a call that was cut off,
   and takes back a no. `uncertain_repeat="ask_always"` leaves nothing to a guess.
 - **A goal keeps the latest 200 notes of its agent.** Each run is shown the latest, and can look in the others by a word.
+- **[Learning](/docs/core-concepts/learning).** An agent writes a lesson from its own runs that went wrong. The lesson is tested on
+  finished runs, done again as practice in which no tool runs, and used once it is clearly better and a person agrees.
+  `register_agent(learns=Learning(measure=, budget=))`, `manager.lessons`, an undo, and a budget of its own. Off until you turn it on.
 - `run_history_days` and `workers` on `BackgroundAgentManager`.
 - **[`tool_offload["retention_days"]`](/docs/core-concepts/context-engineering#how-long-saved-results-are-kept) removes old tool
   results.** It was accepted and did nothing. Results that a run or a goal in progress may ask for stay. The default is
@@ -58,6 +61,8 @@ works as it did. What changes for an app that upgrades is in
 - **A run fails when its session's history can't be read,** with `HistoryUnreadableError`. It went on as if the
   conversation had never happened.
 - **Summaries of a long history count toward budgets.**
+- **A warning when a skill's description reads like an attack on the agent.** Every description goes into the agent's
+  instructions, and only the rest of a skill was screened. The skill is still used.
 - **Retention is applied every day**, not only when the process starts.
 
 ### Fixed

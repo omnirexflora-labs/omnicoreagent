@@ -373,7 +373,7 @@ task store doesn't know them: it runs a stopped agent's task, and a goal without
 | **Summaries of a long history** | Not counted toward budgets. A failed one removed the older messages all the same | Counted. A failed one leaves the messages | A session with a tight budget and summaries may reach it sooner |
 | **Retention of traces and run records** | Applied once, when the process started | Applied every day | Nothing |
 | **`POST /background/runs/{id}/resume`** | Answered `queued` | Answers the run's status | Read the status |
-| **A custom task store** | | Goals, messages and stops need new methods, and say so with `NotImplementedError`. Tasks run as before | Add them when you want to use those ([task stores](/docs/core-concepts/background-agents#task-stores)) |
+| **A custom task store** | | Goals, messages, stops and lessons need new methods, and say so with `NotImplementedError`. Tasks run as before | Add them when you want to use those ([task stores](/docs/core-concepts/background-agents#task-stores)) |
 
 See the full [Changelog](/docs/changelog) for the rest.
 

@@ -218,6 +218,7 @@ def _methods(cls: Any) -> list[str]:
 def background_page() -> str:
     from omnicoreagent import BackgroundAgentManager
     from omnicoreagent.background.goals import Goals
+    from omnicoreagent.background.lessons import Lessons
     from omnicoreagent.background.models import (
         TERMINAL_RUN_STATUSES,
         WAITING_RUN_STATUSES,
@@ -279,6 +280,11 @@ def background_page() -> str:
             "The guide is [Goals](/docs/core-concepts/goals).",
             "",
             *_methods(Goals),
+            "## `manager.lessons`",
+            "",
+            "The guide is [Learning](/docs/core-concepts/learning).",
+            "",
+            *_methods(Lessons),
         ]
     )
 

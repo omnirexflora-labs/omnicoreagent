@@ -166,6 +166,40 @@ would. It took 83 lines of code of its own to carry one small goal safely throug
 55. **A tool call's ID is the run's own.** Some models number their calls from zero in every answer. The
     record of an earlier `call_0` then stood for a later one, in 10 of 10 runs. A used ID gets a suffix.
 
+### Learning (approved 2026-12-30)
+
+56. **A lesson has to beat a test, and a person says yes.** Off until a developer gives a function that
+    judges a run and a budget. `ask_a_person=False` leaves out the person, never the test.
+57. **The test is one finished run, done again as practice.** A goal can't be run twice. Every tool call
+    is answered from the saved ones before anything of it starts, and the executor refuses one that comes by
+    another way. An agent object of its own runs it: in-memory records, no hooks, no trace.
+58. **Better means more than luck gives.** Labels are swapped within each piece of work, in every way there is:
+    p at most 0.05, and no work that always went right now always goes wrong. Simulated on this rule for an
+    agent that is right 60% of the time on every piece, ten pieces twice each keep 2% of useless lessons and find 41% of
+    those that add 25 points; 12% where some work always fails and the rest never does. Averages alone kept one
+    useless lesson in three. The runs without a lesson are dropped once one has passed: a lucky set would pass the next too.
+59. **Half of a test's work is work the lesson wasn't taken from.** Otherwise it learns the answers.
+60. **Real runs are watched with a stricter bar** (0.01, looked at after 10, 20, 40, 80 and 160 runs), because each look is
+    another chance for luck to take a good lesson back. Only the latest lesson is compared, with the runs that had all the
+    others: on one bad afternoon all three lessons of a test agent were taken back at once.
+61. **Lessons are kept in the task store, one record for each agent.** The design had files in the workspace. Servers share a
+    database more often than a disk, and one record with a version can't be half written. The developer's own skills stay
+    in the repository, and win when a name is the same.
+62. **A run ends with the lessons it began with,** also after an undo or a restart: its record names them, with their versions.
+63. **Never about a person.** Two users at least where runs have a user ID. Names, addresses, numbers and links from those
+    runs are refused, as far as a rule can tell them. The runtime keeps run IDs and scores: who a run was for is read from
+    its record, and no digest of a user ID is kept, since a guessed email address would match it.
+64. **Words, no scripts.** What an agent writes as a program is the app's to review, as any code is.
+65. **A lesson is written from what goes wrong with the lessons of today.** Older failures may be put right already. Each run
+    is read once: shown the same six again, the model writes the same again, for the same money.
+66. **A test belongs to the agent it began with,** and to all of its tools. After a deploy that changed the agent it starts over;
+    without an MCP server it waits.
+67. **Judging is nobody else's trouble.** Runs are judged after the answer was given, a few at a time, in no budget and no context of
+    the run (`background/lesson_judging.py`). What was judged is kept until it's saved: a judge can cost money, and a store that
+    was away had 200 runs judged again at each try. A record that can't be read or a judge that fails holds up no other run. A run
+    that the judge itself makes isn't judged.
+68. **The claim is given up in the step that saves the lesson.** Given up first, another server wrote a second one (2026-12-30).
+
 ## What a crash can leave, and what puts it right
 
 | The process dies | Then |
@@ -188,6 +222,8 @@ would. It took 83 lines of code of its own to carry one small goal safely throug
 | the record can't be read when a run is tried again | the try waits, and fails after 10 seconds; it doesn't begin |
 | an attempt fails before its first step | the run goes back to the queue with what it waited for |
 | the memory can't be read when a run is taken back | the run waits for it. If only this run's record can't be read, the run fails and says so |
+| during the test of a lesson | the next worker goes on from the last piece of work that was saved |
+| after a run ended, before its score is saved | that run isn't learned from |
 | after a run, before its goal is brought up to date | the next run reads the same record and runs the checks first |
 | after a goal ends, before its schedule is paused | the next run sees that the goal is over, does not run, and pauses the schedule |
 | after a stop is saved, before the runs are cancelled | a run is recovered, sees the stop when it is claimed, and does not run |

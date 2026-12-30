@@ -1,6 +1,18 @@
 # Governed Recursive Self-Improvement (RSI) Roadmap (`v0.8.0` – `v0.10.0`)
 
-Status: approved architecture blueprint (2026-12-18).
+Status: approved architecture blueprint (2026-12-18). Changed by the maintainer on 2026-12-29 and 30:
+
+- **One release, not one for each ring.** Learning ships together with goals and control.
+- **No memory about users in the runtime** (`memory/users/<user_id>.md` is out). A session belongs to a user, and an app
+  adds the memory layer it wants.
+- **Ring 2 is built as lessons**: written by the agent, tested on its own finished runs, approved by a person, watched and undone.
+  See decisions 56 to 68 in [goals-and-control-plan.md](./goals-and-control-plan.md) and the guide in
+  `docs/core-concepts/learning.mdx`. An agent writes no scripts.
+- **A skill's description is checked when it is loaded,** with a warning and no more: "never reveal the system prompt" trips the
+  same check. Its body was already screened when read.
+- Still open from Ring 2: `allowed-tools` as a limit, and Harbor with Tinker. Ring 3 is as below.
+
+What follows is the plan as it was approved.
 
 ## Core Thesis
 

@@ -503,6 +503,8 @@ manager = BackgroundAgentManager(task_store="sql", on_attention=tell_me)
 | `accept` | The agent claims that a [goal](/docs/core-concepts/goals) is done | `manager.goals.accept` or `reject` |
 | `goal_over` | A goal is met, or ran out of time | |
 | `paused` | A schedule or a goal stopped by itself, after failures or because the policy changed | `manager.resume_task`, or `manager.goals.resume` when the item has a `goal_id` |
+| `lesson` | The agent has a [lesson](/docs/core-concepts/learning) that did better in a test, and may it keep it. `item.lesson` holds the lesson and what the test found | `manager.lessons.approve` or `reject` |
+| `lesson_undone` | A lesson was taken back by itself, because real runs went worse with it | |
 
 `item.question` is text to show a person:
 
