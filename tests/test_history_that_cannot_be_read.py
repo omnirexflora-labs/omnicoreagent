@@ -165,7 +165,9 @@ async def test_one_damaged_entry_does_not_cost_a_session_its_history(tmp_path):
     session, store = f"s_{os.urandom(4).hex()}", BACKENDS["redis"](tmp_path)
     await store.store_message("user", "my order is 77", {"agent_name": "desk"}, session)
     client = await store._get_client()
-    await client.zadd(f"omnicoreagent_memory:{session}", {'"no message"': 1.0})
+    await client.zadd(f"omnicoreagent_memory:{session}", {
+        '"no message"': 1.0, '{"id": ["a", "list"], "role": "user", "content": "x"}': 2.0, "[" * 100_000: 3.0,
+    })
     (message,) = await store.get_messages(session, "desk")
     assert message["content"] == "my order is 77"
     # Nor any other session its summaries: marking walks through all of them.

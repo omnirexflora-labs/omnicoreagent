@@ -675,7 +675,6 @@ class BackgroundAgentManager:
         await load_model_client()
         self._stop_event.clear()
         self._running = self._supervisor.has_worker = True
-        self._supervisor.put_back.clear()
         self._worker_task = asyncio.create_task(self._worker_loop())
         if self.workers > 1:
             self._execute_tasks = [

@@ -447,6 +447,42 @@ async def test_whoever_begins_to_wait_too_late_is_answered(waits, when, store):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("before", ["a caller gave up", "a start and a shutdown"])
+async def test_a_run_that_was_given_back_later_is_not_waited_for_either(before, store):
+    """After the shutdown, whoever runs the run here can give up too, and a worker can
+    come and go without taking it. A wait then never ended (a review, 2026-12-30)."""
+    sent = []
+    agent = await _agent([call("c1", tool="send", to="ada")], "done", tools=_sends(sent))
+    _model(agent, None, 30)
+    manager = await _manager(agent, store)
+    await _register(manager, remember_between_runs=True)
+    await manager.start()
+    if before == "a caller gave up":
+        await manager.shutdown()
+        run_id = (await manager.run_now("t")).run_id
+        caller = asyncio.create_task(manager.run_until_terminal(run_id))
+
+        async def has_sent():
+            return sent
+
+        await _seen(has_sent)
+        caller.cancel()
+        await asyncio.gather(caller, return_exceptions=True)
+    else:
+        run_id = await _begins(manager, "t", sent)
+        await manager.shutdown()
+
+        async def nothing():
+            return None
+
+        manager._supervisor.claim_one = nothing
+        await manager.start()
+        await manager.shutdown()
+    left = await asyncio.wait_for(manager.wait_for_run(run_id), 5)
+    assert left.status == RunStatus.QUEUED and sent == ["ada"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("timeout", [None, 20])
 async def test_a_caller_that_runs_it_itself_gets_the_run_and_no_cancelled_error(timeout, store):
     sent = []

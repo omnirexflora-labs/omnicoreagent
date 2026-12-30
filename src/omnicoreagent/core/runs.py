@@ -27,7 +27,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
 
-from omnicoreagent.core.credentials import address_for_people, scrub_credentials
+from omnicoreagent.core.credentials import scrub_credentials
 from omnicoreagent.core.likeness import likeness
 from omnicoreagent.core.logging import logger
 from omnicoreagent.core.metrics import COUNTERS
@@ -158,16 +158,42 @@ async def which_memory(memory: Any) -> str:
     return name
 
 
+# The options of an address that say which database it is. The others, such as a
+# timeout or the app's name, differ between two processes that share one.
+_WHICH_DATABASE = ("host", "hostaddr", "port", "dbname", "database", "service", "options", "unix_socket", "odbc_connect")
+
+
 def _address_of(store: Any) -> str:
-    """Where a store's database is, as a digest and without who signs in to it."""
-    address = getattr(store, "db_url", None) or getattr(store, "redis_url", None) or getattr(store, "uri", None)
-    if not isinstance(address, str):
+    """Where a store's database is, as a digest and without who signs in to it. Read
+    as the store's own client reads it. Two that differ only cost files that stay,
+    and two that look the same can cost a result that a run needs: so an address that
+    can't be read is taken as it stands (a review, 2026-12-30)."""
+    found = {name: getattr(store, name, None) for name in ("db_url", "redis_url", "uri")}
+    kind, address = next(((kind, address) for kind, address in found.items() if address), (None, None))
+    if kind is None:
         return ""
-    where = [address_for_people(address).partition("://")[2]]
-    if address.startswith("sqlite"):
-        where = [os.path.realpath(where[0].partition("?")[0].removeprefix("/"))]
-    where += [str(getattr(store, name, None) or "") for name in ("db_name", "collection_name")]
-    return hashlib.sha256("|".join(where).encode("utf-8")).hexdigest()[:16]
+    try:
+        if kind == "db_url":
+            from sqlalchemy.engine import make_url
+
+            url = make_url(address)
+            backend, database = url.get_backend_name(), url.database
+            if backend == "sqlite" and database not in (None, "", ":memory:"):
+                database = os.path.realpath(database)
+            where = [backend, url.host, url.port, database, *(url.query.get(name) for name in _WHICH_DATABASE)]
+        elif kind == "redis_url":
+            from redis.connection import parse_url
+
+            parts = parse_url(address)
+            where = [parts.get("host"), parts.get("port"), parts.get("path"), parts.get("db") or 0]
+        else:
+            # The database in a MongoDB address is where one signs in.
+            hosts = address.partition("://")[2].partition("?")[0].rpartition("@")[2].partition("/")[0]
+            where = [hosts, getattr(store, "db_name", None)]
+    except Exception:  # noqa: BLE001 - see above
+        where = [address]
+    where.append(getattr(store, "collection_name", None))
+    return hashlib.sha256(repr([str(item) for item in where]).encode("utf-8")).hexdigest()[:16]
 
 
 def _now() -> str:

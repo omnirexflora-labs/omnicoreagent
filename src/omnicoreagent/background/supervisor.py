@@ -494,7 +494,9 @@ class BackgroundSupervisor:
             # process. This run can start over there, as its retry always did.
             marks = {GOES_ON_KEY: True, NOTHING_YET_KEY: True}
         await self.recovery.requeue_run(run, resumed=True, marks=marks)
-        if self.shutting_down:
+        if self.shutdowns:
+            # Also when a caller ran it after the shutdown and gave up: whoever
+            # waited for it then waited for good (a review, 2026-12-30).
             self.put_back[run.run_id] = run.attempt
         return True
 

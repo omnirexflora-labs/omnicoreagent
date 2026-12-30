@@ -23,7 +23,6 @@ from __future__ import annotations
 import os
 import re
 import threading
-from urllib.parse import urlsplit
 from collections.abc import Mapping
 from typing import Any
 
@@ -152,16 +151,19 @@ def _scrub(value: Any, ordered: tuple[str, ...]) -> Any:
     return value
 
 
-def address_for_people(address: str | None) -> str:
-    """A database's address without who signs in to it, for a message or a log.
-    One that could not be reached was named with its password (a review,
-    2026-12-30)."""
-    if not address:
-        return ""
-    parts = urlsplit(address)
-    query = "&".join(
-        item for item in parts.query.split("&")
-        if item and not any(word in item.partition("=")[0].lower() for word in ("user", "pass", "secret", "token", "key"))
-    )
-    host = parts.netloc.rpartition("@")[2]
-    return f"{parts.scheme}://{host}{parts.path}" + (f"?{query}" if query else "")
+def address_for_people(address: Any) -> str:
+    """Where a database is, for a message or a log: its host and its name, without
+    who signs in to it and without its options, which can carry a password too. One
+    that could not be reached was named with its password (a review, 2026-12-30).
+
+    By hand: a password with ``#``, ``/`` or ``[`` in it works with SQLAlchemy and
+    pymongo, while ``urlsplit`` refused it, and the app with it, or took the start of
+    the password for the host (another review, the same day)."""
+    address = str(address or "")
+    begins = re.match(r"[\w+.-]+://", address)
+    scheme = begins.group() if begins else ""
+    rest = address[len(scheme):]
+    if "?" in rest and "@" in rest.partition("?")[2]:
+        # An option with an "@" in it, or a password with a "?": nobody can say.
+        return f"{scheme}(not shown)"
+    return scheme + rest.partition("?")[0].rpartition("@")[2]

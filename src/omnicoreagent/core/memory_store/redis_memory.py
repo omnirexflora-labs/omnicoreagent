@@ -24,9 +24,12 @@ from datetime import datetime, timezone
 def _message(entry: str) -> dict[str, Any]:
     """A stored entry as the message it is. One that is damaged raises as one that
     is no JSON does, and costs the session nothing but itself."""
-    message = json.loads(entry)
-    if not isinstance(message, dict):
-        raise json.JSONDecodeError("not a message", str(entry), 0)
+    try:
+        message = json.loads(entry)
+    except RecursionError:
+        message = None  # nested thousands deep
+    if not isinstance(message, dict) or isinstance(message.get("id"), (list, dict)):
+        raise json.JSONDecodeError("not a message", str(entry)[:200], 0)
     if not isinstance(message.get("msg_metadata"), dict):
         message["msg_metadata"] = {}
     return message

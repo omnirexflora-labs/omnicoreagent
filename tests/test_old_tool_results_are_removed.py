@@ -399,22 +399,64 @@ async def test_a_copy_of_a_database_is_another_memory(tmp_path):
 def test_an_address_tells_databases_apart_and_nothing_of_who_signs_in():
     from types import SimpleNamespace as Store
 
-    from omnicoreagent.core.credentials import address_for_people
     from omnicoreagent.core.runs import _address_of
 
     pg = "postgresql+psycopg2://ada:s3cret@db:5432/app"
-    same = [pg, "postgresql+psycopg2://bo:other@db:5432/app", pg + "?password=s3cret", pg + "?options=a@b"]
-    one, other_user, in_query, with_options = [_address_of(Store(db_url=url)) for url in same]
-    assert one == other_user == in_query != with_options
+    same = [
+        pg, "postgresql+psycopg2://bo:other@db:5432/app", pg + "?password=s3cret", pg + "?application_name=web",
+        pg + "?connect_timeout=5", "postgresql://ada:s3#cr[et@db:5432/app", "postgresql://ada:s3/cret@db:5432/app",
+    ]
+    (one,) = {_address_of(Store(db_url=url)) for url in same}
     different = [
         Store(db_url=pg.replace("/app", "/two")), Store(db_url="postgresql://ada:s3cret@/app?host=one"),
-        Store(db_url="postgresql://ada:s3cret@/app?host=two"), Store(redis_url="redis://:s3cret@c:6379?db=1"),
-        Store(redis_url="redis://:s3cret@c:6379?db=2"), Store(uri="mongodb://m", db_name="a"), Store(uri="mongodb://m", db_name="b"),
+        Store(db_url="postgresql://ada:s3cret@/app?host=two"), Store(db_url=pg + "?options=-csearch_path=b"),
+        # What follows a "#" was left out, and a result that a run needed was removed.
+        Store(db_url="postgresql://ada:s3#cret@h1/app"), Store(db_url="postgresql://ada:s3#cret@h2/app"),
+        Store(db_url="sqlite:///a#1/app.db"), Store(db_url="sqlite:///a#2/app.db"),
+        Store(redis_url="redis://:s3cret@c:6379?db=1"), Store(redis_url="redis://:s3cret@c:6379?db=2"),
+        Store(redis_url="redis://:s3#cret@c1"), Store(redis_url="redis://:s3#cret@c2"),
+        Store(uri="mongodb://m", db_name="a"), Store(uri="mongodb://m", db_name="b"), Store(uri="mongodb://ada:s3#cret@m2", db_name="b"),
     ]
-    assert len({one, *map(_address_of, different)}) == 8
-    for url in (*same, "mongodb://ada:s3cret@one:1,two:2/?tls=true", "redis://:s3cret@c:6379?db=1"):
-        assert "s3cret" not in address_for_people(url) and "ada" not in address_for_people(url)
-    assert address_for_people("mongodb://ada:s3cret@one:1,two:2/?tls=true") == "mongodb://one:1,two:2/?tls=true"
+    assert len({one, *map(_address_of, different)}) == len(different) + 1
+    assert _address_of(Store(uri="mongodb://ada:s3/cret@m/?tls=true", db_name="a")) == _address_of(Store(uri="mongodb://m", db_name="a"))
+
+
+@pytest.mark.parametrize("password", ["s3cret", "s3#cret", "s3/cret", "s3[cret", "s3?cret", "s3@cret", "s3://cret"])
+def test_no_address_shows_a_password(password):
+    from omnicoreagent.core.credentials import address_for_people
+
+    for address in (
+        f"postgresql+psycopg2://ada:{password}@db:5432/app", f"mongodb://ada:{password}@one:1,two:2/?tls=true",
+        f"redis://:{password}@c:6379/1", f"postgresql:///app?host=db&password={password}", f"ada:{password}@db/app",
+        "mongodb://m/?authMechanismProperties=AWS_SESSION_TOKEN:s3cret",
+    ):
+        shown = address_for_people(address)
+        assert "s3" not in shown and "cret" not in shown and "ada" not in shown, shown
+    assert address_for_people("mongodb://ada:pw@one:1,two:2/x?tls=true") == "mongodb://one:1,two:2/x"
+    assert address_for_people(None) == ""
+
+
+@pytest.mark.parametrize("password", ["p[ss", "p#ss", "p/ss"])
+def test_a_password_that_the_database_takes_starts_the_store(password, monkeypatch):
+    """The line for the log parsed the address more strictly than SQLAlchemy does,
+    and an app that worked no longer started (a review, 2026-12-30)."""
+    from omnicoreagent.core.memory_store import sql_db_memory
+
+    seen = []
+    monkeypatch.setattr(sql_db_memory.logger, "debug", lambda text, *_: seen.append(str(text)))
+    sql_db_memory.SQLConnectionManager().initialize(f"postgresql+psycopg2://ada:{password}@127.0.0.1:1/app")
+    assert any("127.0.0.1:1/app" in line for line in seen) and not any("ss@" in line or "ada" in line for line in seen)
+
+
+@pytest.mark.parametrize("config", [
+    {"backend": "redis", "uri": "redis://:s3cret@h/0"}, {"backend": "mongodb", "uri": "mongodb://ada:s3cret@db/"},
+])
+def test_a_mistake_in_the_task_store_config_shows_no_password(config):
+    from omnicoreagent.background.models import TaskStoreConfig
+
+    with pytest.raises(ValueError, match="requires") as raised:
+        TaskStoreConfig(**config)
+    assert "s3cret" not in str(raised.value)
 
 
 @pytest.mark.asyncio
