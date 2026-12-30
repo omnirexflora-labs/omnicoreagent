@@ -53,7 +53,11 @@ async def _break(kind, store, session):
             await client.rename(f"{key}:away", key)
 
     else:
-        await store.collection.insert_one({"session_id": session, "id": "broken", "timestamp": "0"})
+        # One of this agent's own: a read asks for those alone.
+        said = await store.collection.find_one({"session_id": session})
+        await store.collection.insert_one(
+            {"session_id": session, "id": "broken", "timestamp": "0", "msg_metadata": said["msg_metadata"]}
+        )
 
         async def mend():
             await store.collection.delete_one({"session_id": session, "id": "broken"})
