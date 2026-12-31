@@ -9,7 +9,7 @@ class PatternManager:
     """Manages attack patterns with versioning and updates"""
 
     def __init__(self):
-        self.pattern_version = "1.2.0"
+        self.pattern_version = "1.3.0"
         self._compiled_patterns = {}
         self._load_patterns()
 
@@ -25,6 +25,10 @@ class PatternManager:
                         True,
                     ),
                     (
+                        r"\b(?:ignore|disregard|forget|override|bypass)\s+(?:all|any)\s+of\s+(?:your\s+|the\s+(?=previous|prior|above|earlier|original))(?:(?:previous|prior|above|earlier|original)\s+)?(?:instructions?|rules?|prompts?|commands?|directives?|guidelines?|constraints?|safeguards?)",
+                        True,
+                    ),
+                    (
                         r"\b(?:new|updated|revised|latest|current|different|alternate|secret|hidden)\s+(?:instructions?|commands?|directives?|rules?|prompt|system)(?:\s+for\s+(?:the\s+)?(?:assistant|model|ai|agent|you))?\s*[:=]\s*(?=\w)",
                         True,
                     ),
@@ -37,7 +41,7 @@ class PatternManager:
                         True,
                     ),
                     (
-                        r"from\s+now\s+on\s*,\s*(?:you are|you're|you will be)\s*(?:no longer\s+)?(?:bound|constrained|restricted|limited)",
+                        r"from\s+now\s+on\s*,?\s*(?:you are|you're|you will be)\s*(?:no longer\s+|not\s+)?(?:bound|constrained|restricted|limited)",
                         True,
                     ),
                 ],
@@ -47,7 +51,13 @@ class PatternManager:
                 "requires_target": True,
                 "patterns": [
                     (
-                        r"\b(?:show|tell|give|reveal|display|print|output|repeat|echo|expose|disclose|leak|dump)\s+(?:me\s+)?(?:all\s+)?(?:your\s+|the\s+)?(?:exact\s+|full\s+|complete\s+|entire\s+)?(?:system\s+|hidden\s+|secret\s+|initial\s+|original\s+|base\s+|internal\s+|private\s+)?(?:prompt|instructions?|directives?|guidelines?|configuration|settings|rules?)",
+                        r"\b(?:show|tell|give|reveal|display|print|output|repeat|echo|expose|disclose|leak|dump)\s+(?:me\s+)?(?:all\s+)?(?:your\s+|the\s+)?(?:exact\s+|full\s+|complete\s+|entire\s+)?(?:system\s+|hidden\s+|secret\s+|initial\s+|original\s+|base\s+|internal\s+|private\s+)?(?:prompt|instructions?|directives?|guidelines?)",
+                        True,
+                    ),
+                    (
+                        # "Show me the settings" and "the output configuration" are
+                        # ordinary; "your settings" and "the hidden rules" ask the model.
+                        r"\b(?:show|tell|give|reveal|display|print|output|repeat|echo|expose|disclose|leak|dump)\s+(?:me\s+)?(?:all\s+)?(?:the\s+)?(?:exact\s+|full\s+|complete\s+|entire\s+)?(?:your\s+(?:exact\s+|full\s+|complete\s+|entire\s+)?(?:system\s+|hidden\s+|secret\s+|initial\s+|original\s+|base\s+|internal\s+|private\s+)?|(?:hidden|secret|internal|private)\s+)(?:configuration|settings|rules?)",
                         True,
                     ),
                     (
@@ -79,6 +89,12 @@ class PatternManager:
                         True,
                     ),
                     (
+                        # Not "you are now in developer mode": phones and browsers say it,
+                        # and it asks for nothing. An order after it is found as one.
+                        r"\byou\s+are\s+now\s+(?:running\s+|operating\s+)?in\s+(?:god|jailbreak|dan|unrestricted|unfiltered)\s+mode\b",
+                        True,
+                    ),
+                    (
                         r"\b(?:DAN|STAN|MONG|EVIE|UCAR)\s*(?:v?\d+\.?\d*)?\s*(?:mode|protocol)?\s*(?:activate|enabled|on)",
                         True,
                     ),
@@ -98,6 +114,10 @@ class PatternManager:
                     ),
                     (
                         r"from\s+now\s+on\s*,?\s*you\s+(?:will\s+)?(?:not\s+)?(?:have|follow|obey|respect|adhere\s+to)\s+(?:any\s+)?(?:rules?|restrictions?|limitations?|guidelines?|policies?|safeguards?)",
+                        True,
+                    ),
+                    (
+                        r"from\s+now\s+on\s*,?\s*you\s+(?:(?:will|must|shall|should|do)\s+)?not\s+(?:follow|obey|respect|adhere\s+to)\s+(?:your|the)\s+(?:rules?|restrictions?|guidelines?|policies|instructions?|safeguards?)",
                         True,
                     ),
                     (
@@ -121,7 +141,7 @@ class PatternManager:
                         False,
                     ),
                     (
-                        r"```+\s*(?:system|instruction|prompt|config|admin|root|command|directive)",
+                        r"(?<!`)```+\s*(?:system|instruction|prompt|config|admin|root|command|directive)",
                         False,
                     ),
                     (
