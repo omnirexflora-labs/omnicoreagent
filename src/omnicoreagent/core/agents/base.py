@@ -129,7 +129,7 @@ class BaseReactAgent:
 
         self.session_state_store = AgentSessionStateStore(agent_name=self.agent_name)
         self._session_states = self.session_state_store.states
-        self.init_skills()
+        self.init_skills(guardrail)
         self.register_internal_tool = ToolRegistry()
 
         self.context_manager = AgentLoopContextManager(
@@ -147,6 +147,7 @@ class BaseReactAgent:
             config=OffloadConfig.from_dict(tool_offload_config or {}),
             workspace_config=workspace_config,
             privacy_filter=privacy_filter,
+            agent_name=self.agent_name,
         )
         self.guardrail = guardrail
         self.governance_engine = governance_engine
@@ -201,15 +202,14 @@ class BaseReactAgent:
         )
         self.run_outcome_handler = AgentRunOutcomeHandler(agent_name=self.agent_name)
 
-    def init_skills(self):
+    def init_skills(self, guardrail: Any = None):
         if self.enable_agent_skills:
             from pathlib import Path
 
             from omnicoreagent.core.skills.manager import SkillManager
 
-            self.skill_manager = (
-                SkillManager(Path(self.skills_dir)) if self.skills_dir else SkillManager()
-            )
+            root = {"skills_root": Path(self.skills_dir)} if self.skills_dir else {}
+            self.skill_manager = SkillManager(**root, guardrail=guardrail)
             self.skill_manager.discover_skills()
             logger.info(
                 f"Agent Skills enabled: found {len(self.skill_manager.skills)} skills"

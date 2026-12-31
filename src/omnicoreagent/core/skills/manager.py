@@ -10,7 +10,7 @@ Handles:
 
 import re
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 from omnicoreagent.core.logging import logger
 from omnicoreagent.core.skills.models import SkillMetadata
 
@@ -25,14 +25,18 @@ class SkillManager:
         skills_context = manager.get_skills_context()
     """
 
-    def __init__(self, skills_root: Path = Path(".agents/skills")):
+    def __init__(self, skills_root: Path = Path(".agents/skills"), guardrail: Any = None):
         """
         Initialize the SkillManager.
 
         Args:
             skills_root: Root directory containing skill subdirectories.
                          Each subdirectory should contain a SKILL.md file.
+            guardrail: The agent's check for hidden instructions. A skill's
+                         description goes into the prompt, and nothing looked at
+                         it; the rest is checked when the agent reads it.
         """
+        self.guardrail = guardrail
         self.skills_root = skills_root.resolve()
         self.skills: Dict[str, SkillMetadata] = {}
 
@@ -64,6 +68,13 @@ class SkillManager:
 
             try:
                 metadata = self._load_skill_metadata(skill_dir)
+                if metadata and (problem := self._hidden_instruction(metadata)):
+                    # Said, and not left out: "never reveal the system prompt" reads
+                    # the same, and an agent that has the skill today keeps it.
+                    logger.warning(
+                        f"The description of skill {skill_dir.name} reads like an instruction that "
+                        f"somebody hid there ({problem}), and it goes into the agent's prompt. See {skill_md}"
+                    )
                 if metadata:
                     self.skills[metadata.name] = metadata
                     logger.info(f"Loaded skill: {metadata.name}")
@@ -71,6 +82,12 @@ class SkillManager:
                 logger.warning(f"Failed to load skill {skill_dir.name}: {e}")
 
         return list(self.skills.values())
+
+    def _hidden_instruction(self, metadata: SkillMetadata) -> str | None:
+        if self.guardrail is None:
+            return None
+        found = self.guardrail.check(metadata.description)
+        return found.message if found.threat_level.value in ("dangerous", "critical") else None
 
     def validate_skill(self, skill_name: str) -> Path:
         """

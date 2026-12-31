@@ -208,6 +208,37 @@ and read them. Artifacts saved by those versions have no owner, so their IDs sti
 open them. If one deployment serves several users, delete the old files in
 `workspace/artifacts/` when you upgrade.
 
+### How long saved results are kept
+
+Every result is kept until you give a number of days:
+
+```python
+agent_config = {"tool_offload": {"retention_days": 30}}
+```
+
+The agent then removes what it saved more than 30 days ago, beside its first run and once a day after that.
+These stay, however old they are:
+
+- **a result that is still in use**: its session has a run that can go on (at work, interrupted, waiting for a person
+  or a budget, or past its deadline), or such a run names it
+- **what a [goal](/docs/core-concepts/goals) saved**, until the goal has been over, or deleted, for as many days
+- **another agent's results**, and any file that isn't a saved result
+- **a result that doesn't say whose it is**: saved by 0.8.2 or earlier, or with `include_metadata` off
+- **what a process with another memory saved.** Its runs can't be seen from here. With the memory in the process
+  (the default), that is everything saved before the last restart, so give an agent that cleans up a database. One that
+  moves to another address counts as another memory. Servers with separate databases at `localhost` are told apart, but
+  not two copies of one database at the same address: give those separate workspaces
+
+An agent can look back at a conversation from last month and ask for a result that is gone. It is told that an old
+one may have been removed, and can call the tool again. Choose a number that is longer than people take to come back.
+
+`await agent.prune_tool_results()` cleans up now and returns the counts: `removed`, `in_use`, and `unmarked` for the
+last two kinds. Once you know that no other agent or server needs those, `prune_tool_results(unmarked=True)` removes
+them too, if they are old enough and not in use. `agent.telemetry_retention_status()["tool_results"]` shows the last clean-up. When the
+memory store can't be read, nothing is removed.
+
+### Trimming before each model call
+
 **Context management.** Before every model call, `AgentLoopContextManager`
 measures the run's messages: in `token_budget` mode, tokens against
 `threshold_percent` of `value`; in `sliding_window` mode, non-system message
@@ -242,7 +273,7 @@ counted, so very large recent messages can still go over.
 | `tool_offload.enabled` | `True` | Save large tool results to the workspace. |
 | `tool_offload.threshold_bytes` / `threshold_tokens` | `2000` / `500` | Over either one, the result is offloaded. |
 | `tool_offload.max_preview_lines` / `max_preview_tokens` | `10` / `150` | The size of the preview the model gets. |
-| `tool_offload.retention_days` | `7` | Accepted, but nothing is deleted automatically today: remove old files in `workspace/artifacts/` yourself. |
+| `tool_offload.retention_days` | `None` | Remove saved results older than this many days. `None` keeps them all. See [below](#how-long-saved-results-are-kept). |
 | `memory_config.mode` / `value` | `"sliding_window"` / `10000` | History a run starts with: the latest `value` messages, or (`token_budget`) up to `value` tokens. See [Memory](/docs/core-concepts/memory). |
 
 ```python

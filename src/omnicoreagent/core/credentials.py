@@ -149,3 +149,21 @@ def _scrub(value: Any, ordered: tuple[str, ...]) -> Any:
     if isinstance(value, tuple):
         return tuple(_scrub(item, ordered) for item in value)
     return value
+
+
+def address_for_people(address: Any) -> str:
+    """Where a database is, for a message or a log: its host and its name, without
+    who signs in to it and without its options, which can carry a password too. One
+    that could not be reached was named with its password (a review, 2026-12-30).
+
+    By hand: a password with ``#``, ``/`` or ``[`` in it works with SQLAlchemy and
+    pymongo, while ``urlsplit`` refused it, and the app with it, or took the start of
+    the password for the host (another review, the same day)."""
+    address = str(address or "")
+    begins = re.match(r"[\w+.-]+://", address)
+    scheme = begins.group() if begins else ""
+    rest = address[len(scheme):]
+    if "?" in rest and "@" in rest.partition("?")[2]:
+        # An option with an "@" in it, or a password with a "?": nobody can say.
+        return f"{scheme}(not shown)"
+    return scheme + rest.partition("?")[0].rpartition("@")[2]

@@ -568,6 +568,9 @@ class Goals:
                         [goal_id],
                     ) from None
             await _forget_spending(agent, item.goal_id)
+            offloader = getattr(getattr(agent, "agent", None), "tool_offloader", None)
+            if offloader is not None and offloader.config.enabled:
+                await asyncio.to_thread(offloader.let_go_of, f"goal:{item.goal_id}")
             await self._store.delete_messages(item.task_id)
             for run in await self._store.list_runs(item.task_id):
                 await asyncio.to_thread(self._manager._workspace_io.delete_own_files, run)
@@ -581,6 +584,15 @@ class Goals:
                 if mark.forgotten and mark.origin == f"goal:{item.goal_id}":
                     await self._store.delete_goal(mark.goal_id)
             await self._store.delete_goal(item.goal_id)
+
+    async def sessions_over_before(self, agent_id: str, moment: datetime) -> list[str]:
+        """The sessions of an agent's goals that ended before then: what their
+        work saved may go."""
+        return [
+            f"goal:{goal.goal_id}"
+            for goal in await self._store.list_goals(agent_id=agent_id)
+            if not goal.is_open and goal.closed_at is not None and ensure_utc(goal.closed_at) < moment
+        ]
 
     async def _leave_a_mark(self, goal: Goal) -> None:
         outcome = _fingerprint(goal.outcome)

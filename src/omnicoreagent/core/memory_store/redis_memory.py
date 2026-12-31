@@ -9,7 +9,8 @@ from omnicoreagent.core.budgets import (
     counters_view,
     legacy_budget_parts,
 )
-from omnicoreagent.core.memory_store.base import AbstractMemoryStore
+from omnicoreagent.core.memory_store.base import AbstractMemoryStore, HistoryUnreadableError
+from omnicoreagent.core.credentials import address_for_people
 from omnicoreagent.core.logging import logger
 from omnicoreagent.core.memory_store.utils import utc_now_str
 from omnicoreagent.core.summarizer.summarizer_engine import (
@@ -18,6 +19,20 @@ from omnicoreagent.core.summarizer.summarizer_engine import (
 from omnicoreagent.core.summarizer.summarizer_types import SummaryConfig
 from datetime import datetime, timezone
 
+
+
+def _message(entry: str) -> dict[str, Any]:
+    """A stored entry as the message it is. One that is damaged raises as one that
+    is no JSON does, and costs the session nothing but itself."""
+    try:
+        message = json.loads(entry)
+    except RecursionError:
+        message = None  # nested thousands deep
+    if not isinstance(message, dict) or isinstance(message.get("id"), (list, dict)):
+        raise json.JSONDecodeError("not a message", str(entry)[:200], 0)
+    if not isinstance(message.get("msg_metadata"), dict):
+        message["msg_metadata"] = {}
+    return message
 
 
 class RedisConnectionManager:
@@ -113,6 +128,7 @@ class RedisMemoryStore(AbstractMemoryStore):
         """
         # Counters left in the 0.5.x shape are looked for once per key.
         self._legacy_budgets_moved: set[str] = set()
+        self.redis_url = redis_url
         if redis_url is None:
             logger.debug("RedisMemoryStore skipped - redis_url not provided")
             self._connection_manager = None
@@ -125,7 +141,7 @@ class RedisMemoryStore(AbstractMemoryStore):
         self.memory_config: dict[str, Any] = {}
         self.summary_config: dict[str, Any] = {}
         self.summarize_fn: Callable = None
-        logger.debug(f"Initialized RedisMemoryStore with redis_url: {redis_url}")
+        logger.debug(f"Initialized RedisMemoryStore with redis_url: {address_for_people(redis_url)}")
 
     async def _get_client(self) -> redis.Redis:
         """Get Redis client from connection manager or direct client."""
@@ -230,13 +246,10 @@ class RedisMemoryStore(AbstractMemoryStore):
 
             raw_messages = await client.zrange(key, 0, -1)
 
-            if not raw_messages:
-                return []
-
             result = []
             for msg_json in raw_messages:
                 try:
-                    msg = json.loads(msg_json)
+                    msg = _message(msg_json)
                     if msg.get("status", "active") != "active":
                         continue
                     if (
@@ -246,72 +259,74 @@ class RedisMemoryStore(AbstractMemoryStore):
                         continue
                     result.append(msg)
                 except json.JSONDecodeError:
-                    logger.warning(f"Failed to parse message JSON: {msg_json}")
+                    logger.warning(f"Passed over an entry of session {session_id} that is no message")
                     continue
-
-            result, summary_msg, summarized_ids = await apply_summarization_logic(
-                messages=result,
-                memory_config=self.memory_config,
-                summary_config=self.summary_config,
-                summarize_fn=self.summarize_fn,
-                agent_name=agent_name,
-            )
-
-            if summarized_ids and summary_msg:
-                summary_id = str(uuid.uuid4())
-                summary_msg["id"] = summary_id
-
-                dt = datetime.now(timezone.utc)
-                timestamp_iso = dt.isoformat()
-                timestamp_score = dt.timestamp()
-
-                summary_redis_msg = {
-                    "id": summary_id,
-                    "role": summary_msg["role"],
-                    "content": summary_msg["content"],
-                    "session_id": session_id,
-                    "msg_metadata": summary_msg["msg_metadata"],
-                    "timestamp": timestamp_iso,
-                    "status": "active",
-                    "inactive_reason": None,
-                    "summary_id": None,
-                }
-
-                async def _background_persist_summary():
-                    client = None
-                    try:
-                        client = await self._get_client()
-                        key = f"omnicoreagent_memory:{session_id}"
-
-                        await client.zadd(
-                            key, {json.dumps(summary_redis_msg): timestamp_score}
-                        )
-
-                        await self.mark_messages_summarized(
-                            message_ids=summarized_ids,
-                            summary_id=summary_id,
-                            retention_policy=getattr(
-                                self.summary_config.retention_policy,
-                                "value",
-                                self.summary_config.retention_policy,
-                            ),
-                        )
-                    except Exception as e:
-                        logger.error(f"Background Redis persistence failed: {e}")
-                    finally:
-                        if self._connection_manager and client:
-                            self._connection_manager.release_client()
-
-                asyncio.create_task(_background_persist_summary())
-
-            return result
-
         except Exception as e:
             logger.error(f"Failed to get messages: {e}")
-            return []
+            raise HistoryUnreadableError(session_id, e) from e
         finally:
             if self._connection_manager and client:
                 self._connection_manager.release_client()
+
+        if not result:
+            return []
+
+        result, summary_msg, summarized_ids = await apply_summarization_logic(
+            messages=result,
+            memory_config=self.memory_config,
+            summary_config=self.summary_config,
+            summarize_fn=self.summarize_fn,
+            agent_name=agent_name,
+        )
+
+        if summarized_ids and summary_msg:
+            summary_id = str(uuid.uuid4())
+            summary_msg["id"] = summary_id
+
+            dt = datetime.now(timezone.utc)
+            timestamp_iso = dt.isoformat()
+            timestamp_score = dt.timestamp()
+
+            summary_redis_msg = {
+                "id": summary_id,
+                "role": summary_msg["role"],
+                "content": summary_msg["content"],
+                "session_id": session_id,
+                "msg_metadata": summary_msg["msg_metadata"],
+                "timestamp": timestamp_iso,
+                "status": "active",
+                "inactive_reason": None,
+                "summary_id": None,
+            }
+
+            async def _background_persist_summary():
+                client = None
+                try:
+                    client = await self._get_client()
+                    key = f"omnicoreagent_memory:{session_id}"
+
+                    await client.zadd(
+                        key, {json.dumps(summary_redis_msg): timestamp_score}
+                    )
+
+                    await self.mark_messages_summarized(
+                        message_ids=summarized_ids,
+                        summary_id=summary_id,
+                        retention_policy=getattr(
+                            self.summary_config.retention_policy,
+                            "value",
+                            self.summary_config.retention_policy,
+                        ),
+                    )
+                except Exception as e:
+                    logger.error(f"Background Redis persistence failed: {e}")
+                finally:
+                    if self._connection_manager and client:
+                        self._connection_manager.release_client()
+
+            asyncio.create_task(_background_persist_summary())
+
+        return result
 
     async def clear_memory(
         self, session_id: str = None, agent_name: str = None
@@ -350,6 +365,16 @@ class RedisMemoryStore(AbstractMemoryStore):
             if self._connection_manager and client:
                 self._connection_manager.release_client()
 
+    @staticmethod
+    async def _entries(client: redis.Redis, key: str, **options: Any) -> list:
+        """One session's entries, for a walk over all of them. A damaged session is
+        passed over: no summary was marked in any session after it (2026-12-30)."""
+        try:
+            return await client.zrange(key, 0, -1, **options)
+        except redis.ResponseError as exc:
+            logger.warning(f"Passed over {key}: {exc}")
+            return []
+
     async def _clear_agent_from_session(
         self, client: redis.Redis, session_id: str, agent_name: str
     ) -> None:
@@ -364,7 +389,7 @@ class RedisMemoryStore(AbstractMemoryStore):
         to_remove = []
         for msg_json in messages:
             try:
-                msg_data = json.loads(msg_json)
+                msg_data = _message(msg_json)
                 if msg_data.get("msg_metadata", {}).get("agent_name") == agent_name:
                     to_remove.append(msg_json)
             except json.JSONDecodeError:
@@ -398,14 +423,14 @@ class RedisMemoryStore(AbstractMemoryStore):
         total_removed = 0
 
         for key in keys:
-            messages = await client.zrange(key, 0, -1)
+            messages = await self._entries(client, key)
             if not messages:
                 continue
 
             to_remove = []
             for msg_json in messages:
                 try:
-                    msg_data = json.loads(msg_json)
+                    msg_data = _message(msg_json)
                     if msg_data.get("msg_metadata", {}).get("agent_name") == agent_name:
                         to_remove.append(msg_json)
                 except json.JSONDecodeError:
@@ -470,7 +495,7 @@ class RedisMemoryStore(AbstractMemoryStore):
             keys = await self._scan_keys(client, pattern)
 
             for key in keys:
-                raw_messages = await client.zrange(key, 0, -1, withscores=True)
+                raw_messages = await self._entries(client, key, withscores=True)
                 if not raw_messages:
                     continue
 
@@ -479,7 +504,7 @@ class RedisMemoryStore(AbstractMemoryStore):
 
                 for msg_json, score in raw_messages:
                     try:
-                        msg = json.loads(msg_json)
+                        msg = _message(msg_json)
                         if msg.get("id") in message_ids_set:
                             if retention_policy == "delete":
                                 to_remove.append(msg_json)

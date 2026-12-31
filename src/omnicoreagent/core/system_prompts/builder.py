@@ -5,11 +5,13 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
+from omnicoreagent.core.skills.lessons import catalog_of, lessons_beside
 from omnicoreagent.core.types import Message
 from omnicoreagent.core.system_prompts.extensions import (
     agent_skills_additional_prompt,
     artifact_tool_additional_prompt,
     build_subagents_additional_prompt,
+    lessons_additional_prompt,
     tools_retriever_additional_prompt,
     workspace_files_additional_prompt,
 )
@@ -64,15 +66,16 @@ class AgentPromptContextBuilder:
             sections.append(tools_retriever_additional_prompt)
 
         skills_context = ""
-        if self.enable_agent_skills and self.skill_manager:
-            skills_context = self.skill_manager.get_skills_context()
-
-        has_skill_tools = {
-            "read_skill_file",
-            "run_skill_script",
-        }.issubset(available_tools)
-        if skills_context and has_skill_tools:
+        own_skills = self.skill_manager if self.enable_agent_skills else None
+        if own_skills and {"read_skill_file", "run_skill_script"}.issubset(available_tools):
+            skills_context = own_skills.get_skills_context()
+        lessons = lessons_beside(own_skills) if "read_skill_file" in available_tools else {}
+        if skills_context:
             sections.append(agent_skills_additional_prompt)
+        elif lessons:
+            sections.append(lessons_additional_prompt)
+        if lessons:
+            skills_context = "\n".join(filter(None, [catalog_of(lessons), skills_context]))
 
         subagents_prompt = build_subagents_additional_prompt(
             enable_dynamic_spawn=(
@@ -94,7 +97,7 @@ class AgentPromptContextBuilder:
         if self.is_tool_offload_enabled() and "read_artifact" in available_tools:
             sections.append(artifact_tool_additional_prompt)
 
-        if skills_context and has_skill_tools:
+        if skills_context:
             sections.append(f"[AVAILABLE SKILLS]\n{skills_context}")
 
         # Only extension instructions use capability names. User instructions are

@@ -41,7 +41,13 @@ works as it did. What changes for an app that upgrades is in
 - **[`goals.settle_call`](/docs/core-concepts/goals#once-you-know-what-happened)** says what came of a call that was cut off,
   and takes back a no. `uncertain_repeat="ask_always"` leaves nothing to a guess.
 - **A goal keeps the latest 200 notes of its agent.** Each run is shown the latest, and can look in the others by a word.
+- **[Learning](/docs/core-concepts/learning).** An agent writes a lesson from its own runs that went wrong. The lesson is tested on
+  finished runs, done again as practice in which no tool runs, and used once it is clearly better and a person agrees.
+  `register_agent(learns=Learning(measure=, budget=))`, `manager.lessons`, an undo, and a budget of its own. Off until you turn it on.
 - `run_history_days` and `workers` on `BackgroundAgentManager`.
+- **[`tool_offload["retention_days"]`](/docs/core-concepts/context-engineering#how-long-saved-results-are-kept) removes old tool
+  results.** It was accepted and did nothing. Results that a run or a goal in progress may ask for stay. The default is
+  now `None`, which keeps everything. `agent.prune_tool_results()` does it now.
 
 ### Changed
 
@@ -49,12 +55,28 @@ works as it did. What changes for an app that upgrades is in
   It held its task until somebody called `resume_run`.
 - **A second message in a busy session is refused** with `SessionBusyError` (409 over HTTP) before anything of it is
   saved.
+- **A background run that `shutdown()` stops goes on with the next worker,** from its last step. It failed, or started over
+  with retries left. [Some runs](/docs/core-concepts/background-agents#starting-and-shutting-down) still end there: those
+  that a script runs without a worker, and those of an agent with its own `run` method.
+- **A run fails when its session's history can't be read,** with `HistoryUnreadableError`. It went on as if the
+  conversation had never happened.
 - **Summaries of a long history count toward budgets.**
+- **A warning when a skill's description reads like an attack on the agent.** Every description goes into the agent's
+  instructions, and only the rest of a skill was screened. The skill is still used.
 - **Retention is applied every day**, not only when the process starts.
 
 ### Fixed
 
 - A failed summary no longer removes the older messages it was to replace.
+- **On MongoDB an agent sees the latest messages of a long session.** It was given the first 1,000, and nothing after them.
+- **`run_until_terminal` and `run_now(wait=True)` wait for a run that a worker took first.** They gave it back at once,
+  unfinished. A caller is answered too when the manager shuts down.
+- **The app hears that a goal was met, or that a person is needed, also when the database had just restarted.** One failed
+  query lost that news.
+- **One damaged entry in Redis no longer costs a session its history,** or the other sessions their summaries.
+- **A MongoDB or other database address in an error or a log carries no password.**
+- **A model that numbers its calls from zero in every answer** no longer has a later call taken for an earlier one. After a
+  crash, that call could be repeated or left out.
 - Two calls to the same sub-agent in one step take turns. One used to fail.
 - **A yes about one call no longer settles another.** After a call was lost, any answer about the same tool counted for
   it, so the lost one could be repeated without a question. An answer is about the call that was shown, with its

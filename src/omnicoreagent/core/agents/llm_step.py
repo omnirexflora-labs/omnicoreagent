@@ -13,6 +13,7 @@ from omnicoreagent.core.agents.llm_response import (
     extract_response_content,
     extract_response_usage,
     normalize_model_turn,
+    with_ids_of_its_own,
 )
 from omnicoreagent.core.telemetry import (
     ActorType,
@@ -276,7 +277,7 @@ class AgentLlmStepRunner:
                     telemetry_recorder=telemetry_recorder,
                     debug=debug,
                 )
-                response = normalize_model_turn(response)
+                response = with_ids_of_its_own(normalize_model_turn(response))
             return AgentLlmStepResult(
                 response=response,
                 model_call_span_id=model_call_span_id,
@@ -522,7 +523,7 @@ class AgentLlmStepRunner:
                     COUNTERS.inc(
                         "omniserve_model_retries_total", len(retries), model=model_label
                     )
-            normalized = normalize_model_turn(response)
+            normalized = with_ids_of_its_own(normalize_model_turn(response))
             model_facts = self._model_call_facts(
                 llm_connection,
                 telemetry_recorder,

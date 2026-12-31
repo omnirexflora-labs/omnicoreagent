@@ -417,3 +417,27 @@ async def test_the_notice_is_saved_before_the_state_it_is_about(what, monkeypatc
             assert order == ["save_notice", "set_schedule_paused"]
     finally:
         await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_notice_whose_save_failed_is_saved_again():
+    """The database had restarted. The save of the notice met the old connection,
+    the save of the goal the new one, and nobody heard that it was met."""
+    items = []
+    agent, manager = await _setup("done", tell=items.append)
+    save, tries = manager.task_store.save_notice, []
+
+    async def save_notice(notice):
+        tries.append(notice.key)
+        if len(tries) < 3:
+            raise ConnectionError("terminating connection due to administrator command")
+        await save(notice)
+
+    manager.task_store.save_notice = save_notice
+    try:
+        await manager.goals.create("g", outcome="x")
+        await manager.goals.note_progress("g", "did it", done=True)
+        (item,) = await _told(items)
+        assert item.kind == AttentionKind.ACCEPT and len(set(tries)) == 1
+    finally:
+        await manager.shutdown()

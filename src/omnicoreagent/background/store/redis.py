@@ -47,6 +47,7 @@ from omnicoreagent.background.errors import (
     TaskStoreError,
 )
 from omnicoreagent.background.goal_models import OPEN_GOAL_STATUSES, Goal, GoalStatus
+from omnicoreagent.background.lesson_models import LessonBook
 from omnicoreagent.background.models import (
     ACTIVE_RUN_STATUSES,
     TERMINAL_RUN_STATUSES,
@@ -71,6 +72,8 @@ from omnicoreagent.background.store.base import (
     goal_conflict,
     claimed,
     goal_to_save,
+    lessons_conflict,
+    lessons_to_save,
 )
 
 T = TypeVar("T")
@@ -434,6 +437,30 @@ class RedisTaskStore(AbstractTaskStore):
     async def delete_agent_stop(self, agent_id: str) -> None:
         client = await self._connection()
         await client.hdel(self.key("agent_stops"), agent_id)
+
+    # --- lessons ----------------------------------------------------------
+
+    async def save_lessons(self, book: LessonBook) -> LessonBook:
+        key = self.key("lessons", book.agent_id)
+
+        async def work(pipe):
+            data = await pipe.hget(key, "data")
+            current = LessonBook.model_validate_json(data) if data else None
+            if (current.version if current else 0) != book.version:
+                raise lessons_conflict(book)
+            saved = lessons_to_save(book)
+            pipe.multi()
+            self._write(pipe, key, saved)
+            return saved
+
+        return await self._transaction([key], work)
+
+    async def get_lessons(self, agent_id: str) -> LessonBook | None:
+        return await self._load(self.key("lessons", agent_id), LessonBook)
+
+    async def delete_lessons(self, agent_id: str) -> None:
+        client = await self._connection()
+        await client.delete(self.key("lessons", agent_id))
 
     # --- goals ------------------------------------------------------------
 

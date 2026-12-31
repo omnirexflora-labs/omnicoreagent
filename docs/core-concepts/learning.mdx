@@ -1,0 +1,240 @@
+---
+title: "Learning"
+description: "Let an agent write lessons from its own mistakes, test each one on past work, and use it once a person agrees"
+icon: "seedling"
+---
+
+# Learning
+
+<Info>
+Part of the next release, and not in the published version yet ([what is coming](/docs/changelog)).
+</Info>
+
+A support agent keeps forgetting to say when an order arrives. You could change its instructions. Or it notices by itself, writes
+the lesson down, shows with a test that the lesson helps, and asks you if it may keep it.
+
+```mermaid
+flowchart LR
+    R[Runs] --> J{Your function: was it right?}
+    J -->|several weren't| L[The agent writes a lesson]
+    L --> C[Checked: no names, no secrets, no hidden instructions]
+    C --> T[Tested in practice on finished runs]
+    T -->|clearly better| P{A person says yes}
+    P --> U[Used from the next run on]
+    U -->|real runs get worse, or you undo it| B[Taken back]
+```
+
+Learning is off until you turn it on, with two things that only you can give: a function that says if a run was right, and a budget.
+
+## Turn it on
+
+```python
+from omnicoreagent import BackgroundAgentManager, MemoryRouter, OmniCoreAgent, ToolRegistry
+from omnicoreagent.background import Learning, PracticeRun
+
+tools = ToolRegistry()
+
+
+@tools.register_tool("look_up_order", idempotent=True)
+def look_up_order(order_id: str) -> dict:
+    """What we know about an order."""
+    return {"order_id": order_id, "status": "on its way", "delivery_date": "Friday"}
+
+
+def gave_the_date(run: PracticeRun) -> bool | None:
+    found = [call.result for call in run.called("look_up_order") if isinstance(call.result, dict)]
+    if not found:
+        return None  # not about an order, so this says nothing
+    return found[0]["delivery_date"] in run.answer
+
+
+def tell_a_person(item) -> None:
+    print(item.kind.value, "|", item.question)
+
+
+agent = OmniCoreAgent(
+    name="support",
+    system_instruction="Answer questions about orders.",
+    model_config={"provider": "openai", "model": "gpt-5.4-mini"},
+    local_tools=tools,
+    memory_router=MemoryRouter("sql"),
+)
+manager = BackgroundAgentManager(task_store="sql", on_attention=tell_a_person)
+
+
+async def main():
+    await manager.register_agent(
+        "support",
+        agent,
+        learns=Learning(
+            measure=gave_the_date,
+            budget=[{"meter": "model_cost_usd", "limit": 4.0}],  # for one lesson
+            budget_per_month=[{"meter": "model_cost_usd", "limit": 40.0}],
+        ),
+    )
+    await manager.start()
+```
+
+Your function is given each run as a `PracticeRun`: the `request`, the `answer`, and the `calls` it made, each with its `tool`,
+`arguments` and `result`. It returns `True`, `False`, a number from 0 to 1, or `None` when it can't say. It can be async.
+`run.practised` is `False` for a real run. It has a minute for each run, and what it spends itself, say on a model that judges, is in none of
+the budgets below.
+
+`"sql"` reads its address from `DATABASE_URL`, such as `sqlite:///./support.db`.
+
+Functions are not saved. Give `learns=` each time your program starts, in every process that runs the agent. A process that leaves it
+out runs the agent without its lessons.
+
+## What happens then
+
+1. **Every run that ends is judged** by your function. One that took too long is wrong. One that ended because the model was down, or a
+   budget had run out, doesn't count. The judging goes on after the answer was given. A script
+   that ends calls `await manager.lessons.judge_now()` first, or those runs aren't learned from. `shutdown()` waits three seconds for it.
+2. **Once a day the agent looks back.** When three or more runs went wrong with the lessons it has now, it is shown up to six of them and
+   writes one lesson: a name, when it applies, and what to do then. `look_every` and `after_failures` change that. With
+   `after_failures=0` it writes none, and only [tests yours](#offer-a-lesson-of-your-own).
+3. **The lesson is tested** on ten finished runs, twice with it and twice without. Until your function could judge enough runs, about a
+   dozen, the agent writes none.
+4. **A person is asked** through `on_attention`, with the lesson and what the test found.
+5. **From the next run on** the agent sees the lesson among its [skills](/docs/core-concepts/skills), and reads it when it applies.
+
+```python
+def tell_a_person(item):
+    if item.kind.value == "lesson":
+        print(item.lesson["instructions"], item.lesson["without"], item.lesson["with_it"])
+
+
+await manager.lessons.approve("give-the-date", by="ada")
+await manager.lessons.reject("give-the-date", by="ada", reason="We don't promise dates")
+```
+
+`Learning(ask_a_person=False)` uses a lesson as soon as its test says that it helps. It is still watched, and you can still undo it.
+
+Until you answer, nothing else is offered or tested. A lesson that was rejected, undone or found useless isn't offered again in the
+same words, and the agent is told your reason.
+
+When no lesson comes, ask why:
+
+```python
+look = await manager.lessons.last_look("support")
+print(look.at, look.found)
+```
+
+It says, for example, that the runs were all of one person, or that what the agent wrote held a name.
+
+<Note>
+Practice reads what a run did from the agent's own memory. Give the agent a [memory that lasts](/docs/core-concepts/memory), such as
+`MemoryRouter("sql")`. With the default one, past work is gone when the program stops, and a lesson waits for new runs.
+</Note>
+
+## The test
+
+A goal of thirty days can't be run twice, and its emails would go out again. So what is tested is one finished run, done again as **practice**:
+
+- **Nothing real happens.** The same request goes to the same model, with the history of that day. Every tool call is answered from
+  what was saved the first time. No tool runs: no email leaves, no file is written, and nothing is looked up.
+- **Other words, the same action.** An email with another text gets the answer that the first email got, and the agent is told so. A tool
+  that you marked `idempotent` counts as one that only reads, and has no answer to a question about something else.
+- **What can't be known doesn't count.** When most of what the agent asks has no saved answer, that piece of work is left out. So is work
+  that your function can't judge.
+
+Runs that gave work to other agents can't be practised on.
+
+Models don't answer the same way twice, so one try proves little. A lesson passes only if:
+
+- it did better by more than luck gives about one time in twenty, and
+- no work that always went right now always goes wrong, and
+- at least half of the work is work that the lesson wasn't taken from.
+
+This is what the test does with made-up lessons, for an agent that gets 60% of its work right. How often a good lesson passes depends on
+where the agent goes wrong: now and then on every piece of work, or always on the same ones.
+
+| Test | A useless lesson passes | One that adds 25 points passes | One that adds 40 points passes |
+|---|---|---|---|
+| 10 pieces, twice each. Wrong now and then | 2% | 41% | 96% |
+| 10 pieces, twice each. Always wrong on the same ones | 0% | 12% | 35% |
+| 20 pieces, twice each. Wrong now and then | 2% | 63% | 100% |
+| 20 pieces, twice each. Always wrong on the same ones | 0% | 47% | 81% |
+| 20 pieces, three times each. Wrong now and then | 3% | 89% | 100% |
+| 20 pieces, three times each. Always wrong on the same ones | 0% | 69% | 95% |
+
+You miss small improvements, and that is on purpose: a bad lesson that is kept does harm every day. `works` and `times` set the size. A
+larger test finds more and costs more.
+
+Two or three useless lessons in a hundred still pass. An agent that tested a useless one every day would pass about nine in a year, which is
+one more reason to have a person look.
+
+## What it costs
+
+A test is 40 practice runs: 10 pieces, twice with the lesson and twice without. If one run costs you $0.05, that is $2, and the lesson has to
+be written first. Some work turns out to be no use for a test and is replaced, so give `budget` about twice what 40 runs cost. A
+test stops early once nothing can change its answer. When a lesson fails, the runs without it are used again for the next one, as long as
+the work, the agent and your function are the same.
+
+Learning has a budget of its own, one for each lesson and one for the month, and never spends a goal's or a user's. Each model call is
+charged before it is made. When the money runs out during a test, the lesson isn't kept: half a test proves nothing. The agent may
+write the same one again.
+
+A model without a published price can't be counted in dollars. Set the limit in `model_tokens` or `model_calls`.
+
+## See and undo what it learned
+
+```python
+for lesson in await manager.lessons.list("support"):
+    print(lesson.name, lesson.version, lesson.status.value, lesson.why)
+
+undone = await manager.lessons.undo("give-the-date", by="ada")
+undone.back_to  # the version that is in use again, if there was one before
+undone.runs     # which of the latest runs had it
+```
+
+- **The version before it is back from the next run on.** A run in progress ends with what it began with.
+- **Each run notes which lessons it had**, in `lessons` on its record. An undo can't call back what those runs did.
+- **It is undone by itself** when real runs go clearly worse with it than before, and `on_attention` tells you (`lesson_undone`). Only the
+  latest lesson is watched, after 10, 20, 40, 80 and 160 judged runs with it.
+
+"Before" means the runs with the lessons it had until then, or, where those had fewer than 10 judged runs, with the ones before that. This
+catches a lesson that does real harm, not one that makes the agent a little worse: a small loss needs many runs to show. It also can't
+tell a bad lesson from work that became harder in the same days. If the work changed, offer the lesson again.
+
+`manager.lessons.forget("support")` removes everything the agent learned.
+
+## Offer a lesson of your own
+
+```python
+await manager.lessons.offer(
+    "support",
+    name="give-the-date",
+    description="When someone asks about an order",
+    instructions="Always give the delivery date.",
+)
+```
+
+It is tested like the agent's own, and waits for the same yes. Up to half of the test is work that went wrong, because that is where a lesson can
+show what it does. Name the runs you took it from with `came_from=["run_..."]`, and those are used. With too little past work it waits
+until there is enough.
+`await manager.lessons.work_now("support")` does now what the worker does by itself.
+
+## Never a fact about a person
+
+- **From more than one person.** When runs have a [user ID](/docs/core-concepts/memory#whose-conversation-it-is), a lesson has to come from the
+  runs of two users at least. What is true for one person is about the person, not about the work.
+- **Checked before the test.** A lesson that the agent wrote is refused when the check finds a name, an email or street address, a phone number,
+  an ID, a link, code, a secret, a sentence copied from one of those runs, or a hidden instruction. The check goes by rules, so it
+  catches many and not all, and it is weakest for names in languages that aren't written in Latin letters.
+- **So read a lesson before you say yes.** With `ask_a_person=False` nobody does, and a stranger's request is part of what lessons are
+  written from. Use it where the people who write to your agent are people you trust.
+- **Words only.** The agent writes no scripts, and a lesson gives it no tool and no permission that it doesn't have.
+- **Deleted with the session.** What people wrote stays on the runs' own records. Delete a session, and its runs are used no more. With
+  the lessons the runtime keeps run IDs and how right each run was, never whose it was or what they wrote.
+
+## Where lessons are kept
+
+In the [task store](/docs/core-concepts/background-agents#task-stores), one record for each agent. All servers that share the store have the
+same lessons, and only one of them tests at a time. If it stops in the middle, another goes on from the last piece of work, once it has heard
+nothing for as long as one piece can take: 26 minutes with the usual limits.
+
+Your own skills stay in your repository, and the agent can't change them. If a lesson has the name of one of yours, yours is used.
+
+If the task store can't be read when a run starts, the run has the lessons that the process knew last. An agent uses 30 lessons at most: the
+first line of each is part of every prompt.

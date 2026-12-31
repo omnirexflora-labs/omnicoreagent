@@ -15,6 +15,7 @@ from omnicoreagent.background.errors import (
     TaskStoreError,
 )
 from omnicoreagent.background.goal_models import Goal, GoalStatus
+from omnicoreagent.background.lesson_models import LessonBook
 from omnicoreagent.background.models import (
     ACTIVE_RUN_STATUSES,
     TERMINAL_RUN_STATUSES,
@@ -39,6 +40,8 @@ from omnicoreagent.background.store.base import (
     goal_conflict,
     claimed,
     goal_to_save,
+    lessons_conflict,
+    lessons_to_save,
 )
 
 
@@ -118,6 +121,7 @@ class InMemoryTaskStore(AbstractTaskStore):
         self._attempts: dict[str, BackgroundAttempt] = {}
         self._cancel_requested: set[str] = set()
         self._goals: dict[str, Goal] = {}
+        self._lessons: dict[str, LessonBook] = {}
         self._agent_stops: dict[str, AgentStop] = {}
         self._notices: dict[str, Notice] = {}
         self._messages: dict[str, Message] = {}
@@ -217,6 +221,24 @@ class InMemoryTaskStore(AbstractTaskStore):
     async def delete_agent_stop(self, agent_id: str) -> None:
         async with self._lock:
             self._agent_stops.pop(agent_id, None)
+
+    async def save_lessons(self, book: LessonBook) -> LessonBook:
+        async with self._lock:
+            current = self._lessons.get(book.agent_id)
+            if (current.version if current else 0) != book.version:
+                raise lessons_conflict(book)
+            saved = lessons_to_save(book)
+            self._lessons[book.agent_id] = saved
+            return _copy_model(saved)
+
+    async def get_lessons(self, agent_id: str) -> LessonBook | None:
+        async with self._lock:
+            book = self._lessons.get(agent_id)
+            return _copy_model(book) if book else None
+
+    async def delete_lessons(self, agent_id: str) -> None:
+        async with self._lock:
+            self._lessons.pop(agent_id, None)
 
     async def save_goal(self, goal: Goal, expected_version: int | None) -> Goal:
         async with self._lock:

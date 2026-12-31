@@ -144,7 +144,7 @@ class AskThenHang(Script):
         return "done"
 
 
-async def _shut_down_after(tmp_path, calls, done):
+async def _shut_down_after(tmp_path, calls, done, *, worker=True):
     """Start the job with a live worker, and shut the worker down once
     ``done()`` holds. Returns what the task store says about the run then."""
     ledger, reads = [], []
@@ -160,6 +160,8 @@ async def _shut_down_after(tmp_path, calls, done):
         task_id="job", agent_id="desk", query="refund 2001", schedule={"type": "manual"},
         retry_policy={"max_retries": 1, "initial_delay_seconds": 0},
     )
+    if worker:
+        await manager.start()
     run = await manager.run_now("job")
     waiting = asyncio.create_task(manager.run_until_terminal(run.run_id, timeout_seconds=30))
     for _ in range(200):
@@ -179,11 +181,20 @@ async def test_a_worker_shut_down_after_a_refund_does_not_queue_the_refund_again
 
     run = await store.get_run(run_id)
     assert ledger == ["2001"]
-    assert run.status == RunStatus.FAILED
-    assert run.metadata["side_effects"] == [
-        {"tool_name": "refund", "tool_call_id": "c1", "outcome": "success"}
-    ]
-    assert "worker shutdown" in run.error and "refund" in run.error
+    # The next worker goes on after the refund: it doesn't start over.
+    assert run.status == RunStatus.QUEUED and run.error is None
+    assert run.metadata["omnicoreagent.goes_on"] is True
+    assert "omnicoreagent.changed_nothing_yet" not in run.metadata
+
+
+@pytest.mark.asyncio
+async def test_a_script_shut_down_after_a_refund_does_not_refund_again(tmp_path):
+    """No worker may ever come for it, so it ends, as in 0.8.2."""
+    store, run_id, ledger, _ = await _shut_down_after(tmp_path, REFUND, lambda led, _: led, worker=False)
+
+    run = await store.get_run(run_id)
+    assert ledger == ["2001"] and run.status == RunStatus.FAILED
+    assert run.metadata["side_effects"] == [{"tool_name": "refund", "tool_call_id": "c1", "outcome": "success"}]
 
 
 @pytest.mark.asyncio

@@ -380,6 +380,14 @@ async def prune_telemetry_payloads(retention_days: int | None = None) -> int: ..
 
 Prune payloads while retaining references in currently stored traces.
 
+### `prune_tool_results`
+
+```python
+async def prune_tool_results(*, unmarked: bool = False) -> Dict[str, Any]: ...
+```
+
+Remove this agent's saved tool results older than `tool_offload["retention_days"]` now (`None`, the default, keeps them all). One that a run or a goal still in progress may ask for stays. `unmarked=True` counts as this agent's also the results that don't say whose they are: those saved by a version up to 0.8.2, or without `include_metadata`. Returns what was removed and what was kept.
+
 ### `read_telemetry_payload`
 
 ```python
@@ -496,7 +504,7 @@ Switch to a different memory store type.
 def telemetry_retention_status() -> Dict[str, Any]: ...
 ```
 
-Report the retention policy and the most recent cleanup results: traces, payloads, and run records (`runs`).
+Report the retention policy and the most recent cleanup results: traces, payloads, run records (`runs`) and saved tool results (`tool_results`).
 
 ### `training_records`
 

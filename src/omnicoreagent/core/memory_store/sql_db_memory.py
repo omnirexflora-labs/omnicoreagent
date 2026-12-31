@@ -11,7 +11,7 @@ import asyncio
 import contextvars
 import functools
 from concurrent.futures import ThreadPoolExecutor
-from omnicoreagent.core.memory_store.base import AbstractMemoryStore
+from omnicoreagent.core.memory_store.base import AbstractMemoryStore, HistoryUnreadableError
 from sqlalchemy import (
     Double,
     Integer,
@@ -43,6 +43,7 @@ from omnicoreagent.core.budgets import (
     legacy_budget_parts,
     refusal_for,
 )
+from omnicoreagent.core.credentials import address_for_people
 from omnicoreagent.core.logging import logger
 from omnicoreagent.core.sql_schema import create_tables
 from omnicoreagent.core.memory_store.utils import utc_now_str
@@ -214,7 +215,7 @@ class SQLConnectionManager:
                         event.listen(self._read_engine, "connect", _sqlite_connected)
                     self._read_session_factory = sessionmaker(bind=self._read_engine)
 
-                    logger.debug(f"[SQLManager] Created SQL connection pool: {db_url}")
+                    logger.debug(f"[SQLManager] Created SQL connection pool: {address_for_people(db_url)}")
 
                 except Exception as e:
                     logger.error(f"[SQLManager] Failed to create SQL engine: {e}")
@@ -552,7 +553,7 @@ class DatabaseMessageStore(AbstractMemoryStore):
             # (the rc7 gate, C7-1: two replicas on an empty database).
             create_tables(db_engine, Base.metadata)
 
-            logger.debug(f"DatabaseMessageStore initialized with: {db_url}")
+            logger.debug(f"DatabaseMessageStore initialized with: {address_for_people(db_url)}")
         else:
             self._sql_manager = None
             logger.debug(
@@ -792,7 +793,7 @@ class DatabaseMessageStore(AbstractMemoryStore):
                 return self._with_retry(_fetch_once)
             except Exception as e:
                 logger.error(f"Failed to get messages: {e}")
-                return []
+                raise HistoryUnreadableError(session_id, e) from e
 
         result = await self._in_pool(_fetch_messages)
 

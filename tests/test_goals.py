@@ -74,7 +74,7 @@ async def _until(manager, goal_id, *statuses, runs=None, seconds=10.0):
         goal = await manager.goals.get(goal_id)
         ended = [
             run for run in await manager.list_runs(task_id=goal.task_id)
-            if run.status not in {RunStatus.QUEUED, RunStatus.CLAIMED, RunStatus.RUNNING}
+            if run.status not in {RunStatus.QUEUED, RunStatus.CLAIMED, RunStatus.RUNNING, RunStatus.SKIPPED}
         ]
         if (statuses and goal.status in statuses) or (runs is not None and len(ended) >= runs):
             await asyncio.sleep(0.1)  # what follows the run's end

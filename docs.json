@@ -17,7 +17,7 @@
         "decoration": "grid"
     },
     "banner": {
-        "content": "v0.8.2 is out: a person is asked before a call that was cut off runs again → [See what changed](/docs/changelog)",
+        "content": "Goals, users and messages to a working agent are in these docs, and come with the next release → [See what is coming](/docs/changelog)",
         "dismissible": true
     },
     "navbar": {
@@ -84,6 +84,7 @@
                             "docs/how-to-guides/stores-and-scale",
                             "docs/core-concepts/background-agents",
                             "docs/core-concepts/goals",
+                            "docs/core-concepts/learning",
                             "docs/core-concepts/events",
                             "docs/how-to-guides/omniserve",
                             "docs/how-to-guides/agent-in-a-container"

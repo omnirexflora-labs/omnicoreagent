@@ -636,6 +636,9 @@ class BackgroundAttempt(StrictModel):
 
 
 class TaskStoreConfig(StrictModel):
+    # An address holds a password, and a mistake in this config printed it.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     backend: TaskStoreBackend
     prefix: str | None = None
     connect_timeout: float | None = None

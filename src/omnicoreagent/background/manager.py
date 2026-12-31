@@ -7,9 +7,11 @@ import time
 import warnings
 from collections.abc import Callable
 from datetime import timedelta
+from functools import partial
 from typing import Any
 from uuid import uuid4
 
+from omnicoreagent.core.learning import Learning
 from omnicoreagent.core.logging import logger
 from omnicoreagent.core.memory_store.in_memory import InMemoryStore
 
@@ -47,6 +49,7 @@ from omnicoreagent.background.between_runs import REMEMBER_KEY, check_can_rememb
 from omnicoreagent.background.event_log import BackgroundEventLog
 from omnicoreagent.background.failures import PAUSE_KEY, SINCE_KEY, check_pause_after
 from omnicoreagent.background.goals import Goals
+from omnicoreagent.background.lessons import Lessons
 from omnicoreagent.background.run_helpers import (
     build_run,
 )
@@ -174,6 +177,8 @@ class BackgroundAgentManager:
         # Work that lasts longer than one run: set, read and settle goals here.
         self.goals = Goals(self)
         self._supervisor.goals = self.goals
+        # What agents learned: see it, say yes or no, and take it back.
+        self.lessons = Lessons(self)
         # Tells the app when a person is needed. Give the function to every
         # process that runs the manager: each saves the news it makes itself.
         self._attendant = Attendant(self, on_attention)
@@ -194,11 +199,13 @@ class BackgroundAgentManager:
         replace: bool = False,
         *,
         creates_goals: bool | AgentGoals | None = None,
+        learns: Learning | None = None,
     ) -> BackgroundAgentSpec:
         """Register an agent under ``agent_id`` so tasks can run it; ``replace``
         swaps an existing one. ``creates_goals`` lets it set goals of its own,
         with ``AgentGoals`` for other limits than the usual; None changes
-        nothing."""
+        nothing. ``learns`` has it learn from its own runs (``Learning``). Give it
+        each time your program starts: functions are not saved."""
         existing = await self.task_store.get_agent(agent_id)
         if existing and not replace:
             raise AgentAlreadyRegisteredError(f"Agent already registered: {agent_id}")
@@ -211,8 +218,11 @@ class BackgroundAgentManager:
         spec = spec_from_agent(agent_id, agent)
         if creates_goals is not None:
             self.goals._let_create(agent_id, agent, creates_goals)
+        await self.lessons._teach(agent_id, agent, learns)
         if hasattr(agent, "_resume_in_background"):
             agent._resume_in_background = self._supervisor.resume_for_a_client
+        if hasattr(agent, "_goals_over_before"):
+            agent._goals_over_before = partial(self.goals.sessions_over_before, agent_id)
         self._agents[agent_id] = agent
         await self.task_store.save_agent(spec)
         if any(remembers(task) for task in await self.task_store.list_tasks(agent_id=agent_id)):
@@ -459,7 +469,7 @@ class BackgroundAgentManager:
         active = await self.task_store.list_active_runs()
         if not force and any(run.agent_id == agent_id for run in active):
             raise AgentAlreadyRegisteredError(f"Agent has active runs: {agent_id}")
-        self._agents.pop(agent_id, None)
+        self.lessons._stop_teaching(agent_id, self._agents.pop(agent_id, None))
         await self.task_store.delete_agent(agent_id)
 
     async def get_agent(self, agent_id: str) -> BackgroundAgentSpec | None:
@@ -671,13 +681,14 @@ class BackgroundAgentManager:
 
         await load_model_client()
         self._stop_event.clear()
-        self._running = True
+        self._running = self._supervisor.has_worker = True
         self._worker_task = asyncio.create_task(self._worker_loop())
         if self.workers > 1:
             self._execute_tasks = [
                 asyncio.create_task(self._execute_loop()) for _ in range(self.workers)
             ]
         self._attendant.start()
+        self.lessons._start()
 
     async def initialize(self) -> None:
         """Prepare the task store. ``start`` and the first use call it for you."""
@@ -687,8 +698,18 @@ class BackgroundAgentManager:
         self._initialized = True
 
     async def shutdown(self) -> None:
-        """Stop the worker loop and cancel the runs it is executing; their attempts
-        are recorded."""
+        """Stop the worker loop and the runs it is executing. The next worker goes
+        on with them from their last step, as after a crash."""
+        self._supervisor.begin_shutdown()
+        try:
+            await self._shut_down()
+        finally:
+            # Also where the store's close failed, or the app gave up on us: who
+            # waits for a run here would wait for good (a review, 2026-12-30).
+            self._supervisor.shutting_down = False  # it can start again
+            self._initialized = False
+
+    async def _shut_down(self) -> None:
         if self._running:
             self._running = False
             self._stop_event.set()
@@ -703,12 +724,12 @@ class BackgroundAgentManager:
             task.cancel()
         await asyncio.gather(*self._execute_tasks, return_exceptions=True)
         self._execute_tasks = []
+        await self.lessons._close()
         await self._attendant.close()
         await self._cancel_active_agent_tasks()
         await self._cancel_inline_execution_tasks()
         await self._event_log.cancel_event_tasks()
         await self.task_store.close()
-        self._initialized = False
 
     async def pause_task(self, task_id: str) -> None:
         """Stop scheduling a task; runs already queued or running continue."""
@@ -1033,18 +1054,28 @@ class BackgroundAgentManager:
         timeout_seconds: float | None = None,
         poll_interval_seconds: float = 0.05,
     ) -> BackgroundRun:
-        """Wait for one specific run to become terminal without executing work."""
+        """Wait for one specific run to become terminal without executing work.
+        When this manager shuts down meanwhile it returns the run as it is, and so
+        it does for a run that its shutdown had put back: one that is ``queued``
+        goes on with the next worker."""
         deadline = (
             asyncio.get_running_loop().time() + timeout_seconds
             if timeout_seconds and timeout_seconds > 0
             else None
         )
+        shutdowns = self._supervisor.shutdowns - self._supervisor.shutting_down
         while True:
-            latest = await self.task_store.get_run(run_id)
+            latest = await self._supervisor.read_run_around_a_shutdown(run_id, deadline)
             if not latest:
                 raise RunNotFoundError(f"Run not found: {run_id}")
             if latest.status in SETTLED_RUN_STATUSES:
                 return latest
+            put_back = (
+                not self._running and latest.status == RunStatus.QUEUED
+                and self._supervisor.put_back.get(run_id) == latest.attempt
+            )
+            if (self._supervisor.shutdowns != shutdowns or put_back) and not self._supervisor.shutting_down:
+                return latest  # nobody here goes on with it
             if deadline is not None and asyncio.get_running_loop().time() >= deadline:
                 return latest
             sleep_seconds = poll_interval_seconds

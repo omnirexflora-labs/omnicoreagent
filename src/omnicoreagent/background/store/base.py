@@ -5,8 +5,9 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from datetime import datetime, timedelta
 
-from omnicoreagent.background.errors import GoalConflictError
+from omnicoreagent.background.errors import GoalConflictError, LessonConflictError
 from omnicoreagent.background.goal_models import Goal, GoalStatus
+from omnicoreagent.background.lesson_models import LessonBook
 from omnicoreagent.background.models import (
     AgentStop,
     BackgroundAgentSpec,
@@ -116,6 +117,20 @@ class AbstractTaskStore(ABC):
 
     async def delete_agent_stop(self, agent_id: str) -> None:
         raise NotImplementedError(f"{type(self).__name__} cannot keep a stop")
+
+    # What an agent learned. Not abstract, as goals are not.
+
+    async def save_lessons(self, book: LessonBook) -> LessonBook:
+        """Save an agent's lessons if they are still at ``book.version`` (0: only
+        if it has none yet), and return them as saved, one version on.
+        ``LessonConflictError`` otherwise."""
+        raise NotImplementedError(f"{type(self).__name__} cannot keep lessons")
+
+    async def get_lessons(self, agent_id: str) -> LessonBook | None:
+        raise NotImplementedError(f"{type(self).__name__} cannot keep lessons")
+
+    async def delete_lessons(self, agent_id: str) -> None:
+        raise NotImplementedError(f"{type(self).__name__} cannot keep lessons")
 
     # Goals. Not abstract: a store written before they existed still runs
     # tasks, and only refuses a goal.
@@ -290,6 +305,16 @@ def goal_conflict(goal: Goal, expected_version: int | None) -> GoalConflictError
     if expected_version is None:
         return GoalConflictError(f"Goal {goal.goal_id} already exists")
     return GoalConflictError(f"Goal {goal.goal_id} changed since version {expected_version}")
+
+
+def lessons_to_save(book: LessonBook) -> LessonBook:
+    saved = book.model_copy(update={"version": book.version + 1}, deep=True)
+    saved.trim()
+    return saved
+
+
+def lessons_conflict(book: LessonBook) -> LessonConflictError:
+    return LessonConflictError(f"The lessons of {book.agent_id} changed since version {book.version}")
 
 
 # How long one delivery of a notice has before it is due again, doubled with each

@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Any, TypeVar
 
 from omnicoreagent.background.goal_models import Goal, GoalStatus
+from omnicoreagent.background.lesson_models import LessonBook
 from omnicoreagent.background.models import (
     AgentStop,
     BackgroundAgentSpec,
@@ -86,6 +87,15 @@ class SerializedTaskStore(InMemoryTaskStore):
 
     async def delete_agent_stop(self, agent_id: str) -> None:
         await self._mutate(lambda: InMemoryTaskStore.delete_agent_stop(self, agent_id))
+
+    async def save_lessons(self, book: LessonBook) -> LessonBook:
+        return await self._mutate(lambda: InMemoryTaskStore.save_lessons(self, book))
+
+    async def get_lessons(self, agent_id: str) -> LessonBook | None:
+        return await self._read(lambda: InMemoryTaskStore.get_lessons(self, agent_id))
+
+    async def delete_lessons(self, agent_id: str) -> None:
+        await self._mutate(lambda: InMemoryTaskStore.delete_lessons(self, agent_id))
 
     async def save_goal(self, goal: Goal, expected_version: int | None) -> Goal:
         return await self._mutate(
@@ -375,6 +385,10 @@ class SerializedTaskStore(InMemoryTaskStore):
                 key: Goal.model_validate(value)
                 for key, value in snapshot.get("goals", {}).items()
             }
+            self._lessons = {
+                key: LessonBook.model_validate(value)
+                for key, value in snapshot.get("lessons", {}).items()
+            }
             self._cancel_requested = set(snapshot.get("cancel_requested", []))
 
     async def _snapshot(self) -> dict[str, Any]:
@@ -405,6 +419,10 @@ class SerializedTaskStore(InMemoryTaskStore):
                 "goals": {
                     key: value.model_dump(mode="json")
                     for key, value in self._goals.items()
+                },
+                "lessons": {
+                    key: value.model_dump(mode="json")
+                    for key, value in self._lessons.items()
                 },
                 "runs": {
                     key: value.model_dump(mode="json")

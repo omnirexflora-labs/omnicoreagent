@@ -235,13 +235,17 @@ class LocalWorkspaceStorage:
                 # Not the workspace's: a path through it is refused, and one
                 # link made every listing fail (the rc7 gate, B7-4).
                 continue
+            try:
+                modified = child.stat().st_mtime
+            except FileNotFoundError:
+                continue  # removed, or renamed after a write, since it was listed
             files.append(
                 WorkspaceFile(
                     path=str(child.relative_to(self.root)),
                     name=child.name,
                     # UTC, as every other store's: naive local time was read
                     # as UTC by payload retention, hours off on a non-UTC host.
-                    modified_at=datetime.fromtimestamp(child.stat().st_mtime, tz=timezone.utc),
+                    modified_at=datetime.fromtimestamp(modified, tz=timezone.utc),
                     is_dir=child.is_dir(),
                 )
             )

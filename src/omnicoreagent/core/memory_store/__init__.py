@@ -9,12 +9,13 @@ This package provides different memory storage backends:
 - MemoryRouter: Routes to appropriate backend
 """
 
-from .base import AbstractMemoryStore
+from .base import AbstractMemoryStore, HistoryUnreadableError
 from .in_memory import InMemoryStore
 from .memory_router import MemoryRouter
 
 __all__ = [
     "AbstractMemoryStore",
+    "HistoryUnreadableError",
     "InMemoryStore",
     "RedisMemoryStore",
     "DatabaseMessageStore",

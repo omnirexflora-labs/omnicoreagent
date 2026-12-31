@@ -14,8 +14,12 @@ advance one run.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import inspect
 import json
+import math
+import os
+import time
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -27,6 +31,7 @@ from omnicoreagent.core.credentials import scrub_credentials
 from omnicoreagent.core.likeness import likeness
 from omnicoreagent.core.logging import logger
 from omnicoreagent.core.metrics import COUNTERS
+from omnicoreagent.core.practice import current_practice
 from omnicoreagent.governance.hashing import arguments_digest
 
 RUN_STATUSES = (
@@ -119,6 +124,78 @@ def supports_run_state(store: Any) -> bool:
 
 
 
+# Kept as a session's owner is, which every store saves once and for all.
+_MEMORY_NAME = "omnicoreagent.name-of-this-memory"
+_NAME_WITHIN = 2.0
+_NAME_AGAIN_AFTER = 60.0
+
+
+async def which_memory(memory: Any) -> str:
+    """A name for the memory store behind a router: the same one for every process
+    that uses the same database at the same address. The database keeps a name.
+    Its address alone doesn't do: two servers can each have a database of their own at
+    ``localhost``, or a file at the same path, and one removed what a run of the
+    other waited for. Nor does the name alone, which goes along with a copy of the
+    database (two reviews, 2026-12-30). A store that can't keep a name gets one of
+    this process."""
+    store = getattr(memory, "memory_store", None) or memory
+    known = getattr(store, "_name_of_this_memory", None)
+    if isinstance(known, tuple) and time.monotonic() < known[1]:
+        return known[0]
+    name, until = uuid4().hex, math.inf
+    if inspect.iscoroutinefunction(getattr(store, "claim_session", None)):
+        try:
+            async with asyncio.timeout(_NAME_WITHIN):
+                name = f"{await store.claim_session(_MEMORY_NAME, name)}.{_address_of(store)}"
+        except NotImplementedError:
+            pass
+        except Exception as exc:  # noqa: BLE001 - what is saved meanwhile stays; asked again later.
+            logger.warning(f"Could not read which memory this is: {type(exc).__name__}: {exc}")
+            until = time.monotonic() + _NAME_AGAIN_AFTER
+    try:
+        store._name_of_this_memory = (name, until)
+    except AttributeError:  # one with __slots__: a new name each time, and its files stay
+        pass
+    return name
+
+
+# The options of an address that say which database it is. The others, such as a
+# timeout or the app's name, differ between two processes that share one.
+_WHICH_DATABASE = ("host", "hostaddr", "port", "dbname", "database", "service", "options", "unix_socket", "odbc_connect")
+
+
+def _address_of(store: Any) -> str:
+    """Where a store's database is, as a digest and without who signs in to it. Read
+    as the store's own client reads it. Two that differ only cost files that stay,
+    and two that look the same can cost a result that a run needs: so an address that
+    can't be read is taken as it stands (a review, 2026-12-30)."""
+    found = {name: getattr(store, name, None) for name in ("db_url", "redis_url", "uri")}
+    kind, address = next(((kind, address) for kind, address in found.items() if address), (None, None))
+    if kind is None:
+        return ""
+    try:
+        if kind == "db_url":
+            from sqlalchemy.engine import make_url
+
+            url = make_url(address)
+            backend, database = url.get_backend_name(), url.database
+            if backend == "sqlite" and database not in (None, "", ":memory:"):
+                database = os.path.realpath(database)
+            where = [backend, url.host, url.port, database, *(url.query.get(name) for name in _WHICH_DATABASE)]
+        elif kind == "redis_url":
+            from redis.connection import parse_url
+
+            parts = parse_url(address)
+            where = [parts.get("host"), parts.get("port"), parts.get("path"), parts.get("db") or 0]
+        else:
+            # The database in a MongoDB address is where one signs in.
+            hosts = address.partition("://")[2].partition("?")[0].rpartition("@")[2].partition("/")[0]
+            where = [hosts, getattr(store, "db_name", None)]
+    except Exception:  # noqa: BLE001 - see above
+        where = [address]
+    where.append(getattr(store, "collection_name", None))
+    return hashlib.sha256(repr([str(item) for item in where]).encode("utf-8")).hexdigest()[:16]
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -200,6 +277,11 @@ class RunTracker:
         # session of its own, but what it saves is its lead's to read.
         lead = current_run()
         self.artifact_session: str = lead.artifact_session if lead is not None else session_id
+        # And the agent whose ``retention_days`` decides when they go.
+        self.artifact_agent: str = lead.artifact_agent if lead is not None else agent_name
+        # And the memory that says which runs are still in progress. Read once
+        # the run is on the record (``which_memory``).
+        self.artifact_memory: str | None = lead.artifact_memory if lead is not None else None
         # Awaited before each tool call, a worker's too (core/work.py).
         self.before_a_call = lead.before_a_call if lead is not None else None
         # Messages sent to the work this run is part of (core/work.py). Its
@@ -267,6 +349,10 @@ class RunTracker:
         }
         if self.artifact_session != session_id:
             self.record["artifact_session"] = self.artifact_session
+        if self.artifact_agent != agent_name:
+            self.record["artifact_agent"] = self.artifact_agent
+        if lead is not None:
+            self.record["artifact_memory"] = self.artifact_memory
 
     @classmethod
     def from_record(
@@ -284,6 +370,8 @@ class RunTracker:
             lease_seconds=lease_seconds,
         )
         tracker.artifact_session = record.get("artifact_session") or tracker.artifact_session
+        tracker.artifact_agent = record.get("artifact_agent") or tracker.artifact_agent
+        tracker.artifact_memory = record.get("artifact_memory") or tracker.artifact_memory
         tracker._version = record.pop("version")
         tracker._loaded_owner = record.get("owner")
         tracker.record = {
@@ -367,9 +455,11 @@ class RunTracker:
 
     async def _merge_external(self) -> bool:
         """Merge fields other writers own into this record; False on takeover."""
-        if self._version is None:
-            return False  # creating: the record exists, nothing to merge
         stored = await self.store.get_run_state(self.run_id)
+        if self._version is None and (stored is None or stored.get("owner") != self.owner):
+            return False  # creating: the record exists, nothing to merge
+        # The first save was cancelled, and landed all the same. The record then
+        # said "running" for a run that a deploy had stopped (a review, 2026-12-30).
         if stored is None or stored.get("owner") not in {None, self.owner, self._loaded_owner}:
             return False
         mine = {m["id"]: m for m in self.record.get("inbox", [])}
@@ -439,7 +529,18 @@ class RunTracker:
         that was picked up again can meet one."""
         if self._loaded_owner is None:
             return None
-        for message in await self.store.get_messages(self.record["session_id"]):
+        for tries_left in (2, 1, 0):
+            try:
+                history = await self.store.get_messages(self.record["session_id"])
+                break
+            except Exception as exc:  # noqa: BLE001
+                if not tries_left:
+                    # The message goes in again: twice in the history does less
+                    # harm than ending the run for it.
+                    logger.warning(f"Run {self.run_id} could not look for a message: {type(exc).__name__}: {exc}")
+                    return None
+                await asyncio.sleep(0.2)
+        for message in history:
             if (message.get("metadata") or {}).get("steer_id") == message_id:
                 return message
         return None
@@ -580,17 +681,41 @@ class RunTracker:
             self.record["tool_calls"] = [*calls, entry]
             await self._save()
 
-    def tool_never_began(self, *, tool_call_id: str, tool_name: str, provider: str | None) -> None:
+    def call_ids(self) -> set[str]:
+        """The ID of every tool call this run has made or asked for, and of
+        those that earlier runs of its work left it."""
+        ids = {
+            call["tool_call_id"]
+            for call in [*(self.record.get("tool_calls") or []), *(self.record.get("carried") or [])]
+        }
+        ids.update(a["tool_call_id"] for a in self.record.get("approvals") or [] if a.get("tool_call_id"))
+        for message in (self.record.get("context") or {}).get("messages") or []:
+            ids.update(
+                call["id"]
+                for call in (message.get("metadata") or {}).get("tool_calls") or []
+                if isinstance(call, dict) and call.get("id")
+            )
+        return ids
+
+    def tool_never_began(
+        self, *, tool_call_id: str, tool_name: str, provider: str | None,
+        parent_tool_call_id: str | None = None, idempotent: bool = False,
+    ) -> None:
         """A call that failed before it was recorded as started. It changed nothing,
         and the next save has it. Left out, a progress note that failed so was
         missing, the next note read as telling of all that came before, and an
-        action was done twice (a long run with faults, 2026-12-30)."""
+        action was done twice (a long run with faults, 2026-12-30).
+
+        A call that has an entry keeps it: it says what the call did before it
+        waited for a person, or before the process stopped."""
+        if any(c["tool_call_id"] == tool_call_id for c in self.record["tool_calls"]):
+            return
         now = _now()
-        calls = [c for c in self.record["tool_calls"] if c["tool_call_id"] != tool_call_id]
         self.record["tool_calls"] = [
-            *calls,
+            *self.record["tool_calls"],
             {
-                "tool_call_id": tool_call_id, "tool_name": tool_name, "provider": provider, "idempotent": True,
+                "tool_call_id": tool_call_id, "parent_tool_call_id": parent_tool_call_id,
+                "tool_name": tool_name, "provider": provider, "idempotent": bool(idempotent),
                 "step": self.record["step"], "state": "not_run", "outcome": "error",
                 "started_at": now, "ended_at": now,
             },
@@ -672,11 +797,13 @@ class RunTracker:
             # Counted once the record says it, so /prometheus never reads
             # ahead of GET /runs/{id}. A segment that pauses counts too: the
             # pauses are how many runs waited for a person.
-            COUNTERS.inc(
-                "omniserve_runs_finished_total",
-                status=status,
-                reason=termination_reason or "none",
-            )
+            # Practice is no run of the app's. Its model calls count: they are paid for.
+            if current_practice() is None:
+                COUNTERS.inc(
+                    "omniserve_runs_finished_total",
+                    status=status,
+                    reason=termination_reason or "none",
+                )
 
     async def note_continuation(self, tool_call_id: str) -> None:
         """This call was paused with its worker, and runs again on resume to

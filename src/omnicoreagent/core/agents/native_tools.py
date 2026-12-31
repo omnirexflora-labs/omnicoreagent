@@ -243,7 +243,13 @@ async def execute_native_turn(
             try:
                 await run.before_a_call(bool(getattr(binding, "idempotent", False)))
             except Exception:
-                run.tool_never_began(tool_call_id=call_id, tool_name=binding.name, provider=binding.provider)
+                run.tool_never_began(
+                    tool_call_id=call_id,
+                    tool_name=binding.name,
+                    provider=binding.provider,
+                    parent_tool_call_id=parent,
+                    idempotent=bool(getattr(binding, "idempotent", False)),
+                )
                 raise
         if run is not None:
             await run.tool_started(

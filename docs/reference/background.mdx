@@ -211,10 +211,10 @@ Take back runs whose worker stopped renewing its lease (a process that died), so
 ### `register_agent`
 
 ```python
-async def register_agent(agent_id: str, agent: Any, replace: bool = False, *, creates_goals: bool | AgentGoals | None = None) -> BackgroundAgentSpec: ...
+async def register_agent(agent_id: str, agent: Any, replace: bool = False, *, creates_goals: bool | AgentGoals | None = None, learns: Learning | None = None) -> BackgroundAgentSpec: ...
 ```
 
-Register an agent under `agent_id` so tasks can run it; `replace` swaps an existing one. `creates_goals` lets it set goals of its own, with `AgentGoals` for other limits than the usual; None changes nothing.
+Register an agent under `agent_id` so tasks can run it; `replace` swaps an existing one. `creates_goals` lets it set goals of its own, with `AgentGoals` for other limits than the usual; None changes nothing. `learns` has it learn from its own runs (`Learning`). Give it each time your program starts: functions are not saved.
 
 ### `register_agent_spec`
 
@@ -310,7 +310,7 @@ Send a message to whoever works on a goal or a task. It is saved first, then it 
 async def shutdown() -> None: ...
 ```
 
-Stop the worker loop and cancel the runs it is executing; their attempts are recorded.
+Stop the worker loop and the runs it is executing. The next worker goes on with them from their last step, as after a crash.
 
 ### `start`
 
@@ -352,7 +352,7 @@ Change a task: `patch` holds the fields to change (query, schedule, enabled, tim
 async def wait_for_run(run_id: str, timeout_seconds: float | None = None, poll_interval_seconds: float = 0.05) -> BackgroundRun: ...
 ```
 
-Wait for one specific run to become terminal without executing work.
+Wait for one specific run to become terminal without executing work. When this manager shuts down meanwhile it returns the run as it is, and so it does for a run that its shutdown had put back: one that is `queued` goes on with the next worker.
 
 ## `manager.goals`
 
@@ -490,6 +490,14 @@ async def resume(goal_id: str, *, by: str | None = None) -> Goal: ...
 
 Let a stopped goal go on, with the goals its stop stopped.
 
+### `sessions_over_before`
+
+```python
+async def sessions_over_before(agent_id: str, moment: datetime) -> list[str]: ...
+```
+
+The sessions of an agent's goals that ended before then: what their work saved may go.
+
 ### `set_next_wakeup`
 
 ```python
@@ -533,3 +541,87 @@ async def why_not_run(run: BackgroundRun) -> str | None: ...
 ```
 
 Why a run of a goal should not start, or None. Its checks run first, so an agent is not woken for a goal that is already met.
+
+## `manager.lessons`
+
+The guide is [Learning](/docs/core-concepts/learning).
+
+### `approve`
+
+```python
+async def approve(name: str, *, agent_id: str | None = None, by: str = 'developer') -> Lesson: ...
+```
+
+Say yes to a lesson that waits. The agent has it from its next run on.
+
+### `forget`
+
+```python
+async def forget(agent_id: str) -> None: ...
+```
+
+Remove everything an agent learned, and what it knew of its past work.
+
+### `get`
+
+```python
+async def get(name: str, *, agent_id: str | None = None) -> Lesson: ...
+```
+
+The latest version of a lesson. `agent_id` is needed when two agents have one of this name.
+
+### `judge_now`
+
+```python
+async def judge_now() -> bool: ...
+```
+
+Judge the runs that ended, all that wait for it, and say whether none is left. A script that ends with `shutdown()` gives a slow judge three seconds; this waits.
+
+### `last_look`
+
+```python
+async def last_look(agent_id: str) -> LastLook | None: ...
+```
+
+When the agent last looked for a lesson, and what came of it: why it wrote none, or why one couldn't be kept. None before the first time.
+
+### `list`
+
+```python
+async def list(agent_id: str, status: LessonStatus | str | None = None) -> list[Lesson]: ...
+```
+
+An agent's lessons, all versions, the oldest first.
+
+### `offer`
+
+```python
+async def offer(agent_id: str, *, name: str, description: str, instructions: str, came_from: Iterable[str] = (), by: str = 'developer') -> Lesson: ...
+```
+
+Offer a lesson of your own. It is tested as the agent's are, and then waits for `approve`. `came_from` names the runs you took it from; without it, half of the test's work are runs that went wrong, where there are any.
+
+### `reject`
+
+```python
+async def reject(name: str, *, agent_id: str | None = None, by: str = 'developer', reason: str | None = None) -> Lesson: ...
+```
+
+Say no to a lesson that waits, or that is still being tested.
+
+### `undo`
+
+```python
+async def undo(name: str, *, agent_id: str | None = None, by: str = 'developer', reason: str | None = None) -> Undone: ...
+```
+
+Take back a lesson that is in use. The version before it is used again, from the next run on; a run in progress ends with what it began with. Says which of the latest runs had it: what those did stays done.
+
+### `work_now`
+
+```python
+async def work_now(agent_id: str) -> list[Lesson]: ...
+```
+
+Do what the worker does by itself, once and now: judge the runs that ended, look for a lesson, and test the ones that wait for it. Returns the lessons.

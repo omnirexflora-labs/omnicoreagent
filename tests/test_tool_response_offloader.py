@@ -48,7 +48,7 @@ class TestOffloadConfig:
         assert config.threshold_bytes == 2000
         assert config.max_preview_tokens == 150
         assert config.max_preview_lines == 10
-        assert config.retention_days == 7
+        assert config.retention_days is None
         assert config.include_metadata is True
 
     def test_from_dict_empty(self):

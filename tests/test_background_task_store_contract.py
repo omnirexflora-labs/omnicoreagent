@@ -17,6 +17,8 @@ from omnicoreagent.background import (
     GoalConflictError,
     GoalStatus,
     InMemoryTaskStore,
+    Lesson,
+    LessonConflictError,
     MongoDbTaskStore,
     OverlapPolicy,
     RedisTaskStore,
@@ -27,6 +29,7 @@ from omnicoreagent.background import (
     SqlTaskStore,
     TaskStoreError,
 )
+from omnicoreagent.background.lesson_models import LessonBook
 from omnicoreagent.background.models import (
     AttemptStatus,
     Message,
@@ -796,6 +799,40 @@ async def test_task_store_contract_agent_stops(store_kind, tmp_path):
         await store.delete_agent_stop("agent")
         await store.delete_agent_stop("agent")
         assert await store.get_agent_stop("agent") is None
+    finally:
+        await store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("store_kind", SHARED_CONTRACT_BACKENDS)
+async def test_task_store_contract_lessons(store_kind, tmp_path):
+    """What an agent learned is one record, saved only over the version that was read,
+    and it can be longer than MySQL's plain TEXT."""
+    store = await create_store(store_kind, tmp_path)
+    try:
+        assert await store.get_lessons("agent") is None
+        first = await store.save_lessons(LessonBook(agent_id="agent"))
+        assert first.version == 1 and await store.get_lessons("agent") == first
+        with pytest.raises(LessonConflictError, match="changed since version 0"):
+            await store.save_lessons(LessonBook(agent_id="agent"))
+
+        first.lessons = [Lesson(agent_id="agent", name="a", description="día", instructions="x" * 100_000)]
+        second = await store.save_lessons(first)
+        assert second.version == 2 and await store.get_lessons("agent") == second
+        with pytest.raises(LessonConflictError, match="changed since version 1"):
+            await store.save_lessons(first)
+        assert await store.get_lessons("agent") == second
+
+        # Two servers from one version, and two that make the first: one wins.
+        for book in (second, LessonBook(agent_id="other")):
+            results = await asyncio.gather(*(store.save_lessons(book) for _ in range(5)), return_exceptions=True)
+            assert sum(isinstance(item, LessonBook) for item in results) == 1
+            assert sum(isinstance(item, LessonConflictError) for item in results) == 4
+
+        await store.delete_lessons("agent")
+        await store.delete_lessons("agent")
+        assert await store.get_lessons("agent") is None and await store.get_lessons("other") is not None
+        assert (await store.save_lessons(LessonBook(agent_id="agent"))).version == 1
     finally:
         await store.close()
 

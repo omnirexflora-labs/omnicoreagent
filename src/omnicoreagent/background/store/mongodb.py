@@ -42,6 +42,7 @@ from omnicoreagent.background.errors import (
     TaskStoreError,
 )
 from omnicoreagent.background.goal_models import Goal, GoalStatus
+from omnicoreagent.background.lesson_models import LessonBook
 from omnicoreagent.background.models import (
     AgentStop,
     ACTIVE_RUN_STATUSES,
@@ -66,6 +67,8 @@ from omnicoreagent.background.store.base import (
     goal_conflict,
     claimed,
     goal_to_save,
+    lessons_conflict,
+    lessons_to_save,
 )
 
 T = TypeVar("T")
@@ -399,6 +402,32 @@ class MongoDbTaskStore(AbstractTaskStore):
     async def delete_agent_stop(self, agent_id: str) -> None:
         stops = await self._ready("agent_stops")
         await stops.delete_one({"_id": agent_id})
+
+    # --- lessons ----------------------------------------------------------
+
+    async def save_lessons(self, book: LessonBook) -> LessonBook:
+        from pymongo.errors import DuplicateKeyError
+
+        lessons, saved = await self._ready("lessons"), lessons_to_save(book)
+        document = self._document(saved, version=saved.version)
+        if book.version == 0:
+            try:
+                await lessons.insert_one({"_id": saved.agent_id, **document})
+            except DuplicateKeyError:
+                raise lessons_conflict(book) from None
+            return saved
+        result = await lessons.update_one({"_id": book.agent_id, "version": book.version}, {"$set": document})
+        if result.matched_count == 0:
+            raise lessons_conflict(book)
+        return saved
+
+    async def get_lessons(self, agent_id: str) -> LessonBook | None:
+        lessons = await self._ready("lessons")
+        return self._model(await lessons.find_one({"_id": agent_id}), LessonBook)
+
+    async def delete_lessons(self, agent_id: str) -> None:
+        lessons = await self._ready("lessons")
+        await lessons.delete_one({"_id": agent_id})
 
     # --- goals ------------------------------------------------------------
 
