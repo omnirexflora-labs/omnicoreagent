@@ -199,6 +199,8 @@ text_delta (x7) model_response memory_write final_answer complete session
 - Check `status` on `complete` before treating the run as a success
   (it can be `error`, `awaiting_approval` or `awaiting_budget`).
 - A failure arrives as `event: error` with `error`, `session_id` and `run_id`.
+- While nothing happens, a line `: keep-alive` arrives every 15 seconds, so that no proxy
+  takes a quiet stream for a dead one. It is a comment, which SSE clients skip.
 - Closing the connection cancels the run, whatever the request timeout
   ([below](#the-request-timeout)).
 
@@ -839,7 +841,7 @@ background API and its worker run with an in-memory task store.
 | `OMNICOREAGENT_SERVE_AUTH_TOKEN` | — | The token |
 | `OMNICOREAGENT_SERVE_AUTH_TOKEN_FILE` | — | A file that holds the token, such as a Docker secret. Read when the token itself is not set; an empty or unreadable one stops the server from starting |
 | `OMNICOREAGENT_SERVE_RATE_LIMIT_ENABLED` | `false` | Rate limit per client IP |
-| `OMNICOREAGENT_SERVE_TRUSTED_PROXIES` | none | Comma-separated proxy addresses; the client IP is read from `X-Forwarded-For` only on requests from these |
+| `OMNICOREAGENT_SERVE_TRUSTED_PROXIES` | none | Comma-separated proxies, by address or by host name; the client IP is read from `X-Forwarded-For` only on requests from these |
 | `OMNICOREAGENT_SERVE_RATE_LIMIT_REQUESTS` | `100` | Requests per window, at least `1` |
 | `OMNICOREAGENT_SERVE_RATE_LIMIT_WINDOW` | `60` | Window in seconds, at least `1` |
 | `OMNICOREAGENT_SERVE_MAX_CONCURRENT_RUNS` | `24` | Concurrent runs per process; `0` or `none` is unlimited. See [how many runs one process takes](#how-many-runs-one-process-takes) |
@@ -848,6 +850,7 @@ background API and its worker run with an in-memory task store.
 | `OMNICOREAGENT_SERVE_REQUEST_LOGGING` | `true` | Log each request; adds `X-Process-Time` |
 | `OMNICOREAGENT_SERVE_LOG_LEVEL` | `INFO` | `CRITICAL`, `ERROR`, `WARNING`, `INFO`, `DEBUG` or `TRACE` |
 | `OMNICOREAGENT_SERVE_REQUEST_TIMEOUT` | `300` | Seconds a request may take; `0` turns it off |
+| `OMNICOREAGENT_SERVE_WATCHDOG_SECONDS` | `0` | Ends the process when its event loop has stood still for this many seconds, and writes to the log where; `0` is never. Turn it on where something starts the process again, as [the hosting setup](/docs/how-to-guides/self-hosting) does |
 | `OMNICOREAGENT_SERVE_ORPHAN_SWEEP_ENABLED` | `true` | Resume this agent's runs whose process died, and runs a person decided that no client resumed ([Durable runs](/docs/core-concepts/durable-runs)); `false` leaves them for an explicit `resume` |
 | `OMNICOREAGENT_SERVE_ORPHAN_SWEEP_INTERVAL_SECONDS` | `30` | Seconds between sweeps, each varying by up to 25% |
 | `OMNICOREAGENT_SERVE_ORPHAN_SWEEP_DECIDED_GRACE_SECONDS` | `30` | Seconds after the last approval or budget decision before the sweep resumes a run no client resumed (a `503`-refused resume that was not retried); `0` or more |

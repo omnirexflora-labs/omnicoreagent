@@ -52,16 +52,53 @@ token. It survives a restart. A guide takes them from there to a server.
   every run ended and no call was repeated. But two that share one volume share one
   trace log, and the one that came back could read only 6 of the 12 traces. "Stores
   and scale" says how to give each its own.
-- `/ready` says nothing of the database once the server has started.
-- Behind Caddy the rate limit sees one address, Caddy's, and counts all callers as one.
+- `/ready` says nothing of the database or the key once the server has started. On one
+  machine nothing would act on it: Docker restarts a process that ends, not an
+  unhealthy one, and a restart does not bring a database back.
+- More containers with one setting: left out. Each needs a trace log of its own, and
+  Compose gives all copies of a service the same volume.
+
+## The review (2027-01-02)
+
+A fresh reader and a second pass found these, each reproduced first and then fixed:
+
+| Found | Now |
+|---|---|
+| The sweep recorded the runs it was going on with as `cancelled` when the server stopped | They are let go: `running`, no heartbeat, taken at once by the next server, no recovery counted |
+| A run that ate the memory used up the recoveries of the runs beside it | From its second recovery on, a run is taken by itself (for five minutes at most) |
+| A tool that blocks the loop left a server that answered nobody, for good | A watchdog ends the process after two minutes and writes where it stood |
+| One open event stream held a stop up until Docker killed the server | Streams that follow a session end when the server stops |
+| A quiet stream sent nothing for minutes | A comment every 15 seconds |
+| PostgreSQL could read the login token | Two volumes, one secret each |
+| The rate limit counted everybody behind Caddy as one | Caddy is a trusted proxy, by name |
+| A project's own `DATABASE_URL`, or Compose file, was taken over | `OMNICOREAGENT_DATABASE_URL`; the command stops beside another Compose file |
+| The image took the newest versions on the day it was built | It is built from `uv.lock` |
+| With a full disk, the answer `500` repeated the message that could not be saved | Values are left out of database errors |
+| A backup beside the code was built into the image | The guide puts it in the home folder, and `/backup` is ignored |
+
+## What was measured
+
+Four cores, a scripted model that answers in 0.05 s, a run of two model calls and one tool call.
+
+| | Before | After |
+|---|---|---|
+| Start, until ready | 11.3 to 12.6 s | 5.5 to 6.0 s (bytecode is compiled into the image: 887 MB, was 699 MB) |
+| One session's history among 300,000 messages | 36 ms; 40 a second with 200 at once | 2 ms; 372 a second (an index) |
+| CPU for a run | 151 ms | 134 to 141 ms (the policy's fingerprint, a record's field names) |
+
+`uvloop` and `httptools` changed nothing that could be told from noise, and were left out. Under that
+load the agent held 330 MB and 22 database connections, of the 100 that PostgreSQL allows.
 
 ## Tests
 
 - `tests/test_self_hosting.py`: the files, the settings, the health check. No Docker.
 - `tests/test_self_hosting_containers.py`: the setup in real containers, with a
   CI job of its own. Killed in the middle of three calls, replaced, its database
-  killed in the middle of a run, and started before its database.
-- By hand on 2027-01-02: HTTPS on `localhost`, backup and restore into empty
-  volumes, an upgrade from 0.8.2 with a run cut off in the middle, a wrong and a
-  missing key, a taken port, Compose 2.24.7.
+  killed in the middle of a run, started before its database, hung by a tool, asked
+  over HTTPS, and brought back from a backup into empty volumes.
+- By hand on 2027-01-02: every command of the guide, both ways; an upgrade from
+  0.8.2 with a run cut off in the middle; a wrong and a missing key; a taken port;
+  Compose 2.24.7; the agent out of memory beside another run; a full disk under
+  runs in progress, and for 30 seconds under load; streams of over five minutes
+  through Caddy.
 - Not run: a server on the internet, a certificate for a public name.
