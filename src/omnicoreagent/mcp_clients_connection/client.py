@@ -1,4 +1,5 @@
 import asyncio
+from collections import defaultdict
 from contextlib import AsyncExitStack
 from functools import partial
 from typing import Any
@@ -12,7 +13,7 @@ from omnicoreagent.governance.errors import GovernanceError
 from omnicoreagent.mcp_clients_connection.connection import ServerConnection
 from omnicoreagent.mcp_clients_connection.oauth import (
     DEFAULT_CALLBACK_TIMEOUT_SECONDS,
-    build_oauth_provider,
+    SignIn,
     is_oauth_enabled,
 )
 from omnicoreagent.mcp_clients_connection.state import (
@@ -22,7 +23,8 @@ from omnicoreagent.mcp_clients_connection.state import (
 from omnicoreagent.mcp_clients_connection.transports import open_server_transport
 
 SESSION_READ_TIMEOUT_SECONDS = 300.0
-# Covers the transport, the handshake, and listing every tool page.
+# Covers the transport, the handshake, and listing every tool page; not the
+# time a person takes to sign in, which has its own limit.
 DEFAULT_CONNECT_TIMEOUT_SECONDS = 30.0
 
 
@@ -72,6 +74,12 @@ class MCPClient:
             else None
         )
         self.server_count = 0
+        # By name and address: a name used again for another server must not
+        # bring it the first one's token.
+        self._sign_ins: dict[tuple[str, str], SignIn] = {}
+        # One connection attempt at a time for each server, so that two runs,
+        # or two tool calls in one step, don't both ask the person to sign in.
+        self._connecting: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
     @property
     def sessions(self) -> dict[str, dict[str, Any]]:
@@ -146,6 +154,18 @@ class MCPClient:
         if self.state.has_server(server_name):
             return f"{server_name} is already connected. Disconnect it and try again."
         await self._authorize_server_connection(server)
+        failure = self.state.failures.get(server_name)
+        async with self._connecting[server_name]:
+            if self.state.has_server(server_name):
+                return f"{server_name} connected successfully"
+            latest = self.state.failures.get(server_name)
+            if latest is not None and latest is not failure:
+                # The attempt this one waited for has just failed. Asking the
+                # same person again at once would only make both runs wait.
+                return f"Failed to connect to {server_name}: {latest['error']}"
+            return await self._connect_now(server, server_name)
+
+    async def _connect_now(self, server: dict[str, Any], server_name: str) -> str:
         try:
             connection, exposed = await self._open_connection(server)
         except (GovernanceError, ValueError):
@@ -184,30 +204,54 @@ class MCPClient:
         return f"{server_name} connected successfully"
 
     async def _open_connection(self, server: dict[str, Any]):
+        """Connect, with the sign-in this agent already has where it has one."""
+        if not is_oauth_enabled(server):
+            return await self._open_with(server, None)
+        key = (server["name"], server["url"])
+        kept = self._sign_ins.get(key)
+        if kept is not None:
+            try:
+                return await self._open_with(server, kept)
+            except Exception:
+                # Any other failure says nothing about the sign-in.
+                if not kept.rejected:
+                    raise
+                del self._sign_ins[key]
+                logger.info(f"MCP server {key[0]} no longer accepts the sign-in; asking again")
+        auth = server["auth"]
+        sign_in = SignIn(
+            server_url=server["url"],
+            callback_port=auth.get("callback_port"),
+            callback_timeout=float(
+                auth.get("callback_timeout") or DEFAULT_CALLBACK_TIMEOUT_SECONDS
+            ),
+        )
+        opened = await self._open_with(server, sign_in)
+        # Kept only once it has worked: someone who signed in with the wrong
+        # account, which the server refuses, can choose another next time.
+        sign_in.kept = True
+        self._sign_ins[key] = sign_in
+        return opened
+
+    async def _open_with(self, server: dict[str, Any], sign_in: SignIn | None):
         name = server["name"]
         connection = ServerConnection(
             name,
-            opener=partial(self._open, server),
+            opener=partial(self._open, server, sign_in),
             on_lost=partial(self._mark_lost, name),
         )
+        if sign_in is not None:
+            sign_in.use_for(connection)
         timeout = float(server.get("connect_timeout") or DEFAULT_CONNECT_TIMEOUT_SECONDS)
         exposed = await connection.open(timeout=timeout)
         return connection, exposed
 
-    async def _open(self, server: dict[str, Any], stack: AsyncExitStack) -> dict[str, Any]:
+    async def _open(
+        self, server: dict[str, Any], sign_in: SignIn | None, stack: AsyncExitStack
+    ) -> dict[str, Any]:
         """Runs inside the connection's owner task."""
-        oauth_auth = None
-        if is_oauth_enabled(server):
-            auth = server["auth"]
-            oauth_auth = build_oauth_provider(
-                server_url=server.get("url", ""),
-                callback_port=auth.get("callback_port"),
-                callback_timeout=float(
-                    auth.get("callback_timeout") or DEFAULT_CALLBACK_TIMEOUT_SECONDS
-                ),
-            )
         read_stream, write_stream, transport_type = await open_server_transport(
-            stack=stack, server=server, oauth_auth=oauth_auth, debug=self.debug
+            stack=stack, server=server, oauth_auth=sign_in, debug=self.debug
         )
         session = await stack.enter_async_context(
             ClientSession(
@@ -245,6 +289,13 @@ class MCPClient:
         unavailable with the reason.
         """
         info = self.sessions[name]
+        dropped = info.get("connection")
+        async with self._connecting[name]:
+            if info.get("connected") and info.get("connection") is not dropped:
+                return  # Another call has replaced it meanwhile.
+            await self._reconnect_now(name, info)
+
+    async def _reconnect_now(self, name: str, info: dict[str, Any]) -> None:
         info["connected"] = False
         old = info.get("connection")
         if old is not None:
@@ -367,6 +418,8 @@ class MCPClient:
             return error_message
 
         self.state.remove_server(server_name)
+        for key in [key for key in self._sign_ins if key[0] == server_name]:
+            del self._sign_ins[key]
         if close_error is not None:
             return f"{server_name} disconnected with a close error: {close_error}"
         logger.info(f"Server '{server_name}' removed successfully.")
@@ -394,10 +447,16 @@ class MCPClient:
         )
         return [error for error in results if error is not None]
 
-    async def cleanup(self) -> list[BaseException]:
-        """Close all MCP connections and clear the client state."""
+    async def cleanup(self, *, keep_sign_ins: bool = False) -> list[BaseException]:
+        """Close all MCP connections and clear the client state.
+
+        Connecting again then asks for each OAuth sign-in again, unless
+        ``keep_sign_ins``.
+        """
         logger.info("Starting client shutdown...")
         errors = await self.clean_up_server()
         self.state.clear()
+        if not keep_sign_ins:
+            self._sign_ins.clear()
         logger.info("All MCP connections cleared")
         return errors

@@ -122,7 +122,8 @@ servers itself; without it the agent runs with no MCP tools.
 
 - **Connecting.** `connect_mcp_servers()` starts every stdio server and
   connects every HTTP server at once. Each does the MCP handshake and lists
-  all its tools (every page) within `connect_timeout`. A server that fails
+  all its tools (every page) within `connect_timeout`, which stops while a
+  person [signs in](#oauth). A server that fails
   does not stop the others: its reason is recorded, and the agent runs without
   its tools. OmniServe connects on startup.
 - **The name is the identity.** The `name` you configure is what routing,
@@ -224,11 +225,25 @@ server = {
 | `auth` setting | Default | Meaning |
 |---|---|---|
 | `callback_port` | a free port | Port of the redirect URI `http://127.0.0.1:<port>/callback`. Set it when the authorization server only accepts pre-registered redirect URIs. |
-| `callback_timeout` | `300` | Seconds to wait for the login. |
+| `callback_timeout` | `300` | Seconds a person has to sign in. `connect_timeout` does not run meanwhile. |
 
 When the authorization server includes its issuer (`iss`) in the redirect, it
 is checked, so a redirect claiming a different authorization server is
-rejected. Tokens are kept in memory for the life of the process.
+rejected.
+
+The agent keeps the sign-in in memory. A reconnect uses it, and refreshes an
+expired token by itself; the person is asked again only when the server no
+longer accepts it. Closing the connections with `cleanup_mcp_servers()` keeps
+it too. `agent.cleanup()`, removing the server or ending the process ends it.
+
+- **A sign-in belongs to one agent object.** Two agents in one process never
+  use each other's. Everyone who talks to the same agent uses its sign-in, so
+  give each user an agent of their own where they must not share an account.
+- **With nobody there to sign in**, connecting waits for the whole
+  `callback_timeout`, and the agent then runs without that server. Set it lower
+  for a server or a schedule that nobody watches.
+- **A sign-in that a tool call needs** also has to finish within the agent's
+  `tool_call_timeout` (180 seconds by default).
 
 ## Options
 
@@ -240,7 +255,7 @@ non-positive timeout raises a `ValueError` naming the server and the setting.
 |---|---|---|---|
 | `name` | all | from the command or host | The server's identity. |
 | `transport_type` | all | `stdio` | `stdio`, `streamable_http` or `sse`. |
-| `connect_timeout` | all | `30` | Seconds for the transport, the handshake and listing every tool page. |
+| `connect_timeout` | all | `30` | Seconds for the transport, the handshake and listing every tool page. The time a person takes to sign in is not counted. |
 | `call_timeout` | all | off | Seconds per tool call. Off, only the agent's `tool_call_timeout` applies; keep it below that. |
 | `command` | stdio | required | The program to start. |
 | `args`, `cwd` | stdio | none | Its arguments (a list of strings) and working directory. |

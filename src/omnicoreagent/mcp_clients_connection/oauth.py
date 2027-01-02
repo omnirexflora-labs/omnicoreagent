@@ -4,6 +4,7 @@ The MCP SDK's ``OAuthClientProvider`` runs the protocol: discovery, dynamic
 client registration, PKCE, the RFC 9207 issuer check, and token exchange.
 This module supplies the two interactive parts: opening the authorization
 URL in a browser and receiving the redirect on a loopback callback server.
+``SignIn`` keeps what came of it, so a new connection does not ask again.
 """
 
 from __future__ import annotations
@@ -12,14 +13,21 @@ import asyncio
 import socket
 import threading
 import webbrowser
+from collections.abc import AsyncGenerator, Callable
+from contextlib import AbstractContextManager, nullcontext
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlparse
 
+import anyio
+import httpx2
 from mcp.client.auth import AuthorizationCodeResult, OAuthClientProvider, TokenStorage
 from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
 
 from omnicoreagent.core.logging import logger
+
+if TYPE_CHECKING:
+    from omnicoreagent.mcp_clients_connection.connection import ServerConnection
 
 DEFAULT_CALLBACK_TIMEOUT_SECONDS = 300.0
 _LOOPBACK = "127.0.0.1"
@@ -34,8 +42,16 @@ class OAuthCallbackError(Exception):
     """The authorization server redirected with an error, or no redirect came."""
 
 
+class OAuthRefreshError(Exception):
+    """The authorization server could not be asked to refresh a token."""
+
+
+def _no_redirect(timeout: float) -> OAuthCallbackError:
+    return OAuthCallbackError(f"No authorization redirect within {timeout:g}s")
+
+
 class InMemoryTokenStorage(TokenStorage):
-    """OAuth tokens and client registration kept for the process lifetime."""
+    """OAuth tokens and client registration of one ``SignIn``."""
 
     def __init__(self):
         self._tokens: OAuthToken | None = None
@@ -120,9 +136,7 @@ class OAuthCallbackServer:
         try:
             return await asyncio.wait_for(asyncio.shield(self._result), timeout)
         except asyncio.TimeoutError:
-            raise OAuthCallbackError(
-                f"No authorization redirect within {timeout:g}s"
-            ) from None
+            raise _no_redirect(timeout) from None
 
     def stop(self) -> None:
         if self._server is not None:
@@ -150,27 +164,42 @@ def build_oauth_provider(
     server_url: str,
     callback_port: int | None = None,
     callback_timeout: float = DEFAULT_CALLBACK_TIMEOUT_SECONDS,
+    waiting_for_a_person: Callable[[], AbstractContextManager[None]] = nullcontext,
 ) -> OAuthClientProvider:
     """An httpx2 auth handler that logs in through the browser when needed.
 
     The callback server starts only when a login is actually required, and
-    stops once the redirect arrives.
+    stops once the redirect arrives. ``waiting_for_a_person`` is entered for
+    as long as the login takes, at most ``callback_timeout`` seconds.
     """
     port = callback_port or _free_port()
-    callback = OAuthCallbackServer(port=port)
+    authorization_url = ""
 
-    async def redirect_handler(authorization_url: str) -> None:
-        await callback.start()
-        logger.info(f"Opening browser for MCP authorization: {authorization_url}")
-        # Launching a browser can block; keep it off the event loop.
-        await asyncio.to_thread(webbrowser.open, authorization_url)
+    async def redirect_handler(url: str) -> None:
+        # The SDK awaits the callback next. The whole login happens there, so
+        # whatever cuts it off also stops the callback server.
+        nonlocal authorization_url
+        authorization_url = url
 
     async def callback_handler() -> AuthorizationCodeResult:
+        callback = OAuthCallbackServer(port=port)
+        await callback.start()
         try:
-            return await callback.wait(timeout=callback_timeout)
+            with waiting_for_a_person():
+                async with asyncio.timeout(callback_timeout):
+                    logger.info(f"Opening browser for MCP authorization: {authorization_url}")
+                    # Launching a browser can block; keep it off the event loop.
+                    await asyncio.to_thread(webbrowser.open, authorization_url)
+                    return await callback.wait(timeout=callback_timeout)
+        except TimeoutError:
+            # The browser itself never came back.
+            raise _no_redirect(callback_timeout) from None
         finally:
             # shutdown() waits for the server thread's poll; keep it off the loop.
-            await asyncio.to_thread(callback.stop)
+            # Shielded: cut off here, a cancelled login left its port taken
+            # for the one that followed it.
+            with anyio.CancelScope(shield=True):
+                await asyncio.to_thread(callback.stop)
 
     client_metadata = OAuthClientMetadata.model_validate(
         {
@@ -188,3 +217,85 @@ def build_oauth_provider(
         redirect_handler=redirect_handler,
         callback_handler=callback_handler,
     )
+
+
+def _asks_for_a_sign_in(response: httpx2.Response) -> bool:
+    """A 401, or a 403 that wants more scope: what the SDK answers with a login."""
+    return response.status_code == 401 or (
+        response.status_code == 403
+        and "insufficient_scope" in response.headers.get("www-authenticate", "")
+    )
+
+
+def _is_down(response: httpx2.Response) -> bool:
+    return response.status_code == 429 or response.status_code >= 500
+
+
+class SignIn(httpx2.Auth):
+    """One agent's sign-in to one server, used by each connection in turn.
+
+    It keeps the SDK's provider rather than only the tokens: the provider also
+    knows when the token expires and where to refresh it, and without those an
+    expired token can only be replaced by asking the person again.
+
+    ``MCPClient`` holds it, never the module, so two agents in one process
+    can't pick up each other's.
+    """
+
+    def __init__(self, *, server_url: str, callback_port: int | None, callback_timeout: float):
+        self._provider = build_oauth_provider(
+            server_url=server_url,
+            callback_port=callback_port,
+            callback_timeout=callback_timeout,
+            waiting_for_a_person=self._waiting_for_a_person,
+        )
+        self._connection: ServerConnection | None = None
+        # A connection has worked with it.
+        self.kept = False
+        # Kept, and the server no longer takes it.
+        self.rejected = False
+
+    def use_for(self, connection: ServerConnection) -> None:
+        self._connection = connection
+        self.rejected = False
+
+    def _waiting_for_a_person(self) -> AbstractContextManager[None]:
+        return self._connection.waiting_for_a_person() if self._connection else nullcontext()
+
+    def _may_ask(self) -> bool:
+        """Whether a person may be asked to sign in on this connection.
+
+        Not to say goodbye to a server on closing. And not while opening one
+        with a kept sign-in: a server that no longer takes the token may not
+        know the client registration either, and the port in it may be taken,
+        so the client starts a new sign-in instead.
+        """
+        connection = self._connection
+        return connection is None or not (
+            connection.closing or (self.kept and connection.opening)
+        )
+
+    async def async_auth_flow(
+        self, request: httpx2.Request
+    ) -> AsyncGenerator[httpx2.Request, httpx2.Response]:
+        flow = self._provider.async_auth_flow(request)
+        try:
+            outgoing = await anext(flow)
+            while True:
+                response = yield outgoing
+                if not self._may_ask():
+                    if outgoing is request and _asks_for_a_sign_in(response):
+                        self.rejected = True
+                        return
+                    if outgoing is not request and _is_down(response):
+                        # The SDK takes any failed refresh for a no and drops
+                        # the tokens. A service that is down has not said no.
+                        raise OAuthRefreshError(
+                            f"Refreshing the sign-in failed with HTTP {response.status_code}; "
+                            "it is kept, and tried again on the next connection"
+                        )
+                outgoing = await flow.asend(response)
+        except StopAsyncIteration:
+            return
+        finally:
+            await flow.aclose()

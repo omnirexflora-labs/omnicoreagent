@@ -9,8 +9,8 @@ and closes them when asked. Callers only talk to the session.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
-from contextlib import AsyncExitStack
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import AsyncExitStack, contextmanager
 from typing import Any
 
 from omnicoreagent.core.logging import logger
@@ -39,6 +39,8 @@ class ServerConnection:
         self._task: asyncio.Task | None = None
         self._stop = asyncio.Event()
         self._opened: asyncio.Future[dict[str, Any]] | None = None
+        # What is left of the time to connect; None once that is over.
+        self._clock: asyncio.Timeout | None = None
         # Why the connection failed or ended while in use.
         self.error: BaseException | None = None
         # An error raised while closing on request.
@@ -48,13 +50,50 @@ class ServerConnection:
     def alive(self) -> bool:
         return self._task is not None and not self._task.done()
 
+    @property
+    def opening(self) -> bool:
+        return self._clock is not None
+
+    @property
+    def closing(self) -> bool:
+        return self._stop.is_set()
+
+    @contextmanager
+    def waiting_for_a_person(self) -> Iterator[None]:
+        """Stop the connect timeout while a person signs in.
+
+        It measures the server. The sign-in ran inside it, so a person had its
+        30 seconds and never the callback_timeout they were promised.
+        """
+        clock = self._clock
+        deadline = clock.when() if clock is not None else None
+        if clock is None or deadline is None or clock.expired():
+            yield
+            return
+        loop = asyncio.get_running_loop()
+        left = deadline - loop.time()
+        clock.reschedule(None)
+        try:
+            yield
+        finally:
+            # Not when open() was cancelled meanwhile: its clock is gone.
+            if self._clock is clock:
+                clock.reschedule(loop.time() + left)
+
     async def open(self, timeout: float) -> dict[str, Any]:
-        """Start the owner task and wait until the connection is usable."""
+        """Start the owner task and wait until the connection is usable.
+
+        ``timeout`` leaves out the time a person takes to sign in.
+        """
         loop = asyncio.get_running_loop()
         self._opened = loop.create_future()
         self._task = asyncio.create_task(self._own(), name=f"mcp-server:{self.name}")
         try:
-            return await asyncio.wait_for(asyncio.shield(self._opened), timeout)
+            async with asyncio.timeout(timeout) as self._clock:
+                try:
+                    return await asyncio.shield(self._opened)
+                finally:
+                    self._clock = None
         except asyncio.TimeoutError:
             # No one waits for it now: cancelled, the owner does not set an
             # exception on it that nothing retrieves ("Future exception was
