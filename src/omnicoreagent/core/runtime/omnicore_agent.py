@@ -3737,9 +3737,9 @@ class OmniCoreAgent:
             await self.mcp_client.cleanup()
 
     async def cleanup_mcp_servers(self):
-        """Clean up MCP servers without removing the agent and the config"""
+        """Close the MCP connections; connecting again needs no new OAuth sign-in"""
         if self.mcp_client:
-            await self.mcp_client.cleanup()
+            await self.mcp_client.cleanup(keep_sign_ins=True)
 
 
 def _lineage_order(traces: list[TelemetryTrace]) -> list[TelemetryTrace]:

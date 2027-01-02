@@ -375,6 +375,7 @@ task store doesn't know them: it runs a stopped agent's task, and a goal without
 | **A Dockerfile from `omniserve generate-dockerfile`** | Ignored Docker's stop signal, and was killed after 10 seconds | Stops when it is told to | Generate it again, or put `exec` before `omniserve` in its last line |
 | **Retention of traces and run records** | Applied once, when the process started | Applied every day | Nothing |
 | **`POST /background/runs/{id}/resume`** | Answered `queued` | Answers the run's status | Read the status |
+| **An MCP server that needs an OAuth sign-in** | A person had 30 seconds (`connect_timeout`), and every reconnect asked again | A person has `callback_timeout`, 300 seconds by default. The agent keeps the sign-in until `cleanup()` | Nothing. For an agent that nobody watches, set a lower [`callback_timeout`](/docs/core-concepts/mcp#oauth): connecting waits that long for a sign-in |
 | **A custom task store** | | Goals, messages, stops and lessons need new methods, and say so with `NotImplementedError`. Tasks run as before | Add them when you want to use those ([task stores](/docs/core-concepts/background-agents#task-stores)) |
 
 See the full [Changelog](/docs/changelog) for the rest.

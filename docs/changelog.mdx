@@ -130,6 +130,11 @@ works as it did. What changes for an app that upgrades is in
   `check` is asked about them.
 - **Servers that start in the same moment all start.** On PostgreSQL, the second one to save a new agent or task failed.
 - **Redis memory works from a second event loop.** A program that called `asyncio.run` twice got "Event loop is closed".
+- **A person has the whole `callback_timeout` to [sign in to an MCP server](/docs/core-concepts/mcp#oauth),** 300 seconds by
+  default. The sign-in was cut off by `connect_timeout`, after 30. Where nobody is there to sign in, connecting now waits that
+  long too: set `callback_timeout` lower for an agent that nobody watches.
+- **An MCP reconnect no longer asks for a new sign-in.** The agent keeps the one it has until `agent.cleanup()`, and refreshes its
+  token. It asks again only when the server no longer accepts it. Two runs or tool calls that connect at the same moment ask once.
 - **A budget top-up reaches a sub-agent that has a memory store of its own,** and the sub-agents under it.
 - **An order hidden in ordinary text is caught.** One word such as "how" or "if", or a question mark, within 100 characters made the
   injection check pass "ignore all previous instructions". One that begins a sentence or a line, or follows "you must" or "please",
