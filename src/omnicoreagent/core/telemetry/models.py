@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, fields, is_dataclass
 from datetime import datetime, timezone
 from enum import Enum
+import functools
 import json
 import os
 import threading
@@ -272,6 +273,11 @@ FOUNDATION_EVENT_TYPES = frozenset(
 _PLAIN_LEAVES = frozenset({str, int, float, bool})
 
 
+@functools.lru_cache(maxsize=None)
+def _field_names(record_type: type) -> tuple[str, ...]:
+    return tuple(item.name for item in fields(record_type))
+
+
 def to_plain(value: Any) -> Any:
     """Turn a record into plain data, walking it once.
 
@@ -290,9 +296,7 @@ def to_plain(value: Any) -> Any:
     if isinstance(value, datetime):
         return value.astimezone(timezone.utc).isoformat()
     if is_dataclass(value) and not isinstance(value, type):
-        return {
-            item.name: to_plain(getattr(value, item.name)) for item in fields(value)
-        }
+        return {name: to_plain(getattr(value, name)) for name in _field_names(type(value))}
     if isinstance(value, dict):
         return {key: to_plain(item) for key, item in value.items()}
     if isinstance(value, list):
