@@ -19,6 +19,11 @@ with an `omnicoreagent` 0.5.0 release candidate installed from its wheel in the
 image (the commented lines in the `Dockerfile` below).
 </Info>
 
+<Tip>
+To have all of this set up for you, with PostgreSQL, a login token and HTTPS, see
+[Host your own agent](/docs/how-to-guides/self-hosting). This page builds one container by hand.
+</Tip>
+
 This is a deployment pattern, not a setting: nothing in OmniCoreAgent turns
 it on. It is also a different boundary from the [sandbox](/docs/core-concepts/execution),
 which contains the **commands the agent runs** while the harness (policy,
@@ -263,7 +268,8 @@ not in the agent's container.
 `omniserve generate-dockerfile --file agent.py` writes a starting
 Dockerfile ([OmniServe](/docs/how-to-guides/omniserve#deploy-with-docker));
 it installs only `[serve]`, checks `/health`, and keeps the workspace in
-`/tmp/workspace`, so add a volume and the extras you use.
+`/tmp/workspace`, so add a volume and the extras you use. With `--compose` it
+writes [the whole setup](/docs/how-to-guides/self-hosting).
 
 A script instead of a server works the same way: `CMD ["python", "my_job.py"]`,
 with the same variables and volume.

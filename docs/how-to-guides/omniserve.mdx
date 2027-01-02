@@ -67,9 +67,10 @@ Docs: http://0.0.0.0:8771/docs
 Metrics: http://0.0.0.0:8771/prometheus
 
 Features Enabled:
-  • Auth: ✗ (use --auth-token to enable)
-  • Rate Limit: ✗ (use --rate-limit N to enable)
+  • Auth: ✗ (set OMNICOREAGENT_SERVE_AUTH_ENABLED=true and OMNICOREAGENT_SERVE_AUTH_TOKEN)
+  • Rate Limit: ✗ (set OMNICOREAGENT_SERVE_RATE_LIMIT_ENABLED=true)
   • CORS: ['*']
+  • Sessions and runs: in_memory (a restart loses them)
   • Background API: ✓, task store: in_memory
 
 💡 Available options: --auth-token, --rate-limit, --cors-origins, --no-docs
@@ -836,6 +837,7 @@ background API and its worker run with an in-memory task store.
 | `OMNICOREAGENT_SERVE_CORS_CREDENTIALS` | `false` | Allow credentials; only with explicit origins, never with `*` |
 | `OMNICOREAGENT_SERVE_AUTH_ENABLED` | `false` | Bearer-token auth; needs a token |
 | `OMNICOREAGENT_SERVE_AUTH_TOKEN` | — | The token |
+| `OMNICOREAGENT_SERVE_AUTH_TOKEN_FILE` | — | A file that holds the token, such as a Docker secret. Read when the token itself is not set; an empty or unreadable one stops the server from starting |
 | `OMNICOREAGENT_SERVE_RATE_LIMIT_ENABLED` | `false` | Rate limit per client IP |
 | `OMNICOREAGENT_SERVE_TRUSTED_PROXIES` | none | Comma-separated proxy addresses; the client IP is read from `X-Forwarded-For` only on requests from these |
 | `OMNICOREAGENT_SERVE_RATE_LIMIT_REQUESTS` | `100` | Requests per window, at least `1` |
@@ -1036,6 +1038,10 @@ routes.
 
 ## Deploy with Docker
 
+To host an agent with a database, saved files, a login token and HTTPS, start at
+[Host your own agent](/docs/how-to-guides/self-hosting): one command starts all of it. For the
+image alone:
+
 ```bash
 omniserve generate-dockerfile --file my_agent.py
 docker build -t omnicoreagent-serve .
@@ -1050,9 +1056,10 @@ image (the image copies the build context); an existing one that does not exclud
 `**/.env` is named. The
 generated Dockerfile installs `omnicoreagent[serve]`, pinned to the
 release that generated it (`==0.8.2`), on
-`python:3.12-slim`, copies the build context to `/app`, runs as a non-root
-user, checks `/health`, and keeps the workspace in `/tmp/workspace` (gone
-with the container unless you mount a volume). Its `HEALTHCHECK` allows a
+`python:3.12-slim`, installs your `requirements.txt` when there is one, copies the build
+context to `/app`, runs as a non-root user, checks `/health`, and keeps the workspace in
+`/tmp/workspace` (gone with the container; to keep it, mount a volume at `/data` and set
+`OMNICOREAGENT_WORKSPACE_DIR=/data/workspace`). Its `HEALTHCHECK` allows a
 start period of 10 seconds (`--start-period=10s`); a slow host may need
 longer before `/health` first answers, so raise it in the Dockerfile or with
 `docker run --health-start-period=60s`. Add the extras your agent

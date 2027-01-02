@@ -37,6 +37,7 @@ Everything is under `src/omnicoreagent/`.
 | `events/` | event-driven triggers: Redis Streams consumer groups, `EventRunBridge`, DLQ, `EventEnvelope` | `redis_trigger.py`, `bridge.py` |
 | `background/` | scheduled, manual, and event-driven background runs, task stores | |
 | `serve/` | OmniServe: the REST/SSE server and its CLI (`omniserve`) | |
+| `serve/compose.py`, and `docker/` at the root | one command that hosts an agent: PostgreSQL, saved files, a login token, HTTPS. `docker/docker-compose.yml` is written from the template | `compose.py` |
 | `cli/` | the `omnicoreagent` CLI: `run` (headless) and `harbor` | `__init__.py`, `headless.py`, `harbor.py` |
 | `harbor/` | running this agent on Harbor / Terminal-Bench | `agent.py`, `trial.py` |
 
