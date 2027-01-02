@@ -14,6 +14,7 @@ from fastapi import FastAPI
 
 from omnicoreagent.core.logging import logger
 
+from .lifetime import Watchdog
 from .orphan_sweep import OrphanSweeper
 
 if TYPE_CHECKING:
@@ -56,6 +57,7 @@ async def agent_lifespan(app: FastAPI):
     # Record start time for uptime tracking
     app.state.start_time = time.time()
     app.state.omniserve_startup_complete = False
+    watchdog = Watchdog(config.watchdog_seconds)
 
     try:
         if hasattr(agent, "connect_mcp_servers"):
@@ -89,6 +91,8 @@ async def agent_lifespan(app: FastAPI):
             )
             await app.state.orphan_sweeper.start()
 
+        # Not before: importing a model client holds the loop for a while.
+        await watchdog.start()
         app.state.omniserve_startup_complete = True
         logger.info(f"OmniServe: Agent '{agent_name}' is ready")
 
@@ -104,6 +108,7 @@ async def agent_lifespan(app: FastAPI):
         sweeper = getattr(app.state, "orphan_sweeper", None)
         if sweeper is not None:
             await sweeper.stop()
+        await watchdog.stop()
 
         if background_manager is not None:
             try:

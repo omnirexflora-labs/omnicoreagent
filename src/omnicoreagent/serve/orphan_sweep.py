@@ -23,7 +23,11 @@ import random
 from typing import Any
 
 from omnicoreagent.core.logging import logger
-from omnicoreagent.core.runtime.deadline import run_with_timeout
+from omnicoreagent.core.runtime.deadline import (
+    WORKER_GONE,
+    run_with_timeout,
+    start_with_stop_reason,
+)
 
 
 class OrphanSweeper:
@@ -48,7 +52,8 @@ class OrphanSweeper:
         self.sweeps = 0
         self.recovered = 0
         self._loop_task: asyncio.Task | None = None
-        self._resuming: set[asyncio.Task] = set()
+        # Each resumed run, and where to write why it is stopped.
+        self._resuming: dict[asyncio.Task, Any] = {}
         # Claims whose resume has not finished: a claim's lease is kept alive
         # until its run takes over, so one nobody resumes must be let go.
         self._claims: dict[str, dict[str, Any]] = {}
@@ -58,8 +63,12 @@ class OrphanSweeper:
             self._loop_task = asyncio.create_task(self._loop(), name="omniserve-orphan-sweep")
 
     async def stop(self) -> None:
-        """Stop sweeping and cancel the runs it was resuming. A cancelled run
-        records itself as such; a killed one is found by the next server."""
+        """Stop sweeping, and let go of the runs it was resuming: their records
+        say that their process is gone, and the next server goes on with them.
+        They were recorded as cancelled, which ended for good a run that had
+        already survived a crash (the self-hosting review, 2027-01-02)."""
+        for stop in self._resuming.values():
+            stop.reason = WORKER_GONE
         tasks = [task for task in (self._loop_task, *self._resuming) if task is not None]
         for task in tasks:
             task.cancel()
@@ -92,11 +101,10 @@ class OrphanSweeper:
         self.sweeps += 1
         for claim in claims:
             self._claims[claim["run_id"]] = claim
-            task = asyncio.create_task(
-                self._resume(claim), name=f"omniserve-recover-{claim['run_id']}"
-            )
-            self._resuming.add(task)
-            task.add_done_callback(self._resuming.discard)
+            task, stop = start_with_stop_reason(self._resume(claim))
+            task.set_name(f"omniserve-recover-{claim['run_id']}")
+            self._resuming[task] = stop
+            task.add_done_callback(lambda done: self._resuming.pop(done, None))
         self.recovered += len(claims)
         return len(claims)
 

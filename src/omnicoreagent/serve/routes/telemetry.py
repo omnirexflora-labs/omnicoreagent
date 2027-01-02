@@ -16,7 +16,7 @@ from ..models import (
     TelemetryTraceListResponse,
 )
 from ..serialization import normalize_events
-from ..sse import stream_session_events
+from ..sse import keep_alive, stream_session_events
 from ..state import get_agent
 
 
@@ -292,8 +292,14 @@ def create_telemetry_router() -> APIRouter:
         agent = get_agent(request)
         resume_cursor = cursor or request.headers.get("last-event-id")
         return StreamingResponse(
-            stream_session_events(
-                agent, session_id, run_id=run_id, cursor=resume_cursor
+            keep_alive(
+                stream_session_events(
+                    agent,
+                    session_id,
+                    run_id=run_id,
+                    cursor=resume_cursor,
+                    stopping=request.app.state.stopping,
+                )
             ),
             media_type="text/event-stream",
             headers={

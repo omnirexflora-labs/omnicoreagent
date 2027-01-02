@@ -15,13 +15,15 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sqlite3
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
 import pytest
 
 from omnicoreagent.background.store.sql import SqlTaskStore
-from omnicoreagent.core.sql_schema import create_tables
+from omnicoreagent.core.sql_schema import create_tables, use_write_ahead_log
 from omnicoreagent.core.telemetry.archive_index import SqlTelemetryIndex
 
 POSTGRES_URL_ENV = "OMNICOREAGENT_TEST_POSTGRES_URL"
@@ -126,3 +128,24 @@ def test_many_telemetry_indexes_open_one_database_at_once(url):
         indexes[0].drop()
         for index in indexes:
             index.close()
+
+
+def test_a_new_sqlite_file_that_another_process_has_just_now_is_waited_for(tmp_path):
+    """Six processes opening one new file together: in one of five rounds, one of
+    them was refused the write-ahead log at once."""
+    path = tmp_path / "index.sqlite"
+    other = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+    other.execute("BEGIN EXCLUSIVE")
+    threading.Timer(0.3, lambda: other.execute("COMMIT")).start()
+    # No wait of its own: that is how SQLite answers the switch when it collides.
+    connection = sqlite3.connect(path, timeout=0)
+
+    use_write_ahead_log(connection)
+
+    assert connection.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+
+
+def test_an_error_other_than_a_lock_is_told_at_once(tmp_path):
+    (tmp_path / "text").write_text("not a database, but long enough to be read as one" * 20)
+    with pytest.raises(sqlite3.DatabaseError, match="not a database"):
+        use_write_ahead_log(sqlite3.connect(tmp_path / "text"))

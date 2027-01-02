@@ -112,6 +112,10 @@ The second process had never seen the first message: it read it from
 | `"redis"` | In Redis | `REDIS_URL`, e.g. `redis://localhost:6379/0` | `omnicoreagent[redis]` |
 | `"mongodb"` | In MongoDB | `MONGODB_URI`; optional `MONGODB_DB_NAME` (default `omnicoreagent`) and `MONGODB_COLLECTION` (default `messages`) | `omnicoreagent[mongodb]` |
 
+An agent that is given no `memory_router` uses `in_memory`. Whoever hosts it can choose another
+store without a change to its code: `OMNICOREAGENT_MEMORY_STORE=sql` (or `redis`, `mongodb`), with
+that store's address. A `memory_router` in the code wins. (Part of the next release.)
+
 `DATABASE_URL` is a SQLAlchemy URL. The `postgres` extra brings SQLAlchemy and
 the PostgreSQL driver. SQLite needs it too, though Python has SQLite built in:
 every `"sql"` store goes through SQLAlchemy, and the `postgres` extra is the one

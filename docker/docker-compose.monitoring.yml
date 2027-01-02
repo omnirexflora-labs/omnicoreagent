@@ -1,0 +1,44 @@
+# Request metrics, for those who want them: Prometheus, and Grafana connected to it.
+#
+# Set GRAFANA_PASSWORD in .env, and add this file to every command:
+#   docker compose -f docker-compose.yml -f docker-compose.monitoring.yml up -d --wait
+# Or once, in .env:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.monitoring.yml
+#
+# Both answer on this machine only: Grafana at http://localhost:3000 (admin),
+# Prometheus, which has no login, at http://localhost:9090.
+
+services:
+  prometheus:
+    image: prom/prometheus:v2.48.0
+    ports: ["127.0.0.1:9090:9090"]
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9090/-/healthy"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:10.2.2
+    ports: ["127.0.0.1:3000:3000"]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?Set GRAFANA_PASSWORD in .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    restart: unless-stopped
+    depends_on: [prometheus]
+
+volumes:
+  prometheus-data:
+  grafana-data:

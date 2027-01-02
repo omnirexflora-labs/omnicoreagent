@@ -206,13 +206,26 @@ class TelemetryConfig:
 
     def fingerprint(self) -> str:
         """Return a stable, non-secret identifier for this effective policy."""
+        # Every recorded payload names its policy, so this is asked several
+        # times a model step; it was 5% of a served run's CPU (2027-01-02).
+        # Worked out again when a setting has changed.
+        settings = tuple(
+            tuple(value) if isinstance(value, (list, set)) else value
+            for name, value in vars(self).items()
+            if name != "_fingerprint"
+        )
+        known = self.__dict__.get("_fingerprint")
+        if known is not None and known[0] == settings:
+            return known[1]
         payload = asdict(self)
         # A path identifies a deployment location rather than the recording
         # policy and may contain a local username or project name.
         payload.pop("storage_path", None)
         payload["redact_keys"] = sorted(str(key).lower() for key in self.redact_keys)
         encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
-        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:16]
+        digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:16]
+        self.__dict__["_fingerprint"] = (settings, digest)
+        return digest
 
 
 def redact_payload(

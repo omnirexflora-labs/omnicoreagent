@@ -173,6 +173,9 @@ Session memory, run records and budget counters share one store:
 | `"redis"` | `REDIS_URL`, e.g. `redis://host:6379/0` | `omnicoreagent[redis]` | Every server |
 | `"mongodb"` | `MONGODB_URI`; optional `MONGODB_DB_NAME`, `MONGODB_COLLECTION` | `omnicoreagent[mongodb]` | Every server |
 
+An agent that is built without a `memory_router` takes the store that `OMNICOREAGENT_MEMORY_STORE`
+names, and `in_memory` when nothing does. (Part of the next release.)
+
 Records are saved with compare-and-swap, and budget counters change in one atomic step, on every backend, so two
 processes cannot both take over one run or both spend the last of a budget.
 Build one router per process and share it between agents: an agent built

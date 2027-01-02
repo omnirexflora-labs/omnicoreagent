@@ -8,6 +8,8 @@ Usage:
 """
 
 import os
+import re
+import shlex
 import sys
 import importlib.util
 from collections.abc import Sequence
@@ -17,6 +19,8 @@ from pathlib import Path
 from typing import Any, Optional
 
 import click
+
+from .compose import AGENT_UID, COMPOSE_HEADER, compose_file, env_file, project_name, quoted
 
 
 def _package_version() -> str:
@@ -91,6 +95,47 @@ def _load_module(path: str):
     except Exception as e:
         raise click.ClickException(f"Error loading agent file: {e}")
     return module
+
+
+def _echo_features(config: Any, agent: Any) -> None:
+    """What the server is running with, from the configuration and not from the
+    flags: quickstart said that auth was off while OMNICOREAGENT_SERVE_AUTH_ENABLED
+    had turned it on (2027-01-02)."""
+    auth = (
+        "✓ (Bearer token)"
+        if config.auth_enabled
+        else "✗ (set OMNICOREAGENT_SERVE_AUTH_ENABLED=true and OMNICOREAGENT_SERVE_AUTH_TOKEN)"
+    )
+    limit = (
+        f"✓ {config.rate_limit_requests} per {config.rate_limit_window} seconds"
+        if config.rate_limit_enabled
+        else "✗ (set OMNICOREAGENT_SERVE_RATE_LIMIT_ENABLED=true)"
+    )
+    click.echo("Features Enabled:")
+    click.echo(f"  • Auth: {auth}")
+    click.echo(f"  • Rate Limit: {limit}")
+    click.echo(f"  • CORS: {config.cors_origins if config.cors_enabled else '✗'}")
+    click.echo(f"  • Sessions and runs: {_memory_store_of(agent)}")
+    background = (
+        f"✓, task store: {_backend_of(config.background_task_store_config())}"
+        if config.background_enabled
+        else "✗"
+    )
+    click.echo(f"  • Background API: {background}")
+
+
+def _memory_store_of(agent: Any) -> str:
+    from omnicoreagent.core.runtime.construction import default_memory_store_type
+
+    router = getattr(agent, "memory_router", None)
+    # An agent that was given no store gets the default one when it starts.
+    store = getattr(router, "memory_store_type", None) if router else default_memory_store_type()
+    return "in_memory (a restart loses them)" if store == "in_memory" else str(store or "its own store")
+
+
+def _backend_of(task_store: Any) -> str:
+    backend = task_store.get("backend") if isinstance(task_store, dict) else task_store
+    return str(backend or "in_memory")
 
 
 @click.group()
@@ -203,18 +248,7 @@ def run(
         click.echo(f"Docs: http://{config.host}:{config.port}/docs")
     click.echo(f"Metrics: http://{config.host}:{config.port}/prometheus")
     click.echo("")
-    click.echo("Features Enabled:")
-    click.echo(
-        f"  • Auth: {'✓ (Bearer token)' if config.auth_enabled else '✗ (use --auth-token to enable)'}"
-    )
-    click.echo(
-        f"  • Rate Limit: {'✓ ' + str(config.rate_limit_requests) + '/min' if config.rate_limit_enabled else '✗ (use --rate-limit N to enable)'}"
-    )
-    click.echo(f"  • CORS: {config.cors_origins}")
-    click.echo(
-        f"  • Background API: {'✓' if config.background_enabled else '✗'}, "
-        f"task store: {config.background_task_store}"
-    )
+    _echo_features(config, loaded_agent)
     click.echo("")
     click.echo(
         "💡 Available options: --auth-token, --rate-limit, --cors-origins, --no-docs"
@@ -299,10 +333,7 @@ def quickstart(
     click.echo(f"Docs: http://{config.host}:{config.port}/docs")
     click.echo(f"Metrics: http://{config.host}:{config.port}/prometheus")
     click.echo("")
-    click.echo("Features (default):")
-    click.echo("  • Auth: ✗ (use 'omniserve run' with --auth-token to enable)")
-    click.echo("  • Rate Limit: ✗ (use 'omniserve run' with --rate-limit to enable)")
-    click.echo("  • CORS: * (all origins)")
+    _echo_features(config, agent)
     click.echo("")
     click.echo("💡 For more control, use 'omniserve run --agent my_agent.py'")
     click.echo("   Options: --auth-token, --rate-limit, --cors-origins")
@@ -449,6 +480,8 @@ def _dockerignore_content(cwd: Path) -> str:
         "**/__pycache__",
         "**/*.pyc",
         "**/.omnicoreagent",
+        # A backup beside the code holds every conversation.
+        "/backup",
         *_CREDENTIAL_PATTERNS,
     ]
     workspace = _workspace_ignore_pattern(cwd)
@@ -457,23 +490,38 @@ def _dockerignore_content(cwd: Path) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _install_line() -> str:
+def _install_line(extras: str = "serve") -> str:
     """The release that generated the Dockerfile, pinned (the 0.5.0rc3 gate: it
     installed whatever was newest). A development build is not on the index."""
-    import re
-
     current = _package_version()
-    extras = "# Add the extras your agent uses, e.g. [serve,postgres] for SQL memory.\n"
+    advice = "# Add the extras your agent uses, e.g. [serve,postgres] for SQL memory.\n"
     if re.fullmatch(r"\d+\.\d+\.\d+((a|b|rc)\d+)?", current):
-        return extras + f'RUN pip install --no-cache-dir "omnicoreagent[serve]=={current}"'
-    return extras + (
+        return advice + f'RUN pip install --no-cache-dir "omnicoreagent[{extras}]=={current}"'
+    return advice + (
         f"# Generated by development build {current}, which is not on the index;\n"
         "# pin the release you deploy.\n"
-        'RUN pip install --no-cache-dir "omnicoreagent[serve]"'
+        f'RUN pip install --no-cache-dir "omnicoreagent[{extras}]"'
     )
 
 
-def _build_dockerfile_content(agent_path: str) -> str:
+# Chosen when the file is written, and not by a pattern that may match nothing:
+# only newer builders accept that.
+_REQUIREMENTS = """\
+# The packages your own code needs.
+COPY requirements*.txt /tmp/requirements/
+RUN pip install --no-cache-dir -r /tmp/requirements/requirements.txt
+"""
+_NO_REQUIREMENTS = """\
+# The packages your own code needs: write them in requirements.txt, and take the
+# marks off these two lines.
+# COPY requirements*.txt /tmp/requirements/
+# RUN pip install --no-cache-dir -r /tmp/requirements/requirements.txt
+"""
+
+
+def _build_dockerfile_content(
+    agent_path: str, extras: str = "serve", requirements: bool = False
+) -> str:
     """Build the OmniServe Dockerfile content."""
     quoted_agent_path = _quote_docker_env_value(agent_path)
     return f"""FROM python:3.12-slim
@@ -486,13 +534,13 @@ ENV PYTHONUNBUFFERED=1 \\
 
 WORKDIR /app
 
-RUN apt-get update \\
-    && apt-get install -y --no-install-recommends curl \\
-    && rm -rf /var/lib/apt/lists/*
+# /data is for what must outlive the container: mount a volume there.
+RUN useradd --create-home --uid {AGENT_UID} --shell /usr/sbin/nologin appuser \\
+    && mkdir /data && chown appuser:appuser /data /app
 
-RUN useradd --create-home --uid 10001 --shell /usr/sbin/nologin appuser
-{_install_line()}
+{_install_line(extras)}
 
+{_REQUIREMENTS if requirements else _NO_REQUIREMENTS}
 COPY --chown=appuser:appuser . /app
 
 USER appuser
@@ -500,14 +548,11 @@ USER appuser
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \\
-    CMD port="${{OMNICOREAGENT_SERVE_PORT:-8000}}"; \\
-        prefix="${{OMNICOREAGENT_SERVE_API_PREFIX:-}}"; \\
-        prefix="${{prefix%/}}"; \\
-        [ "$prefix" = "/" ] && prefix=""; \\
-        case "$prefix" in ""|/*) ;; *) prefix="/$prefix" ;; esac; \\
-        curl -fsS "http://127.0.0.1:${{port}}${{prefix}}/health" || exit 1
+    CMD ["python", "-P", "-m", "omnicoreagent._healthcheck", "/health"]
 
-CMD ["sh", "-c", "omniserve run --agent \\"$AGENT_PATH\\""]
+# exec: without it the shell got Docker's stop signal and kept it, so every stop
+# was a kill, ten seconds later, of whatever the agent was doing.
+CMD ["sh", "-c", "exec omniserve run --agent \\"$AGENT_PATH\\""]
 """
 
 
@@ -545,16 +590,25 @@ def _docker_build_command(dockerfile_path: Path, project_root: Path) -> str:
 @click.option(
     "--output-dir", "-o", default=".", help="Output directory for generated files"
 )
-def generate_dockerfile(file_path: str, output_dir: str):
+@click.option(
+    "--compose",
+    is_flag=True,
+    help="Also write compose.yaml and .env: the agent with PostgreSQL, saved files and a login token",
+)
+def generate_dockerfile(file_path: str, output_dir: str, compose: bool):
     """Generate a Dockerfile for deploying your agent.
 
     Works both locally and on cloud platforms (Cloud Run, AWS Fargate, Railway).
     - Copies the project into the image, except what the .dockerignore it writes
       leaves out (.env files, keys, virtual environments, the workspace)
+    - Installs your requirements.txt, when there is one
     - Uses environment variables for configuration
 
+    With --compose, `docker compose up -d --wait` then starts the agent with a
+    database, its files on a volume and a login token.
+
     Example:
-        omniserve generate-dockerfile --file my_agent.py
+        omniserve generate-dockerfile --file my_agent.py --compose
     """
     from rich.console import Console
 
@@ -569,11 +623,23 @@ def generate_dockerfile(file_path: str, output_dir: str):
 
     agent_path = _agent_path_for_dockerfile(file_path, Path.cwd())
     out_path = Path(output_dir).resolve()
+    if compose:
+        _refuse_beside_another_compose_file(out_path)
     out_path.mkdir(parents=True, exist_ok=True)
 
-    dockerfile_content = _build_dockerfile_content(agent_path)
+    dockerfile_content = _build_dockerfile_content(
+        agent_path,
+        extras="serve,postgres" if compose else "serve",
+        requirements=(Path.cwd() / "requirements.txt").is_file(),
+    )
 
     dockerfile_path = out_path / "Dockerfile"
+    if dockerfile_path.exists() and dockerfile_path.read_text(encoding="utf-8") != dockerfile_content:
+        kept, number = out_path / "Dockerfile.old", 2
+        while kept.exists():
+            kept, number = out_path / f"Dockerfile.old{number}", number + 1
+        dockerfile_path.replace(kept)
+        console.print(f"[yellow]The Dockerfile that was here is now {kept.name}[/yellow]")
     dockerfile_path.write_text(dockerfile_content, encoding="utf-8")
 
     console.print(f"\n[bold green]✓ Generated {dockerfile_path}[/bold green]")
@@ -596,6 +662,10 @@ def generate_dockerfile(file_path: str, output_dir: str):
             "copies the build context, so a .env holding LLM_API_KEY would be in it. "
             "Add **/.env and **/.env.*[/yellow]"
         )
+
+    if compose:
+        _write_compose(console, out_path, Path.cwd(), dockerfile_path)
+        return
 
     console.print("\n[bold]Next Steps:[/bold]")
     console.print("1. Build the image:")
@@ -624,6 +694,65 @@ def generate_dockerfile(file_path: str, output_dir: str):
     console.print(
         "\n[yellow]⚠ Local workspace is ephemeral unless you mount a volume.[/yellow]"
     )
+
+
+_COMPOSE_NAMES = ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml")
+
+
+def _refuse_beside_another_compose_file(out_path: Path) -> None:
+    """Two Compose files in one folder: Compose takes compose.yaml and leaves the
+    other without more than a warning."""
+    for name in _COMPOSE_NAMES:
+        path = out_path / name
+        if path.exists() and not path.read_text(encoding="utf-8").startswith(COMPOSE_HEADER):
+            raise click.ClickException(
+                f"{path} is there already. Have the agent's files in a folder of their own: "
+                "add --output-dir deploy"
+            )
+
+
+def _write_compose(console: Any, out_path: Path, project_root: Path, dockerfile: Path) -> None:
+    """compose.yaml and .env beside the Dockerfile. Neither is ever replaced: they
+    are for a person to edit, and .env may hold the key."""
+    context = Path(os.path.relpath(project_root, out_path)).as_posix()
+    up = "docker compose up -d --wait --build"
+    contents = {
+        "compose.yaml": compose_file(
+            name=project_name(project_root.resolve().name),
+            build={
+                "context": quoted(context),
+                "dockerfile": quoted(Path(os.path.relpath(dockerfile, project_root)).as_posix()),
+            },
+            up=up,
+        ),
+        ".env": env_file(),
+    }
+    for name, content in contents.items():
+        path = out_path / name
+        if path.exists():
+            console.print(f"[yellow]{path} is already there, and was left as it is[/yellow]")
+            if name == ".env" and re.search(r"^\s*(export\s+)?DATABASE_URL\s*=", path.read_text(encoding="utf-8"), re.M):
+                console.print(
+                    "[yellow]The DATABASE_URL in it is not used here: in the container, that name is "
+                    "the PostgreSQL beside the agent. For another one, set OMNICOREAGENT_DATABASE_URL[/yellow]"
+                )
+            continue
+        path.write_text(content, encoding="utf-8")
+        if name == ".env":
+            path.chmod(0o600)
+        console.print(f"[bold green]✓ Generated {path}[/bold green]")
+
+    steps = [
+        f"Put your model key in {out_path / '.env'} (LLM_API_KEY=...). Keep that file out of git.",
+        up,
+        "docker compose exec agent cat /secrets/token   (the login token that was made for you)",
+    ]
+    if out_path != project_root.resolve():
+        steps.insert(1, f"cd {shlex.quote(str(out_path))}")
+    console.print("\n[bold]Next Steps:[/bold]")
+    for number, step in enumerate(steps, 1):
+        # soft_wrap and no markup: a command broken over two lines can't be pasted.
+        console.print(f"{number}. {step}", soft_wrap=True, markup=False, highlight=False)
 
 
 def main():

@@ -44,6 +44,16 @@ works as it did. What changes for an app that upgrades is in
 - **[Learning](/docs/core-concepts/learning).** An agent writes a lesson from its own runs that went wrong. The lesson is tested on
   finished runs, done again as practice in which no tool runs, and used once it is clearly better and a person agrees.
   `register_agent(learns=Learning(measure=, budget=))`, `manager.lessons`, an undo, and a budget of its own. Off until you turn it on.
+- **[Host your own agent with one command](/docs/how-to-guides/self-hosting).** `docker compose up` starts it with PostgreSQL, saved
+  files and a login token that is made on the first start. From the repository's `docker` folder, or for your own agent file with
+  `omniserve generate-dockerfile --compose`. The guide goes on to a server: HTTPS, backups and restore, upgrades and logs.
+- **`OMNICOREAGENT_MEMORY_STORE`** chooses the store of an agent whose code names none, so that whoever hosts it decides where its runs
+  are kept.
+- **`OMNICOREAGENT_SERVE_AUTH_TOKEN_FILE`** reads the server's token from a file, such as a Docker secret.
+- **`OMNICOREAGENT_SERVE_WATCHDOG_SECONDS`** ends a server that answers nobody because something blocks it, and writes to the log
+  where it stood still. Off by default, and on in the hosting setup, where Docker starts it again.
+- **A quiet event stream sends a comment every 15 seconds,** so that a proxy doesn't close it.
+- **`OMNICOREAGENT_SERVE_TRUSTED_PROXIES` takes host names** as well as addresses.
 - `run_history_days` and `workers` on `BackgroundAgentManager`.
 - **[`tool_offload["retention_days"]`](/docs/core-concepts/context-engineering#how-long-saved-results-are-kept) removes old tool
   results.** It was accepted and did nothing. Results that a run or a goal in progress may ask for stay. The default is
@@ -64,9 +74,29 @@ works as it did. What changes for an app that upgrades is in
 - **A warning when a skill's description reads like an attack on the agent.** Every description goes into the agent's
   instructions, and only the rest of a skill was screened. The skill is still used.
 - **Retention is applied every day**, not only when the process starts.
+- **The repository's Docker setup** is a new one: it has a database, asks for a token, and answers on this machine only. Prometheus and Grafana
+  are in a file of their own, and Grafana's password is yours to choose ([Upgrading](/docs/upgrading)).
+- **`omniserve generate-dockerfile`** installs your `requirements.txt`, and needs no Debian packages.
+- **A long history loads fast.** The SQL store's messages have an index by session, which a database from before gets on the
+  first start. With 300,000 messages in PostgreSQL, one session's history took 36 ms to read, and now takes 2 ms.
+- **Recording a run takes less work.** On the hosting setup, a run with two model calls and a tool call took 9% less processor time.
 
 ### Fixed
 
+- **A run that was recovered after a crash goes on after an ordinary restart too.** A restart while it was being recovered ended
+  it as `cancelled`.
+- **A run that keeps ending its process no longer takes others with it.** The runs beside it used up their recoveries together
+  with it, and all of them failed. From its second recovery on, a run is tried by itself.
+- **A database that starts again in the middle of a run no longer fails the run.** The SQL store tries for 10 seconds to connect again.
+  When it stays away longer, a run that a server was working on goes on by itself once it is back.
+- **Several processes can open one new SQLite file together.** Now and then one of them failed with `database is locked`.
+- **An open event stream no longer holds up a stop.** The server waited for streams that had no end of their own, until it was killed.
+- **An error from the database no longer repeats what was being saved.** With a full disk, for example, the answer `500` and the log had
+  the message itself in them.
+- **With both documentation pages turned off, `/openapi.json` is off as well.**
+- **A container from `generate-dockerfile` stops when it is told to.** Its shell kept Docker's stop signal to itself, so every stop was a
+  kill ten seconds later. Generate the file again, or put `exec` before `omniserve` in its last line.
+- **`omniserve quickstart` says whether it asks for a token.** It said that it didn't, also when the environment had turned that on.
 - A failed summary no longer removes the older messages it was to replace.
 - **On MongoDB an agent sees the latest messages of a long session.** It was given the first 1,000, and nothing after them.
 - **`run_until_terminal` and `run_now(wait=True)` wait for a run that a worker took first.** They gave it back at once,

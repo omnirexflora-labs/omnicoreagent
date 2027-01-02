@@ -255,6 +255,7 @@ overrides the same value passed to `OmniServeConfig` in code.
     | `OMNICOREAGENT_SERVE_CORS_CREDENTIALS` | `false` | Allow CORS credentials; only with explicit origins, never with `*`. |
     | `OMNICOREAGENT_SERVE_AUTH_ENABLED` | `false` | Bearer token auth; needs `OMNICOREAGENT_SERVE_AUTH_TOKEN`. |
     | `OMNICOREAGENT_SERVE_AUTH_TOKEN` | unset | The bearer token. |
+    | `OMNICOREAGENT_SERVE_AUTH_TOKEN_FILE` | unset | A file that holds the token; read when the token itself is not set. |
     | `OMNICOREAGENT_SERVE_REQUEST_LOGGING` | `true` | Log requests. |
     | `OMNICOREAGENT_SERVE_LOG_LEVEL` | `INFO` | `CRITICAL`, `ERROR`, `WARNING`, `INFO`, `DEBUG` or `TRACE`. |
     | `OMNICOREAGENT_SERVE_REQUEST_TIMEOUT` | `300` | Seconds; `0` turns the timeout off. |
@@ -263,7 +264,8 @@ overrides the same value passed to `OmniServeConfig` in code.
     | `OMNICOREAGENT_SERVE_RATE_LIMIT_ENABLED` | `false` | In-process rate limiting. |
     | `OMNICOREAGENT_SERVE_RATE_LIMIT_REQUESTS` | `100` | Requests per window, at least `1`. |
     | `OMNICOREAGENT_SERVE_RATE_LIMIT_WINDOW` | `60` | Window in seconds, at least `1`. |
-    | `OMNICOREAGENT_SERVE_TRUSTED_PROXIES` | none | Comma-separated proxy addresses; the client IP is read from `X-Forwarded-For` only on requests from these. |
+    | `OMNICOREAGENT_SERVE_WATCHDOG_SECONDS` | `0` | End the process when its event loop has stood still for this many seconds; `0` is never. |
+    | `OMNICOREAGENT_SERVE_TRUSTED_PROXIES` | none | Comma-separated proxies, by address or by host name; the client IP is read from `X-Forwarded-For` only on requests from these. |
     | `OMNICOREAGENT_SERVE_ORPHAN_SWEEP_ENABLED` | `true` | Automatically resume this agent's runs whose process died (lapsed lease) or whose decision was never resumed. |
     | `OMNICOREAGENT_SERVE_ORPHAN_SWEEP_INTERVAL_SECONDS` | `30.0` | Seconds between orphan-recovery sweeps (`> 0`, jittered up to 25%). |
     | `OMNICOREAGENT_SERVE_ORPHAN_SWEEP_DECIDED_GRACE_SECONDS` | `30.0` | Seconds a run waits after an approval or budget decision before the sweep resumes it (`>= 0`). |

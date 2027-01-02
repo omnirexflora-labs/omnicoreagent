@@ -1,204 +1,160 @@
-# OmniServe Docker Compose with Prometheus/Grafana request metrics
+# Your agent, hosted: OmniServe, PostgreSQL, saved files and a login token.
 #
-# Quick start:
-#   1. Copy .env.example to .env and set your API keys
-#   2. docker-compose up
+# 1. Put your model key in a file named .env beside this one:
+#      LLM_API_KEY=...
+# 2. Start it. This returns when the agent is ready:
+#      docker compose up -d --wait --build
+# 3. Read the login token that was made for you:
+#      docker compose exec agent cat /secrets/token
 #
-# Services:
-#   - OmniServe: http://localhost:8000 (API + /prometheus)
-#   - Prometheus: http://localhost:9090
-#   - Grafana: http://localhost:3000 (admin/admin)
+# Needs Docker Compose 2.24 or newer. The guide, with HTTPS, backups and upgrades:
+# https://docs-omnicoreagent.omnirexfloralabs.com/docs/how-to-guides/self-hosting
+
+name: "omnicoreagent"
+
+x-common: &common
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  # Docker keeps every line of a container's log for good unless it is told not to.
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "5" }
 
 services:
-  # =========================================================================
-  # OmniServe - The AI Agent API Server
-  # =========================================================================
-  omnicoreagent-serve:
+  # The agent, behind an HTTP API.
+  agent:
+    <<: *common
     build:
       context: ..
       dockerfile: docker/Dockerfile
-    container_name: omnicoreagent-serve
+      args:
+        EXTRAS: ${OMNICOREAGENT_EXTRAS:-serve,postgres}
+    image: omnicoreagent-serve
+    # Passes signals on, and clears up after processes that a tool or an MCP
+    # server leaves behind.
+    init: true
+    cap_drop: [ALL]
+    # Out of memory, the kernel ends the agent and not the database: the agent
+    # starts again and goes on with its runs.
+    oom_score_adj: 500
+    # A tool that starts processes without end stops here, not at the machine's limit.
+    pids_limit: 2000
+    # This machine only. To reach it from elsewhere use the https profile below,
+    # not 0.0.0.0: the token would cross the network in clear text.
     ports:
-      - "${OMNICOREAGENT_SERVE_PORT:-8000}:8000"
+      - "${BIND_ADDRESS:-127.0.0.1}:${OMNICOREAGENT_SERVE_PORT:-8000}:8000"
+    # Every setting in .env reaches the agent: LLM_API_KEY, any OMNICOREAGENT_*
+    # variable, and whatever your own code reads.
+    env_file:
+      - path: .env
+        required: false
     environment:
-      # =======================================================================
-      # LLM API Key (Required)
-      # =======================================================================
-      - LLM_API_KEY=${LLM_API_KEY:-}
-      
-      # =======================================================================
-      # Server Configuration
-      # =======================================================================
-      - OMNICOREAGENT_SERVE_HOST=${OMNICOREAGENT_SERVE_HOST:-0.0.0.0}
-      - OMNICOREAGENT_SERVE_PORT=${OMNICOREAGENT_SERVE_PORT:-8000}
-      - OMNICOREAGENT_SERVE_WORKERS=${OMNICOREAGENT_SERVE_WORKERS:-1}
-      - OMNICOREAGENT_SERVE_API_PREFIX=${OMNICOREAGENT_SERVE_API_PREFIX:-}
-      
-      # =======================================================================
-      # Documentation
-      # =======================================================================
-      - OMNICOREAGENT_SERVE_ENABLE_DOCS=${OMNICOREAGENT_SERVE_ENABLE_DOCS:-true}
-      - OMNICOREAGENT_SERVE_ENABLE_REDOC=${OMNICOREAGENT_SERVE_ENABLE_REDOC:-true}
-      
-      # =======================================================================
-      # CORS Configuration
-      # =======================================================================
-      - OMNICOREAGENT_SERVE_CORS_ENABLED=${OMNICOREAGENT_SERVE_CORS_ENABLED:-true}
-      - OMNICOREAGENT_SERVE_CORS_ORIGINS=${OMNICOREAGENT_SERVE_CORS_ORIGINS:-*}
-      - OMNICOREAGENT_SERVE_CORS_METHODS=${OMNICOREAGENT_SERVE_CORS_METHODS:-*}
-      - OMNICOREAGENT_SERVE_CORS_HEADERS=${OMNICOREAGENT_SERVE_CORS_HEADERS:-*}
-      - OMNICOREAGENT_SERVE_CORS_CREDENTIALS=${OMNICOREAGENT_SERVE_CORS_CREDENTIALS:-true}
-      
-      # =======================================================================
-      # Authentication
-      # =======================================================================
-      - OMNICOREAGENT_SERVE_AUTH_ENABLED=${OMNICOREAGENT_SERVE_AUTH_ENABLED:-false}
-      - OMNICOREAGENT_SERVE_AUTH_TOKEN=${OMNICOREAGENT_SERVE_AUTH_TOKEN:-}
-      
-      # =======================================================================
-      # Logging
-      # =======================================================================
-      - OMNICOREAGENT_SERVE_REQUEST_LOGGING=${OMNICOREAGENT_SERVE_REQUEST_LOGGING:-true}
-      - OMNICOREAGENT_SERVE_LOG_LEVEL=${OMNICOREAGENT_SERVE_LOG_LEVEL:-INFO}
-      
-      # =======================================================================
-      # Rate Limiting
-      # =======================================================================
-      - OMNICOREAGENT_SERVE_RATE_LIMIT_ENABLED=${OMNICOREAGENT_SERVE_RATE_LIMIT_ENABLED:-false}
-      - OMNICOREAGENT_SERVE_RATE_LIMIT_REQUESTS=${OMNICOREAGENT_SERVE_RATE_LIMIT_REQUESTS:-100}
-      - OMNICOREAGENT_SERVE_RATE_LIMIT_WINDOW=${OMNICOREAGENT_SERVE_RATE_LIMIT_WINDOW:-60}
-      
-      # =======================================================================
-      # Timeouts
-      # =======================================================================
-      - OMNICOREAGENT_SERVE_REQUEST_TIMEOUT=${OMNICOREAGENT_SERVE_REQUEST_TIMEOUT:-300}
-
-      # =======================================================================
-      # Workspace Files
-      # =======================================================================
-      - OMNICOREAGENT_WORKSPACE_BACKEND=${OMNICOREAGENT_WORKSPACE_BACKEND:-local}
-      - OMNICOREAGENT_WORKSPACE_DIR=${OMNICOREAGENT_WORKSPACE_DIR:-/app/workspace}
-      - OMNICOREAGENT_WORKSPACE_PREFIX=${OMNICOREAGENT_WORKSPACE_PREFIX:-workspace}
-
-      # =======================================================================
-      # Background Agents
-      # =======================================================================
-      - OMNICOREAGENT_BACKGROUND_ENABLED=${OMNICOREAGENT_BACKGROUND_ENABLED:-true}
-      - OMNICOREAGENT_BACKGROUND_AGENT_ID=${OMNICOREAGENT_BACKGROUND_AGENT_ID:-default}
-      - OMNICOREAGENT_BACKGROUND_TASK_STORE=${OMNICOREAGENT_BACKGROUND_TASK_STORE:-in_memory}
-      - OMNICOREAGENT_BACKGROUND_TASK_STORE_URL=${OMNICOREAGENT_BACKGROUND_TASK_STORE_URL:-}
-      - OMNICOREAGENT_BACKGROUND_TASK_STORE_URI=${OMNICOREAGENT_BACKGROUND_TASK_STORE_URI:-}
-      - OMNICOREAGENT_BACKGROUND_TASK_STORE_DATABASE=${OMNICOREAGENT_BACKGROUND_TASK_STORE_DATABASE:-omnicoreagent}
-      - OMNICOREAGENT_BACKGROUND_TASK_STORE_PREFIX=${OMNICOREAGENT_BACKGROUND_TASK_STORE_PREFIX:-}
-      - OMNICOREAGENT_BACKGROUND_TASK_STORE_COLLECTION_PREFIX=${OMNICOREAGENT_BACKGROUND_TASK_STORE_COLLECTION_PREFIX:-}
-      - OMNICOREAGENT_BACKGROUND_TASK_STORE_CONNECT_TIMEOUT=${OMNICOREAGENT_BACKGROUND_TASK_STORE_CONNECT_TIMEOUT:-}
-      - OMNICOREAGENT_BACKGROUND_START_WORKER=${OMNICOREAGENT_BACKGROUND_START_WORKER:-true}
-
-      # =======================================================================
-      # Cloud Storage (Optional)
-      # =======================================================================
-      # AWS S3
-      # - AWS_S3_BUCKET=${AWS_S3_BUCKET:-}
-      # - AWS_REGION=${AWS_REGION:-us-east-1}
-      # - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
-      # - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-}
-      # - AWS_ENDPOINT_URL=${AWS_ENDPOINT_URL:-}
-      
-      # Cloudflare R2
-      # - R2_BUCKET_NAME=${R2_BUCKET_NAME:-}
-      # - R2_ACCOUNT_ID=${R2_ACCOUNT_ID:-}
-      # - R2_ACCESS_KEY_ID=${R2_ACCESS_KEY_ID:-}
-      # - R2_SECRET_ACCESS_KEY=${R2_SECRET_ACCESS_KEY:-}
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 10s
-    restart: unless-stopped
-    networks:
-      - omnicoreagent-serve-net
-    
-    # Optional: Mount custom agent file
-    # volumes:
-    #   - ./my_agent.py:/app/agent.py:ro
-    # command: ["omniserve", "run", "--agent", "/app/agent.py"]
-
-
-  # =========================================================================
-  # Prometheus - Metrics Collection
-  # Scrapes /prometheus endpoint from OmniServe
-  # =========================================================================
-  prometheus:
-    image: prom/prometheus:v2.48.0
-    container_name: omnicoreagent-serve-prometheus
-    ports:
-      - "9090:9090"
+      # Inside the container the server always listens here. The port you choose
+      # with OMNICOREAGENT_SERVE_PORT is the one on your machine.
+      OMNICOREAGENT_SERVE_HOST: 0.0.0.0
+      OMNICOREAGENT_SERVE_PORT: "8000"
+      # The login. Set OMNICOREAGENT_SERVE_AUTH_TOKEN in .env to choose your own
+      # token; OMNICOREAGENT_SERVE_AUTH_ENABLED=false turns the login off.
+      OMNICOREAGENT_SERVE_AUTH_ENABLED: ${OMNICOREAGENT_SERVE_AUTH_ENABLED:-true}
+      OMNICOREAGENT_SERVE_AUTH_TOKEN_FILE: /secrets/token
+      # Believe the address that the https part below passes on, and nobody else's.
+      OMNICOREAGENT_SERVE_TRUSTED_PROXIES: ${OMNICOREAGENT_SERVE_TRUSTED_PROXIES:-https}
+      # A server that hangs ends after two minutes, and Docker starts it again.
+      OMNICOREAGENT_SERVE_WATCHDOG_SECONDS: ${OMNICOREAGENT_SERVE_WATCHDOG_SECONDS:-120}
+      # Conversations, runs, approvals and budgets, then background tasks. Set
+      # OMNICOREAGENT_DATABASE_URL in .env to use a PostgreSQL of your own.
+      DATABASE_URL: ${OMNICOREAGENT_DATABASE_URL:-postgresql://omnicoreagent@postgres:5432/omnicoreagent}
+      PGPASSFILE: /secrets/pgpass
+      OMNICOREAGENT_MEMORY_STORE: ${OMNICOREAGENT_MEMORY_STORE:-sql}
+      OMNICOREAGENT_BACKGROUND_TASK_STORE: ${OMNICOREAGENT_BACKGROUND_TASK_STORE:-sql}
+      OMNICOREAGENT_BACKGROUND_TASK_STORE_URL: ${OMNICOREAGENT_BACKGROUND_TASK_STORE_URL:-${OMNICOREAGENT_DATABASE_URL:-postgresql://omnicoreagent@postgres:5432/omnicoreagent}}
+      # Finished background runs are kept as long as the agent's own runs are.
+      OMNICOREAGENT_BACKGROUND_RUN_HISTORY_DAYS: ${OMNICOREAGENT_BACKGROUND_RUN_HISTORY_DAYS:-30}
+      # The agent's files and its traces.
+      OMNICOREAGENT_WORKSPACE_DIR: /data/workspace
     volumes:
-      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      - prometheus-data:/prometheus
+      - data:/data
+      - secrets:/secrets:ro
+      - ./agent:/app/agent:ro
+    # Ready for work, not only running. Docker reports it, and restarts nothing for it.
+    healthcheck:
+      test: ["CMD", "python", "-P", "-m", "omnicoreagent._healthcheck", "/ready"]
+      interval: 10s
+      timeout: 5s
+      start_period: 90s
+    # Time for the runs in progress to finish. What is left goes on after the restart.
+    stop_grace_period: 30s
+    # A model on this machine is reached at http://host.docker.internal:<port>.
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    depends_on:
+      setup: { condition: service_completed_successfully }
+      postgres: { condition: service_healthy }
+
+  # No published port: nothing outside this setup can reach it.
+  postgres:
+    <<: *common
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: omnicoreagent
+      POSTGRES_DB: omnicoreagent
+      POSTGRES_PASSWORD_FILE: /database-secret/password
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - database-secret:/database-secret:ro
+    healthcheck:
+      # Over TCP: while it sets itself up, the image runs a server that answers
+      # on the socket only, and then stops it.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "omnicoreagent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    depends_on:
+      setup: { condition: service_completed_successfully }
+
+  # Makes the login token and the database password on the first start, and then
+  # leaves them alone. Each is on the volume of the part that needs it.
+  setup:
+    image: postgres:17-alpine
+    network_mode: none
+    volumes: ["secrets:/secrets", "database-secret:/database-secret"]
+    entrypoint: ["sh", "-euc"]
     command:
-      - '--config.file=/etc/prometheus/prometheus.yml'
-      - '--storage.tsdb.path=/prometheus'
-      - '--web.enable-lifecycle'
-    healthcheck:
-      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9090/-/healthy"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-    restart: unless-stopped
-    networks:
-      - omnicoreagent-serve-net
-    depends_on:
-      - omnicoreagent-serve
+      - |
+        umask 077
+        make() { [ -s "$$1" ] || { echo "$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')" > "$$1.new" && mv "$$1.new" "$$1"; }; }
+        make /secrets/token
+        make /database-secret/password
+        echo "postgres:5432:*:omnicoreagent:$$(cat /database-secret/password)" > /secrets/pgpass
+        chown 10001 /secrets/token /secrets/pgpass
 
-  # =========================================================================
-  # Grafana - Metrics Visualization
-  # Pre-configured to use Prometheus as data source
-  # =========================================================================
-  grafana:
-    image: grafana/grafana:10.2.2
-    container_name: omnicoreagent-serve-grafana
-    ports:
-      - "3000:3000"
+  # HTTPS for a server with a domain name. Off until .env has these two lines:
+  #   COMPOSE_PROFILES=https
+  #   DOMAIN=agent.example.com
+  https:
+    <<: *common
+    profiles: [https]
+    image: caddy:2-alpine
+    ports: ["80:80", "443:443", "443:443/udp"]
     environment:
-      - GF_SECURITY_ADMIN_USER=admin
-      - GF_SECURITY_ADMIN_PASSWORD=admin
-      - GF_USERS_ALLOW_SIGN_UP=false
-    volumes:
-      - grafana-data:/var/lib/grafana
-      - ./grafana/provisioning:/etc/grafana/provisioning:ro
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:3000/api/health"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-    restart: unless-stopped
-    networks:
-      - omnicoreagent-serve-net
-    depends_on:
-      - prometheus
+      DOMAIN: ${DOMAIN:-localhost}
+    configs: [{ source: caddyfile, target: /etc/caddy/Caddyfile }]
+    volumes: ["caddy:/data"]
+    # As long as the agent gets: answers on their way out still pass through here.
+    stop_grace_period: 30s
+    depends_on: [agent]
 
-  # =========================================================================
-  # Redis (Optional) - For future durable integrations, not current rate limiting
-  # =========================================================================
-  # redis:
-  #   image: redis:7-alpine
-  #   container_name: omnicoreagent-serve-redis
-  #   ports:
-  #     - "6379:6379"
-  #   healthcheck:
-  #     test: ["CMD", "redis-cli", "ping"]
-  #     interval: 10s
-  #     timeout: 5s
-  #     retries: 3
-  #   networks:
-  #     - omnicoreagent-serve-net
-
-networks:
-  omnicoreagent-serve-net:
-    driver: bridge
+configs:
+  caddyfile:
+    content: |
+      {$$DOMAIN} {
+        # Request counts are for your own monitoring, not for the internet.
+        respond /prometheus 404
+        reverse_proxy agent:8000
+      }
 
 volumes:
-  prometheus-data:
-  grafana-data:
+  data:
+  postgres:
+  secrets:
+  database-secret:
+  caddy:

@@ -67,9 +67,10 @@ Docs: http://0.0.0.0:8771/docs
 Metrics: http://0.0.0.0:8771/prometheus
 
 Features Enabled:
-  • Auth: ✗ (use --auth-token to enable)
-  • Rate Limit: ✗ (use --rate-limit N to enable)
+  • Auth: ✗ (set OMNICOREAGENT_SERVE_AUTH_ENABLED=true and OMNICOREAGENT_SERVE_AUTH_TOKEN)
+  • Rate Limit: ✗ (set OMNICOREAGENT_SERVE_RATE_LIMIT_ENABLED=true)
   • CORS: ['*']
+  • Sessions and runs: in_memory (a restart loses them)
   • Background API: ✓, task store: in_memory
 
 💡 Available options: --auth-token, --rate-limit, --cors-origins, --no-docs
@@ -198,6 +199,8 @@ text_delta (x7) model_response memory_write final_answer complete session
 - Check `status` on `complete` before treating the run as a success
   (it can be `error`, `awaiting_approval` or `awaiting_budget`).
 - A failure arrives as `event: error` with `error`, `session_id` and `run_id`.
+- While nothing happens, a line `: keep-alive` arrives every 15 seconds, so that no proxy
+  takes a quiet stream for a dead one. It is a comment, which SSE clients skip.
 - Closing the connection cancels the run, whatever the request timeout
   ([below](#the-request-timeout)).
 
@@ -836,8 +839,9 @@ background API and its worker run with an in-memory task store.
 | `OMNICOREAGENT_SERVE_CORS_CREDENTIALS` | `false` | Allow credentials; only with explicit origins, never with `*` |
 | `OMNICOREAGENT_SERVE_AUTH_ENABLED` | `false` | Bearer-token auth; needs a token |
 | `OMNICOREAGENT_SERVE_AUTH_TOKEN` | — | The token |
+| `OMNICOREAGENT_SERVE_AUTH_TOKEN_FILE` | — | A file that holds the token, such as a Docker secret. Read when the token itself is not set; an empty or unreadable one stops the server from starting |
 | `OMNICOREAGENT_SERVE_RATE_LIMIT_ENABLED` | `false` | Rate limit per client IP |
-| `OMNICOREAGENT_SERVE_TRUSTED_PROXIES` | none | Comma-separated proxy addresses; the client IP is read from `X-Forwarded-For` only on requests from these |
+| `OMNICOREAGENT_SERVE_TRUSTED_PROXIES` | none | Comma-separated proxies, by address or by host name; the client IP is read from `X-Forwarded-For` only on requests from these |
 | `OMNICOREAGENT_SERVE_RATE_LIMIT_REQUESTS` | `100` | Requests per window, at least `1` |
 | `OMNICOREAGENT_SERVE_RATE_LIMIT_WINDOW` | `60` | Window in seconds, at least `1` |
 | `OMNICOREAGENT_SERVE_MAX_CONCURRENT_RUNS` | `24` | Concurrent runs per process; `0` or `none` is unlimited. See [how many runs one process takes](#how-many-runs-one-process-takes) |
@@ -846,6 +850,7 @@ background API and its worker run with an in-memory task store.
 | `OMNICOREAGENT_SERVE_REQUEST_LOGGING` | `true` | Log each request; adds `X-Process-Time` |
 | `OMNICOREAGENT_SERVE_LOG_LEVEL` | `INFO` | `CRITICAL`, `ERROR`, `WARNING`, `INFO`, `DEBUG` or `TRACE` |
 | `OMNICOREAGENT_SERVE_REQUEST_TIMEOUT` | `300` | Seconds a request may take; `0` turns it off |
+| `OMNICOREAGENT_SERVE_WATCHDOG_SECONDS` | `0` | Ends the process when its event loop has stood still for this many seconds, and writes to the log where; `0` is never. Turn it on where something starts the process again, as [the hosting setup](/docs/how-to-guides/self-hosting) does |
 | `OMNICOREAGENT_SERVE_ORPHAN_SWEEP_ENABLED` | `true` | Resume this agent's runs whose process died, and runs a person decided that no client resumed ([Durable runs](/docs/core-concepts/durable-runs)); `false` leaves them for an explicit `resume` |
 | `OMNICOREAGENT_SERVE_ORPHAN_SWEEP_INTERVAL_SECONDS` | `30` | Seconds between sweeps, each varying by up to 25% |
 | `OMNICOREAGENT_SERVE_ORPHAN_SWEEP_DECIDED_GRACE_SECONDS` | `30` | Seconds after the last approval or budget decision before the sweep resumes a run no client resumed (a `503`-refused resume that was not retried); `0` or more |
@@ -1036,6 +1041,10 @@ routes.
 
 ## Deploy with Docker
 
+To host an agent with a database, saved files, a login token and HTTPS, start at
+[Host your own agent](/docs/how-to-guides/self-hosting): one command starts all of it. For the
+image alone:
+
 ```bash
 omniserve generate-dockerfile --file my_agent.py
 docker build -t omnicoreagent-serve .
@@ -1050,9 +1059,10 @@ image (the image copies the build context); an existing one that does not exclud
 `**/.env` is named. The
 generated Dockerfile installs `omnicoreagent[serve]`, pinned to the
 release that generated it (`==0.8.2`), on
-`python:3.12-slim`, copies the build context to `/app`, runs as a non-root
-user, checks `/health`, and keeps the workspace in `/tmp/workspace` (gone
-with the container unless you mount a volume). Its `HEALTHCHECK` allows a
+`python:3.12-slim`, installs your `requirements.txt` when there is one, copies the build
+context to `/app`, runs as a non-root user, checks `/health`, and keeps the workspace in
+`/tmp/workspace` (gone with the container; to keep it, mount a volume at `/data` and set
+`OMNICOREAGENT_WORKSPACE_DIR=/data/workspace`). Its `HEALTHCHECK` allows a
 start period of 10 seconds (`--start-period=10s`); a slow host may need
 longer before `/health` first answers, so raise it in the Dockerfile or with
 `docker run --health-start-period=60s`. Add the extras your agent

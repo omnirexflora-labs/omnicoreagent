@@ -19,6 +19,7 @@ Environment Variables (OVERRIDE code values):
     OMNICOREAGENT_SERVE_CORS_CREDENTIALS: Allow credentials in CORS, explicit origins only (default: false)
     OMNICOREAGENT_SERVE_AUTH_ENABLED: Enable Bearer token auth (default: false)
     OMNICOREAGENT_SERVE_AUTH_TOKEN: Bearer token for auth
+    OMNICOREAGENT_SERVE_AUTH_TOKEN_FILE: File that holds the token, read when OMNICOREAGENT_SERVE_AUTH_TOKEN is not set
     OMNICOREAGENT_SERVE_REQUEST_LOGGING: Log requests (default: true)
     OMNICOREAGENT_SERVE_LOG_LEVEL: Logging level (default: INFO)
     OMNICOREAGENT_SERVE_REQUEST_TIMEOUT: Request timeout in seconds (default: 300)
@@ -27,7 +28,8 @@ Environment Variables (OVERRIDE code values):
     OMNICOREAGENT_SERVE_RATE_LIMIT_WINDOW: Time window in seconds (default: 60)
     OMNICOREAGENT_SERVE_MAX_CONCURRENT_RUNS: Concurrent runs one process takes; 0 or none is unlimited (default: 24)
     OMNICOREAGENT_SERVE_RUN_ADMISSION_WAIT: Seconds a request waits for a run slot before a 503 (default: 5)
-    OMNICOREAGENT_SERVE_TRUSTED_PROXIES: Comma-separated proxy addresses whose X-Forwarded-For is trusted (default: none)
+    OMNICOREAGENT_SERVE_TRUSTED_PROXIES: Comma-separated proxies whose X-Forwarded-For is trusted, by address or by host name (default: none)
+    OMNICOREAGENT_SERVE_WATCHDOG_SECONDS: End the process when its event loop stands still this long; 0 is never (default: 0)
     OMNICOREAGENT_BACKGROUND_ENABLED: Enable background APIs (default: true)
     OMNICOREAGENT_BACKGROUND_AGENT_ID: Agent id used for the served agent (default: default)
     OMNICOREAGENT_BACKGROUND_TASK_STORE: Task store backend (default: in_memory)
@@ -44,6 +46,7 @@ Priority: Environment variables ALWAYS override code values.
 """
 
 import os
+from pathlib import Path
 from typing import Any, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -97,6 +100,22 @@ def _get_env_list(prefix: str, key: str) -> Optional[list[str]]:
     if val is None:
         return None
     return [item.strip() for item in val.split(",") if item.strip()]
+
+
+def _read_token_file(path: str) -> str:
+    """The token from a file, as Docker and Kubernetes hand over secrets: a value
+    in the environment can be read by anyone who may inspect the container.
+
+    An empty or unreadable file is an error, never a server without a token."""
+    name = "OMNICOREAGENT_SERVE_AUTH_TOKEN_FILE"
+    try:
+        token = Path(path).read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError) as exc:
+        reason = getattr(exc, "strerror", None) or type(exc).__name__
+        raise ValueError(f"{name}: can't read {path}: {reason}") from None
+    if not token:
+        raise ValueError(f"{name}: {path} is empty")
+    return token
 
 
 def normalize_api_prefix(value: str | None) -> str:
@@ -191,8 +210,8 @@ class OmniServeConfig(BaseModel):
     rate_limit_window: int = Field(
         default=60, description="Rate limit time window in seconds"
     )
-    # Addresses of proxies in front of the server. X-Forwarded-For is read
-    # only from these: any client can send it, and a rotated one never
+    # Proxies in front of the server, by address or by host name (a container's
+    # address changes). X-Forwarded-For is read only from these: any client can send it, and a rotated one never
     # tripped the limit (the rc7 security review).
     trusted_proxies: list[str] = Field(
         default_factory=list,
@@ -275,6 +294,15 @@ class OmniServeConfig(BaseModel):
         description="Recoveries of one run before it is ended failed instead",
     )
 
+    # A server whose event loop stands still answers nobody and never exits, so
+    # nothing starts it again. Off in code, where a debugger may hold the loop;
+    # the self-hosting setup turns it on.
+    watchdog_seconds: float = Field(
+        default=0,
+        ge=0,
+        description="End the process when its event loop stands still this long; 0 is never",
+    )
+
     @model_validator(mode="after")
     def apply_env_overrides(self) -> "OmniServeConfig":
         """
@@ -318,6 +346,8 @@ class OmniServeConfig(BaseModel):
             self.auth_enabled = val
         if (val := _get_env(serve_prefix, "AUTH_TOKEN")) is not None:
             self.auth_token = val
+        elif (val := _get_env(serve_prefix, "AUTH_TOKEN_FILE")) is not None:
+            self.auth_token = _read_token_file(val)
 
         # Logging
         if (val := _get_env_bool(serve_prefix, "REQUEST_LOGGING")) is not None:
@@ -389,6 +419,8 @@ class OmniServeConfig(BaseModel):
             self.orphan_sweep_max_concurrent = val
         if (val := _get_env_int(serve_prefix, "ORPHAN_SWEEP_MAX_RECOVERIES")) is not None:
             self.orphan_sweep_max_recoveries = val
+        if (val := _get_env_float(serve_prefix, "WATCHDOG_SECONDS")) is not None:
+            self.watchdog_seconds = val
 
         self.api_prefix = normalize_api_prefix(self.api_prefix)
         self.log_level = self.log_level.upper()
@@ -398,6 +430,8 @@ class OmniServeConfig(BaseModel):
         self._validate_rate_limit_config()
         self._validate_admission_config()
         self._validate_orphan_sweep_config()
+        if self.watchdog_seconds < 0:
+            raise ValueError("OMNICOREAGENT_SERVE_WATCHDOG_SECONDS must be 0 (never) or more")
         return self
 
     def _validate_server_config(self) -> None:

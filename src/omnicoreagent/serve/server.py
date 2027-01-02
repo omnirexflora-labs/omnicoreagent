@@ -16,6 +16,7 @@ from omnicoreagent.core.logging import logger
 from .app_factory import create_omniserve_app
 from .config import OmniServeConfig, validate_server_bind_config
 from .identity import Identify
+from .lifetime import create_server
 from .malloc import limit_malloc_arenas
 from .state import get_agent_name
 
@@ -167,7 +168,7 @@ class OmniServe:
             # and reset the rate limit (the rc7 gate, A7-1).
             proxy_headers=False,
         )
-        uvicorn.Server(config).run(sockets=[sock])
+        create_server(config, self.app).run(sockets=[sock])
 
     async def start_async(
         self,
@@ -205,7 +206,7 @@ class OmniServe:
             log_level=self.config.log_level.lower(),
             proxy_headers=False,  # as above
         )
-        server = uvicorn.Server(config)
+        server = create_server(config, self.app)
         await server.serve(sockets=[sock])
 
     def get_app(self) -> FastAPI:

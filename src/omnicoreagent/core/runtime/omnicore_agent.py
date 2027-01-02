@@ -34,6 +34,7 @@ from omnicoreagent.core.runs import (
     resume_cause,
     supports_run_state,
     which_memory,
+    was_let_go,
 )
 from omnicoreagent.core.skills.lessons import with_lessons
 from omnicoreagent.core.sessions import (
@@ -132,6 +133,9 @@ _ENDED_RUN_STATUSES = frozenset({"completed", "failed", "cancelled", "timeout", 
 # whose store stays down fails with the store's error rather than going on
 # without its history.
 STORE_READ_RETRY_DELAYS = (0.5, 1.5)
+# How long a run that has lost its process more than once keeps the other such
+# runs waiting, so that one that kills its process does not take them with it.
+ORPHAN_TRIAL_SECONDS = 300.0
 
 # How often a running agent applies its retention windows again.
 RETENTION_EVERY_SECONDS = 24 * 60 * 60.0
@@ -254,6 +258,9 @@ class OmniCoreAgent:
         self._fresh_run_ids: set[str] = set()
         # Heartbeats of claimed orphans whose resume has not started its own.
         self._claim_heartbeats: dict[str, ClaimHeartbeat] = {}
+        # Claimed runs whose process has died more than once, and when each
+        # was claimed (see ``claim_orphaned_runs``).
+        self._on_trial: dict[str, float] = {}
         self._tool_result_retention_next = 0.0
         self._tool_result_retention_last: Dict[str, Any] | None = None
         self._tool_result_clean_up: asyncio.Task | None = None
@@ -1402,7 +1409,13 @@ class OmniCoreAgent:
                 )
             else:
                 ended = "interrupted" if current_stop_reason() == WORKER_GONE else "cancelled"
-                await self._finish_run_record(run_tracker, ended, exc, budgets=run_budgets)
+                # A background run has a supervisor that goes on with it. One that
+                # the server's sweep was going on with is left for the next sweep.
+                swept = (_resume_cause or {}).get("trigger") == "orphan_sweep"
+                await self._finish_run_record(
+                    run_tracker, ended, exc, budgets=run_budgets,
+                    let_go=ended == "interrupted" and swept,
+                )
             if trace_context is not None and not trace_finalizing:
                 stopped_status = {
                     "timeout": TraceStatus.TIMEOUT, WORKER_GONE: TraceStatus.INTERRUPTED,
@@ -1602,9 +1615,22 @@ class OmniCoreAgent:
         *,
         budgets: Any = None,
         usage: Any = None,
+        let_go: bool = False,
     ) -> None:
         """Record how a run ended; it must not replace the original error."""
+        # Here and not above: it loads the stores, and importing an agent loads none.
+        from omnicoreagent.core.memory_store.utils import store_out_of_reach
+
         if run_tracker is None or run_tracker.record["status"] != "running":
+            return
+        if status == "failed" and run_tracker.record.get("surface") == "serve" and store_out_of_reach(exc):
+            # Nothing is wrong with the run: its database went away. It stays
+            # ``running``, as when its process dies, and the server's sweep goes
+            # on with it. It used to depend on whether the database was back in
+            # time to write down that the run had failed.
+            runtime_logger().warning(
+                f"Run {run_tracker.run_id} lost its store ({type(exc).__name__}); the sweep goes on with it"
+            )
             return
         try:
             budgets_spent = None
@@ -1622,7 +1648,10 @@ class OmniCoreAgent:
                     budgets=budgets_spent,
                     # An exception that reached here is not the provider's
                     # (a provider's error ends the run in the model step).
-                    termination_reason="internal_error" if status == "failed" else status,
+                    termination_reason=WORKER_GONE
+                    if let_go
+                    else ("internal_error" if status == "failed" else status),
+                    let_go=let_go,
                 )
             )
             await complete_despite_cancellation(self._settle_workers(run_tracker.run_id, run_tracker))
@@ -1812,7 +1841,15 @@ class OmniCoreAgent:
         claim fails its first save the same way and is refused. Each claim is
         then given to ``resume_claimed``. An orphan claimed ``max_recoveries``
         times and still not finished is ended ``failed`` instead (it is
-        probably what kills its process); a decided run's claim does not count.
+        probably what kills its process); a decided run's claim does not count,
+        and neither does that of a run whose process stopped in good order in
+        the middle of it (a deploy), which needs no lease to run out either.
+
+        A run that was already recovered once is taken on its own: the next
+        such run waits until it ends, or has gone on for
+        ``ORPHAN_TRIAL_SECONDS``. Taken together, a run that kills its process
+        took the runs beside it down every time, and all of them were given up
+        on (the self-hosting memory test, 2027-01-02).
 
         Orphans were added after the support desk chaos run (2026-10-07), where
         runs whose process died stayed ``running`` until someone called
@@ -1843,7 +1880,8 @@ class OmniCoreAgent:
             ):
                 continue
             recoveries = int(record.get("recovery_count") or 0)
-            if recoveries >= max_recoveries:
+            let_go = was_let_go(record)
+            if recoveries >= max_recoveries and not let_go:
                 await self.abandon_run(
                     run_id,
                     status="failed",
@@ -1853,11 +1891,18 @@ class OmniCoreAgent:
                     ),
                 )
                 continue
+            if recoveries and not let_go and any(
+                time.monotonic() - since < ORPHAN_TRIAL_SECONDS
+                for since in self._on_trial.values()
+            ):
+                continue
             # What the run looked like before the claim rewrites its lease.
             cause = {"trigger": "orphan_sweep", **resume_cause(record)}
-            claim = await self._claim_record(record, cause, recoveries + 1, lease_seconds)
+            claim = await self._claim_record(record, cause, recoveries + (not let_go), lease_seconds)
             if claim is not None:
                 claims.append(claim)
+                if recoveries and not let_go:
+                    self._on_trial[run_id] = time.monotonic()
         for status in ("awaiting_approval", "awaiting_budget"):
             if len(claims) >= limit:
                 break
@@ -1956,6 +2001,7 @@ class OmniCoreAgent:
     async def release_claim(self, claim: Dict[str, Any]) -> None:
         """Stop keeping a claim's lease alive (a claim nobody will resume, or
         one the run has taken over). Safe to call more than once."""
+        self._on_trial.pop(claim["run_id"], None)
         beat = self._claim_heartbeats.pop(claim["run_id"], None)
         if beat is not None:
             await beat.stop()

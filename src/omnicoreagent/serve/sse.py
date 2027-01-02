@@ -594,11 +594,60 @@ async def _until_disconnected(is_disconnected: Callable[[], Awaitable[bool]]) ->
         await asyncio.sleep(0.5)
 
 
+# A stream says something at least this often. A run inside a slow tool call, and a
+# session where nothing happens, sent nothing for minutes, and what stands between a
+# client and a server (a mobile network, a load balancer) drops such a connection.
+# For ``POST /run`` that cancels the run.
+KEEP_ALIVE_SECONDS = 15.0
+
+
+async def keep_alive(
+    stream: AsyncGenerator[str, None], every: float | None = None
+) -> AsyncGenerator[str, None]:
+    """``stream``, with an SSE comment whenever it has been silent for a while.
+
+    A client ignores a line that begins with a colon; that is in the standard."""
+    every = KEEP_ALIVE_SECONDS if every is None else every
+    said: asyncio.Queue[str | _EventStreamFailure | None] = asyncio.Queue(maxsize=1)
+
+    async def read() -> None:
+        # All of it in one task: a trace that began in one and ended in another
+        # could not be closed.
+        try:
+            async with contextlib.aclosing(stream):
+                async for item in stream:
+                    await said.put(item)
+        except Exception as exc:
+            await said.put(_EventStreamFailure(exc))
+        await said.put(None)
+
+    reader = asyncio.create_task(read(), name="omniserve-sse-read")
+    upcoming: asyncio.Task[Any] | None = None
+    try:
+        while True:
+            upcoming = upcoming or asyncio.ensure_future(said.get())
+            done, _ = await asyncio.wait({upcoming}, timeout=every)
+            if not done:
+                yield ": keep-alive\n\n"
+                continue
+            item, upcoming = upcoming.result(), None
+            if item is None:
+                return
+            if isinstance(item, _EventStreamFailure):
+                raise item.error
+            yield item
+    finally:
+        if upcoming is not None:
+            upcoming.cancel()
+        await _cancel_task(reader)
+
+
 async def stream_session_events(
     agent: AgentType,
     session_id: str,
     run_id: str | None = None,
     cursor: str | None = None,
+    stopping: asyncio.Event | None = None,
 ) -> AsyncGenerator[str, None]:
     """
     Replay stored telemetry events, then stream live session telemetry via SSE.
@@ -613,6 +662,9 @@ async def stream_session_events(
         agent: The agent
         session_id: Session ID to stream events for
         run_id: Optional run ID to isolate one run inside a shared session
+        stopping: Set when the server begins to stop. The stream then ends. One
+            open follower kept the server from exiting until Docker killed it
+            (the self-hosting review, 2027-01-02)
 
     Yields:
         SSE-formatted event strings
@@ -665,7 +717,9 @@ async def stream_session_events(
             yield format_sse_event(event_type, event_data)
 
         while True:
-            if pump_task.done() and event_queue.empty():
+            if event_queue.empty() and (
+                pump_task.done() or (stopping is not None and stopping.is_set())
+            ):
                 break
             try:
                 event = await asyncio.wait_for(event_queue.get(), timeout=0.1)

@@ -1,5 +1,6 @@
 """FastAPI application factory for OmniServe."""
 
+import asyncio
 import time
 from importlib.metadata import PackageNotFoundError, version
 from collections.abc import Sequence
@@ -54,6 +55,9 @@ def create_omniserve_app(
         lifespan=agent_lifespan,
         docs_url="/docs" if config.enable_docs else None,
         redoc_url="/redoc" if config.enable_redoc else None,
+        # The pages read this file. With both off it is hidden too: it was still
+        # served, and without a token (the self-hosting review, 2027-01-02).
+        openapi_url="/openapi.json" if config.enable_docs or config.enable_redoc else None,
     )
 
     app.state.agent = agent
@@ -61,6 +65,8 @@ def create_omniserve_app(
     app.state.identify = identify
     app.state.start_time = time.time()
     app.state.omniserve_startup_complete = False
+    # Set when the server begins to stop (see lifetime.py).
+    app.state.stopping = asyncio.Event()
     app.state.background_manager = _build_background_manager(
         agent=agent,
         config=config,

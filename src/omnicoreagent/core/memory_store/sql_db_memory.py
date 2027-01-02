@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from omnicoreagent.core.memory_store.base import AbstractMemoryStore, HistoryUnreadableError
 from sqlalchemy import (
     Double,
+    Index,
     Integer,
     String,
     select,
@@ -45,7 +46,7 @@ from omnicoreagent.core.budgets import (
 )
 from omnicoreagent.core.credentials import address_for_people
 from omnicoreagent.core.logging import logger
-from omnicoreagent.core.sql_schema import create_tables
+from omnicoreagent.core.sql_schema import create_tables, use_write_ahead_log
 from omnicoreagent.core.memory_store.utils import utc_now_str
 from omnicoreagent.core.summarizer.summarizer_engine import (
     apply_summarization_logic,
@@ -101,6 +102,18 @@ _POOL_ONLY_ARGUMENTS = frozenset(
 SQLITE_BUSY_TIMEOUT_MS = 30_000
 
 
+# How long an operation waits for a database that takes no connection: one that
+# is starting again is back in a few seconds.
+RECONNECT_SECONDS = 10.0
+
+
+def _note_that_no_connection_was_made(context: Any) -> None:
+    """On an engine's errors: with no connection, nothing was sent, so the
+    operation may be tried again whatever it is."""
+    if context.connection is None and context.sqlalchemy_exception is not None:
+        context.sqlalchemy_exception.no_connection_was_made = True
+
+
 def _sqlite_is_in_memory(db_url: str) -> bool:
     url = make_url(db_url)
     return url.database in (None, "", ":memory:") or "mode=memory" in str(url.query.get("uri", "")) or (
@@ -113,7 +126,7 @@ def _sqlite_connected(dbapi_connection, _record) -> None:
     a writer waits for the lock instead of failing at once."""
     cursor = dbapi_connection.cursor()
     try:
-        cursor.execute("PRAGMA journal_mode=WAL")
+        use_write_ahead_log(cursor)
         cursor.execute("PRAGMA synchronous=NORMAL")
         cursor.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
     finally:
@@ -185,6 +198,10 @@ class SQLConnectionManager:
                         "pool_pre_ping": False,
                         # Reuse the warmest connection, so a quiet pool shrinks.
                         "pool_use_lifo": True,
+                        # A failed statement's values are people's messages:
+                        # they do not belong in an error a caller or a log gets
+                        # (seen with a full disk, 2027-01-02).
+                        "hide_parameters": True,
                         **kwargs,
                     }
 
@@ -200,6 +217,8 @@ class SQLConnectionManager:
                     self._engine = create_engine(db_url, **connection_kwargs)
                     if backend == "sqlite":
                         event.listen(self._engine, "connect", _sqlite_connected)
+                    else:
+                        event.listen(self._engine, "handle_error", _note_that_no_connection_was_made)
                     self._session_factory = sessionmaker(bind=self._engine)
                     # Reads are single statements. Run in a transaction, each
                     # cost a BEGIN before it and a ROLLBACK after it, two round
@@ -213,6 +232,8 @@ class SQLConnectionManager:
                     )
                     if backend == "sqlite":
                         event.listen(self._read_engine, "connect", _sqlite_connected)
+                    else:
+                        event.listen(self._read_engine, "handle_error", _note_that_no_connection_was_made)
                     self._read_session_factory = sessionmaker(bind=self._read_engine)
 
                     logger.debug(f"[SQLManager] Created SQL connection pool: {address_for_people(db_url)}")
@@ -408,6 +429,16 @@ class StorageMessage(Base):
     )
 
 
+# Every model step reads one session's messages in order. Without an index that
+# read the whole table: at 300,000 messages, 200 reads at once took a median of
+# 2.9 s (the self-hosting measurements, 2027-01-02).
+_MESSAGES_BY_SESSION = Index(
+    "ix_messages_session_timestamp",
+    StorageMessage.__table__.c.session_id,
+    StorageMessage.__table__.c.timestamp,
+)
+
+
 class StorageRunState(Base):
     """One durable run record; ``data`` holds the record as JSON."""
 
@@ -548,6 +579,7 @@ class DatabaseMessageStore(AbstractMemoryStore):
 
             if "messages" in existing_tables:
                 self._migrate_add_columns(db_engine, inspector)
+                self._add_session_index(db_engine, inspector)
             # Creates only the tables that are missing (such as run_states),
             # tolerating another process creating them at the same moment
             # (the rc7 gate, C7-1: two replicas on an empty database).
@@ -574,6 +606,20 @@ class DatabaseMessageStore(AbstractMemoryStore):
                 create_tables(db_engine, Base.metadata)
 
             logger.debug("DatabaseMessageStore connection initialized")
+
+    def _add_session_index(self, db_engine, inspector) -> None:
+        """Give a table made by an older version its index. The store works
+        without it, only slower, so a database that refuses is not an error
+        (nor is another process that got there first)."""
+        name = _MESSAGES_BY_SESSION.name
+        if name in {index["name"] for index in inspector.get_indexes("messages")}:
+            return
+        try:
+            _MESSAGES_BY_SESSION.create(db_engine)
+            logger.info("Added an index on the messages table, so that long histories load fast")
+        except Exception as exc:  # noqa: BLE001 - see above.
+            if name not in {i["name"] for i in inspect(db_engine).get_indexes("messages")}:
+                logger.warning(f"Could not index the messages table; long histories load slowly: {exc}")
 
     def _migrate_add_columns(self, db_engine, inspector):
         """
@@ -649,14 +695,32 @@ class DatabaseMessageStore(AbstractMemoryStore):
         fresh one. Only a dropped connection is retried, and not once a COMMIT
         has begun (``_commit``). The operation opens its own session, so it
         must be safe to run again from the start.
+
+        A database that takes no connection at all is tried again for
+        ``RECONNECT_SECONDS``: one restarted in the middle of a run failed the
+        run (the self-hosting load test, 2027-01-02).
         """
-        for attempt in (1, 2):
+        give_up = time.monotonic() + RECONNECT_SECONDS
+        pause = 0.1
+        retried = False
+        while True:
             self._retry_state.committing = False
             try:
                 return operation()
             except Exception as exc:
-                if attempt == 2 or self._retry_state.committing:
+                if (
+                    getattr(exc, "no_connection_was_made", False)
+                    and not self._retry_state.committing
+                    and time.monotonic() + pause < give_up
+                ):
+                    if pause == 0.1:
+                        logger.warning(f"[SQLManager] No connection to the database, trying again: {exc}")
+                    time.sleep(pause)
+                    pause = min(pause * 2, 1.0)
+                    continue
+                if retried or self._retry_state.committing:
                     raise
+                retried = True
                 if isinstance(exc, DBAPIError):
                     # SQLAlchemy has already discarded the connection, and the
                     # pooled ones older than it.

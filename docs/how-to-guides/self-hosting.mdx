@@ -1,0 +1,348 @@
+---
+title: "Host Your Own Agent"
+description: "One command starts your agent with a database, saved files and a login token. Then put it on a Linux server: HTTPS, backups and restore, upgrades, logs and health"
+icon: "cloud-arrow-up"
+---
+
+# Host Your Own Agent
+
+By the end of this page your agent runs on a machine of yours behind an HTTP API
+that asks for a token. A killed container loses nothing: its conversations, runs,
+schedules and files are kept, and a run that was cut off goes on.
+
+You need [Docker](https://docs.docker.com/engine/install/) with Compose 2.24 or newer
+(`docker compose version` shows it), and your model provider's key. The commands are for a Linux or macOS shell; on
+Windows, run them in WSL.
+
+<Info>
+Part of the next release, and not in the published version yet ([what is coming](/docs/changelog)).
+The commands on this page were run on Linux only, with Compose 2.24.7 and 5.8.1 and a scripted
+model. HTTPS was run with the name `localhost` and a certificate of Caddy's own, not with a
+public domain. Copying to a server and the tunnel, which use `rsync` and `ssh`, were not run.
+</Info>
+
+## Start it
+
+<Tabs>
+  <Tab title="Try it from the repository">
+    ```bash
+    git clone https://github.com/omnirexflora-labs/omnicoreagent.git
+    cd omnicoreagent/docker
+    cp .env.example .env
+    ```
+
+    Write your key after `LLM_API_KEY=` in `.env`. Then:
+
+    ```bash
+    docker compose up -d --wait --build
+    ```
+
+    The agent is the file `agent/agent.py`. Change it, and run
+    `docker compose restart agent`.
+  </Tab>
+  <Tab title="Your own agent file">
+    In your project's folder, with a [file that defines `agent`](/docs/how-to-guides/omniserve#serve-an-agent):
+
+    ```bash
+    pip install "omnicoreagent[serve]"
+    omniserve generate-dockerfile --file my_agent.py --compose
+    ```
+
+    This writes a `Dockerfile`, `compose.yaml`, `.env` and `.dockerignore`. Write your key after
+    `LLM_API_KEY=` in `.env`, and keep that file out of git. Then:
+
+    ```bash
+    docker compose up -d --wait --build
+    ```
+
+    Packages that your code needs go in `requirements.txt`. If you add that file later, take the marks off the two lines
+    for it in the `Dockerfile`. After a change to your code, run the same command again. Your agent needs no `memory_router`: this setup gives it the database.
+
+    The project has a Compose file already? The command stops and says so. Add `--output-dir deploy`, and run the
+    commands of this page in the folder `deploy`.
+  </Tab>
+</Tabs>
+
+The command returns when the agent is ready. If it ends with an error, `docker compose logs agent`
+says why.
+
+A login token was made for you on the first start. Read it, and ask the agent something:
+
+```bash
+TOKEN=$(docker compose exec -T agent cat /secrets/token)
+curl -s localhost:8000/ready
+curl -s -X POST localhost:8000/run/sync -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"query": "Hello!", "session_id": "me"}'
+```
+
+Everything else that the API does is on [OmniServe](/docs/how-to-guides/omniserve).
+
+## What you have now
+
+| Part | What it does | What it keeps, and where |
+|---|---|---|
+| `agent` | Your agent behind the API, on `127.0.0.1:8000` | Its files and traces, on the volume `data` (`/data` inside) |
+| `postgres` | PostgreSQL 17. It has no port outside | Conversations, runs, approvals, budgets, background tasks and schedules, on the volume `postgres` |
+| `setup` | Makes the token and the database password on the first start, and ends | Each on a volume of its own: the database can't read the token |
+| `https` | Off until you turn it on: [HTTPS](#3-give-it-a-name-and-https) | Its certificates, on the volume `caddy` |
+
+- **Your own code should write to `/data`.** Anything else in the container goes when the container is replaced.
+- **The token and the password are in no log and no image.** The model key is in the
+  container's environment, so whoever can use Docker on the machine can read it.
+- **`docker compose down` keeps all of it.** `docker compose down -v` deletes the volumes, and everything on them.
+- **`name:` in the Compose file is the setup's name,** and its volumes carry it. With another name it starts
+  with empty ones. Two agents on one machine need two names and two ports.
+
+### When something dies
+
+| What happened | What you see |
+|---|---|
+| The agent is stopped, for an update for example | The runs in progress get 30 seconds to finish. What is left goes on after the start |
+| The agent is killed in the middle of a run | Docker starts it again, except after `docker kill`, which counts as a stop of yours. The run goes on within two minutes: its lease has to run out first (`run_lease_seconds`, 60 by default) |
+| That run was inside a tool call | A call marked `idempotent=True` is made again. Any other is not: the model is told that the outcome is unknown, and if it asks for the same call again, [a person is asked first](/docs/core-concepts/durable-runs#if-the-model-asks-for-a-lost-call-again) |
+| Your code blocks the server, so that it answers nobody | After two minutes the server writes to its log where it stood still, and starts again. Its runs go on |
+| The machine runs out of memory | Linux ends the agent before the database. The agent starts again and goes on with its runs. One that ends it again and again is given up on after three recoveries, and the others finish |
+| The disk is full | Requests get an error, and runs in progress go on once there is space |
+| The database is down | Runs and conversations wait for it, for 10 seconds. After that, requests get an error, and runs in progress go on when it is back |
+| The machine restarts | Everything starts by itself, if Docker does (`sudo systemctl enable docker`) |
+
+## Put it on a server
+
+Any Linux server will do. What it needs is Docker; Python and your project's tools stay on your machine.
+Take 2 GB of memory to start with: [what it uses](#how-much-it-takes) is well under that, and building the image and your own tools need some too.
+
+### 1. Install Docker
+
+Follow [Docker's own page](https://docs.docker.com/engine/install/) for the server's Linux, and check
+it with `docker compose version`.
+
+### 2. Bring your agent
+
+Clone your repository on the server, or copy it from your machine, `.env` included. Run this in your project's
+folder, or for the repository's agent in `omnicoreagent` itself, one above `docker`:
+
+```bash
+rsync -a --exclude .venv --exclude .git ./ you@your-server:my-agent/
+```
+
+On the server, go to the folder with the Compose file: `my-agent`, or `my-agent/docker` for the repository's agent.
+Check that `.env` holds the key, and let only yourself read it:
+
+```bash
+chmod 600 .env
+```
+
+The repository's agent is read from the folder as it stands, by a user of the container's own. If your server makes files that only
+you can read (`umask 077`), let others read that folder: `chmod -R a+rX agent`.
+
+### 3. Give it a name and HTTPS
+
+Point a domain name at the server's address (an `A` record), and let ports 80 and 443 in
+at your provider's firewall. Then add two lines to `.env`:
+
+```bash
+COMPOSE_PROFILES=https
+DOMAIN=agent.example.com
+```
+
+Caddy gets a certificate for that name and renews it. It hides `/prometheus`, the request
+counts that need no token. To turn HTTPS off again, run `docker compose rm -sf https` and then take the two lines out.
+
+No domain? Leave those lines out. The API then answers on the server only, and you reach it through a tunnel:
+
+```bash
+ssh -N -L 8000:127.0.0.1:8000 you@your-server
+```
+
+<Warning>
+Don't open port 8000 to the internet instead: without HTTPS, anybody on the way can read the
+token. And don't count on `ufw` to close a port: Docker writes firewall rules of its own, and a port
+that it publishes on every address is open, whatever `ufw` says. This setup publishes only 80 and 443 there.
+</Warning>
+
+### 4. Start it, and check it
+
+```bash
+docker compose up -d --wait --build
+docker compose ps
+docker compose exec agent cat /secrets/token
+```
+
+From your own machine:
+
+```bash
+curl -s https://agent.example.com/ready
+curl -s -o /dev/null -w '%{http_code}\n' https://agent.example.com/tools
+```
+
+The first says `"ready":true`. The second says `401`, because it sent no token.
+
+## Look after it
+
+### Is it healthy?
+
+| Question | Ask |
+|---|---|
+| Is everything up? | `docker compose ps` shows `healthy` for `agent` and `postgres` |
+| Can the agent take work? | `/ready` says `"ready":true`: it has started, and its MCP servers are connected |
+| Do the key and the database work? | Ask it something. `/ready` checks neither once the agent has started |
+| What is it doing? | `docker compose logs -f agent` |
+| What waits for a person? | `GET /runs?status=awaiting_approval` |
+
+Docker keeps the latest 50 MB of each container's log. For graphs, the repository has Prometheus and Grafana beside the
+setup: see `docker/docker-compose.monitoring.yml`.
+
+### Back it up
+
+The agent stops for some seconds, so that the database and the files are from the same moment. The backup goes
+outside the project, where no image and no commit picks it up:
+
+```bash
+mkdir -p -m 700 ~/agent-backup
+docker compose stop agent
+docker compose exec -T postgres pg_dump -U omnicoreagent -Fc omnicoreagent > ~/agent-backup/database.dump
+docker compose run --rm -T --no-deps agent tar -C /data -cz . > ~/agent-backup/files.tar.gz
+docker compose up -d --wait
+```
+
+Copy `~/agent-backup` to another machine. It holds your agent's conversations, so keep it as safe as they
+should be. `.env` is not in it, and neither is the login token.
+
+### Restore it
+
+On a new server, or after `docker compose down -v`, with the same project folder and `.env`:
+
+```bash
+docker compose up -d --wait postgres
+docker compose exec -T postgres pg_restore -U omnicoreagent -d omnicoreagent --clean --if-exists < ~/agent-backup/database.dump
+docker compose run --rm -T --no-deps agent tar -C /data -xz < ~/agent-backup/files.tar.gz
+docker compose up -d --wait
+```
+
+A new server makes a new token. Approvals that wait for a person and schedules come back too.
+
+### Upgrade it
+
+Back it up first. Then get the new version: `git pull` in a clone of the repository, or the new version
+number on the `pip install` line of your own `Dockerfile`. And start it as before:
+
+```bash
+docker compose up -d --wait --build
+```
+
+New tables and columns are added by themselves. [Upgrading](/docs/upgrading) names what else changes.
+
+### How much it takes
+
+A run that asked the model twice and called one tool, on a machine with 4 cores and with a model that
+answered in 0.05 seconds:
+
+| | Measured |
+|---|---|
+| Runs | 7 to 8 a second. The agent uses one core, and a real model's answers take far longer than its own work |
+| At once | 24. More wait for a place, for 5 seconds, and then get `503` ([change it](/docs/how-to-guides/omniserve#how-many-runs-one-process-takes)) |
+| Memory | 330 MB for the agent, 90 MB for the database and 12 MB for Caddy, under that load |
+| Disk | About 120 KB of traces for each run, kept for 7 days, and 7 KB in the database |
+
+Run records go after 30 days, and conversations stay until you delete them. [Retention](/docs/how-to-guides/stores-and-scale#retention) has
+the settings. `docker system df` shows what Docker uses. Each build leaves old layers behind, and
+`docker builder prune` clears them.
+
+### Change the login token
+
+Write your own in `.env` as `OMNICOREAGENT_SERVE_AUTH_TOKEN=`, and start it again with
+`docker compose up -d --wait`. Or have a new one made:
+
+```bash
+docker compose run --rm --entrypoint rm setup /secrets/token
+docker compose up -d --wait --force-recreate
+```
+
+## Change what it does
+
+All of these go in `.env`, and take effect with `docker compose up -d --wait`. Any other
+[server setting](/docs/how-to-guides/omniserve#configuration) can go there too.
+
+| To | Write |
+|---|---|
+| Use another port on your machine | `OMNICOREAGENT_SERVE_PORT=8100` |
+| Turn the login off, on a machine that only you use | `OMNICOREAGENT_SERVE_AUTH_ENABLED=false` |
+| Hide the API's documentation pages | `OMNICOREAGENT_SERVE_ENABLE_DOCS=false` and `OMNICOREAGENT_SERVE_ENABLE_REDOC=false` |
+| Limit requests | `OMNICOREAGENT_SERVE_RATE_LIMIT_ENABLED=true`. It counts each caller's address by itself, behind HTTPS too |
+| Use a PostgreSQL of your own | `OMNICOREAGENT_DATABASE_URL=postgresql://user:password@host/name`. The one beside the agent then runs unused |
+| Give a server that hangs more or less time | `OMNICOREAGENT_SERVE_WATCHDOG_SECONDS=120`, or `0` to never end it |
+| Use a model on your machine | In the repository's agent, `AGENT_BASE_URL=http://host.docker.internal:1234/v1`, with your model server's port. In your own, the same address as `base_url` in `model_config`. On Linux, let the model server listen on `0.0.0.0`, and keep its port closed to the internet. `LLM_API_KEY` still needs some value |
+
+A value with a `$` in it needs single quotes around it.
+
+This setup runs one agent container. For more of them on one database, read
+[Stores and scale](/docs/how-to-guides/stores-and-scale): each needs a trace log of its own.
+
+## When things go wrong
+
+<AccordionGroup>
+  <Accordion title="container …-agent-1 is unhealthy">
+    The agent ended while it was starting, and Docker tries again and again. `docker compose logs agent` has
+    the reason near its end. Most often there is no key in `.env`:
+
+    ```text
+    ValueError: LLM_API_KEY not found in environment variables
+    ```
+  </Accordion>
+
+  <Accordion title="address already in use">
+    ```text
+    failed to bind host port 127.0.0.1:8000/tcp: address already in use
+    ```
+
+    Another program has the port. Set `OMNICOREAGENT_SERVE_PORT` in `.env` to a free one.
+  </Accordion>
+
+  <Accordion title="It starts, and every answer is an error about the API key">
+    The key is wrong, or belongs to another provider than the agent's model:
+
+    ```text
+    The model call was refused: the provider rejected the API key (invalid_api_key). Fix the account; retrying will not help.
+    ```
+
+    Correct it in `.env`, and run `docker compose up -d --wait`.
+  </Accordion>
+
+  <Accordion title="401 with a token that worked before">
+    A token in `.env` wins over the one that was made. After `docker compose down -v`, or on a new server, a new
+    one is made. Read it again: `docker compose exec agent cat /secrets/token`.
+  </Accordion>
+
+  <Accordion title="The agent starts again and again">
+    `docker compose ps` shows a short time beside `Up`. If the log says `Timeout` and lists threads, something blocked the
+    server for two minutes, and the list shows the line of code. Mostly that is an `async def` tool that waits without
+    `await`: make it a plain `def`, which runs in a thread. If the log just stops, the machine probably ran out of memory: `sudo dmesg | grep -i "killed process"`.
+  </Accordion>
+
+  <Accordion title="A run ended when its stream was closed">
+    A run that you start with `POST /run` belongs to that request, and ends with it. For work that should go on without you, start a
+    [background task](/docs/how-to-guides/omniserve#background-tasks).
+  </Accordion>
+
+  <Accordion title="No certificate">
+    `docker compose logs https` says what Caddy waits for. The name has to point at this server, and ports 80
+    and 443 have to be open to the internet.
+  </Accordion>
+</AccordionGroup>
+
+## Next
+
+<CardGroup cols={2}>
+  <Card title="OmniServe" icon="server" href="/docs/how-to-guides/omniserve">
+    Every route, and every setting of the server.
+  </Card>
+  <Card title="Policies" icon="shield-halved" href="/docs/core-concepts/policies">
+    What your agent may do, and when it has to ask.
+  </Card>
+  <Card title="Agent in a container" icon="docker" href="/docs/how-to-guides/agent-in-a-container">
+    One container with SQLite, and sandboxes from inside it.
+  </Card>
+  <Card title="Stores and scale" icon="database" href="/docs/how-to-guides/stores-and-scale">
+    Several agents on one database.
+  </Card>
+</CardGroup>

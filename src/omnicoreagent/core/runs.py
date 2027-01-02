@@ -32,6 +32,7 @@ from omnicoreagent.core.likeness import likeness
 from omnicoreagent.core.logging import logger
 from omnicoreagent.core.metrics import COUNTERS
 from omnicoreagent.core.practice import current_practice
+from omnicoreagent.core.runtime.deadline import WORKER_GONE
 from omnicoreagent.governance.hashing import arguments_digest
 
 RUN_STATUSES = (
@@ -270,6 +271,8 @@ class RunTracker:
         agent_version: str | None = None,
         lease_seconds: int = 60,
     ) -> None:
+        # Set by ``finish`` when this process stops and leaves the run to the next.
+        self.let_go = False
         self.store = store
         self.run_id = run_id
         self.lease_seconds = lease_seconds
@@ -432,7 +435,7 @@ class RunTracker:
         self.record["updated_at"] = _now()
         if self.record["status"] == "running":
             self.record["owner"] = self.owner
-            self.record["heartbeat_at"] = self.record["updated_at"]
+            self.record["heartbeat_at"] = None if self.let_go else self.record["updated_at"]
         try:
             for _ in range(5):
                 try:
@@ -770,11 +773,21 @@ class RunTracker:
         error: BaseException | dict[str, Any] | None = None,
         budgets: dict[str, Any] | None = None,
         termination_reason: str | None = None,
+        let_go: bool = False,
     ) -> None:
+        """Record how this segment of the run ended.
+
+        ``let_go``: the run has not ended, its process has (``was_let_go``).
+        The record stays ``running``, with no heartbeat, which is a run that
+        the sweep for orphaned runs may take at once.
+        """
         async with self._lock:
-            self.record["status"] = status
+            self.let_go = let_go
+            self.record["status"] = "running" if let_go else status
             if termination_reason is not None:
                 self.record["termination_reason"] = termination_reason
+            elif self.record.get("termination_reason") == WORKER_GONE:
+                self.record.pop("termination_reason")  # from the segment before
             if usage is not None:
                 # A resumed run adds this segment's usage to the earlier ones.
                 self.record["usage"] = _add_usage(self.record.get("usage") or {}, _usage_dict(usage))
@@ -990,17 +1003,31 @@ def lease_expired(record: dict[str, Any], now: datetime | None = None) -> bool:
     return age > lease
 
 
+def was_let_go(record: dict[str, Any]) -> bool:
+    """Whether the process working on this run stopped in good order, as in a
+    deploy, and left it for the next one. A run whose process died still has the
+    heartbeat of that process."""
+    return (
+        record.get("status") == "running"
+        and not record.get("heartbeat_at")
+        and record.get("termination_reason") == WORKER_GONE
+    )
+
+
 def resume_cause(record: dict[str, Any], now: datetime | None = None) -> dict[str, Any]:
     """Why a run is being resumed, read from the record it resumes from.
 
     The cause is the state the run was left in: a decided approval
     (``approval``), a budget decision (``budget_grant`` or ``budget_denied``),
-    a stop that was asked for (``interrupted``), or a process that stopped
+    a stop that was asked for (``interrupted``), a process that stopped in good
+    order (``worker_gone``), or a process that stopped
     refreshing its lease (``recovered_after_lapsed_lease``, with the owner it
     had and how long the run sat orphaned). Added after the support desk
     chaos run (2026-10-07), where a resumed run's trace did not say which.
     """
     status = record.get("status")
+    if was_let_go(record):
+        return {"cause": WORKER_GONE, "previous_owner": record.get("owner")}
     if status == "awaiting_approval":
         return {"cause": "approval"}
     if status == "awaiting_budget":

@@ -502,9 +502,8 @@ class TestConfiguration:
         assert 'AGENT_PATH="/app/agents/agent file.py"' in dockerfile
         assert 'omniserve run --agent \\"$AGENT_PATH\\"' in dockerfile
         assert "HEALTHCHECK" in dockerfile
-        assert "OMNICOREAGENT_SERVE_PORT:-8000" in dockerfile
-        assert "OMNICOREAGENT_SERVE_API_PREFIX" in dockerfile
-        assert "${prefix}/health" in dockerfile
+        # It follows the port and the prefix (test_self_hosting.py).
+        assert '"omnicoreagent._healthcheck", "/health"]' in dockerfile
         assert "USER appuser" in dockerfile
         assert "OMNICOREAGENT_WORKSPACE_BACKEND=local" in dockerfile
         assert "OMNICOREAGENT_WORKSPACE_DIR=/tmp/workspace" in dockerfile

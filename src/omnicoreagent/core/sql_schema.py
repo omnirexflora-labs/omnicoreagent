@@ -14,11 +14,35 @@ again — if they are all there now, the process carries on.
 
 from __future__ import annotations
 
+import sqlite3
 import time
 from typing import Any
 
 # How long to wait before looking again, in case the winner is mid-create.
 _PAUSE_SECONDS = 0.2
+
+
+# How long to keep asking for SQLite's write-ahead log, and how often.
+_WAL_SECONDS = 30.0
+_WAL_PAUSE_SECONDS = 0.02
+
+
+def use_write_ahead_log(connection: Any) -> None:
+    """Turn on SQLite's write-ahead log, on a connection or a cursor.
+
+    The switch needs the file for itself for a moment, and SQLite refuses it at
+    once, whatever wait the connection was given: of 150 new files opened by six
+    processes together, 33 had one that failed with "database is locked" (the
+    self-hosting review, 2027-01-02). Once it is on, it stays on in the file."""
+    give_up = time.monotonic() + _WAL_SECONDS
+    while True:
+        try:
+            connection.execute("PRAGMA journal_mode=WAL")
+            return
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc) or time.monotonic() > give_up:
+                raise
+            time.sleep(_WAL_PAUSE_SECONDS)
 
 
 def create_tables(engine: Any, metadata: Any, *, attempts: int = 3) -> None:
