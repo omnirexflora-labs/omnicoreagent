@@ -28,7 +28,8 @@ Environment Variables (OVERRIDE code values):
     OMNICOREAGENT_SERVE_RATE_LIMIT_WINDOW: Time window in seconds (default: 60)
     OMNICOREAGENT_SERVE_MAX_CONCURRENT_RUNS: Concurrent runs one process takes; 0 or none is unlimited (default: 24)
     OMNICOREAGENT_SERVE_RUN_ADMISSION_WAIT: Seconds a request waits for a run slot before a 503 (default: 5)
-    OMNICOREAGENT_SERVE_TRUSTED_PROXIES: Comma-separated proxy addresses whose X-Forwarded-For is trusted (default: none)
+    OMNICOREAGENT_SERVE_TRUSTED_PROXIES: Comma-separated proxies whose X-Forwarded-For is trusted, by address or by host name (default: none)
+    OMNICOREAGENT_SERVE_WATCHDOG_SECONDS: End the process when its event loop stands still this long; 0 is never (default: 0)
     OMNICOREAGENT_BACKGROUND_ENABLED: Enable background APIs (default: true)
     OMNICOREAGENT_BACKGROUND_AGENT_ID: Agent id used for the served agent (default: default)
     OMNICOREAGENT_BACKGROUND_TASK_STORE: Task store backend (default: in_memory)
@@ -209,8 +210,8 @@ class OmniServeConfig(BaseModel):
     rate_limit_window: int = Field(
         default=60, description="Rate limit time window in seconds"
     )
-    # Addresses of proxies in front of the server. X-Forwarded-For is read
-    # only from these: any client can send it, and a rotated one never
+    # Proxies in front of the server, by address or by host name (a container's
+    # address changes). X-Forwarded-For is read only from these: any client can send it, and a rotated one never
     # tripped the limit (the rc7 security review).
     trusted_proxies: list[str] = Field(
         default_factory=list,
@@ -291,6 +292,15 @@ class OmniServeConfig(BaseModel):
     orphan_sweep_max_recoveries: int = Field(
         default=3,
         description="Recoveries of one run before it is ended failed instead",
+    )
+
+    # A server whose event loop stands still answers nobody and never exits, so
+    # nothing starts it again. Off in code, where a debugger may hold the loop;
+    # the self-hosting setup turns it on.
+    watchdog_seconds: float = Field(
+        default=0,
+        ge=0,
+        description="End the process when its event loop stands still this long; 0 is never",
     )
 
     @model_validator(mode="after")
@@ -409,6 +419,8 @@ class OmniServeConfig(BaseModel):
             self.orphan_sweep_max_concurrent = val
         if (val := _get_env_int(serve_prefix, "ORPHAN_SWEEP_MAX_RECOVERIES")) is not None:
             self.orphan_sweep_max_recoveries = val
+        if (val := _get_env_float(serve_prefix, "WATCHDOG_SECONDS")) is not None:
+            self.watchdog_seconds = val
 
         self.api_prefix = normalize_api_prefix(self.api_prefix)
         self.log_level = self.log_level.upper()
@@ -418,6 +430,8 @@ class OmniServeConfig(BaseModel):
         self._validate_rate_limit_config()
         self._validate_admission_config()
         self._validate_orphan_sweep_config()
+        if self.watchdog_seconds < 0:
+            raise ValueError("OMNICOREAGENT_SERVE_WATCHDOG_SECONDS must be 0 (never) or more")
         return self
 
     def _validate_server_config(self) -> None:

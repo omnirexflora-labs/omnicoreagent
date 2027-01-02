@@ -29,7 +29,7 @@ from ..models import (
     SteerRequest,
 )
 from ..serialization import normalize_run_result
-from ..sse import _public_error, run_agent_stream, run_side_effects
+from ..sse import _public_error, keep_alive, run_agent_stream, run_side_effects
 from ..state import get_agent, get_agent_name, get_config, resolve_session_id
 from ..telemetry import build_run_kwargs, finish_serve_trace, start_serve_trace
 
@@ -79,13 +79,15 @@ def create_runs_router() -> APIRouter:
             # release covers a client that left before the first byte, when
             # the generator never starts and its own cleanup never runs.
             slot.around(
-                run_agent_stream(
-                    agent,
-                    body.query,
-                    session_id,
-                    timeout_seconds=config.request_timeout,
-                    is_disconnected=request.is_disconnected,
-                    user_id=name_of(request, None),
+                keep_alive(
+                    run_agent_stream(
+                        agent,
+                        body.query,
+                        session_id,
+                        timeout_seconds=config.request_timeout,
+                        is_disconnected=request.is_disconnected,
+                        user_id=name_of(request, None),
+                    )
                 )
             ),
             background=BackgroundTask(slot.release),
