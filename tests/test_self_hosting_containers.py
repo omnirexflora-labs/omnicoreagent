@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import threading
 import time
@@ -23,6 +24,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+
+from omnicoreagent.serve.compose import repository_compose_file
 
 ROOT = Path(__file__).resolve().parents[1]
 KEY = "sk-the-model-key-of-this-test"
@@ -38,7 +41,10 @@ def _docker_works() -> bool:
 pytestmark = [
     pytest.mark.requires_network,
     pytest.mark.slow,
-    pytest.mark.skipif(not _docker_works(), reason="Docker is not available"),
+    # In CI this is the job's whole purpose: without Docker it has to fail.
+    pytest.mark.skipif(
+        not _docker_works() and not os.environ.get("CI"), reason="Docker is not available"
+    ),
 ]
 
 
@@ -104,7 +110,7 @@ class Hosted:
         self.compose = [
             "docker", "compose", "-p", f"selfhost-{uuid.uuid4().hex[:8]}",
             "--env-file", str(folder / "env"),
-            "-f", str(ROOT / "docker" / "docker-compose.yml"), "-f", str(folder / "test.yml"),
+            "-f", str(folder / "docker" / "docker-compose.yml"), "-f", str(folder / "test.yml"),
         ]  # fmt: skip
         self.token = ""
 
@@ -115,6 +121,11 @@ class Hosted:
             raise AssertionError(f"compose {' '.join(args)}\n{done.stderr[-2000:]}\n{logs.stdout[-4000:]}")
         return done.stdout
 
+    def pipe(self, *args: str, to: Path | None = None, come_from: Path | None = None) -> None:
+        """A Compose command with a file at one end, as a shell's > and < do it."""
+        with open(to or os.devnull, "wb") as out, open(come_from or os.devnull, "rb") as into:
+            subprocess.run([*self.compose, *args], check=True, stdout=out, stdin=into)
+
     def docker(self, *args: str) -> None:
         """A docker command on the agent's container, past Compose."""
         container = self.run("ps", "-a", "-q", "agent").strip()
@@ -124,7 +135,7 @@ class Hosted:
         self.run("up", "-d", "--wait")
         self.token = self.run("exec", "-T", "agent", "cat", "/secrets/token").strip()
 
-    def http(self, method: str, path: str, body: dict | None = None, token: str | None = None):
+    def http(self, method: str, path: str, body: dict | None = None, token: str | None = None, timeout=90):
         request = urllib.request.Request(
             self.url + path,
             method=method,
@@ -136,7 +147,7 @@ class Hosted:
         )
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
-            with opener.open(request, timeout=90) as answer:
+            with opener.open(request, timeout=timeout) as answer:
                 return answer.status, json.load(answer)
         except urllib.error.HTTPError as refused:
             return refused.code, json.loads(refused.read() or b"{}")
@@ -183,11 +194,21 @@ def hosted(tmp_path_factory):
     folder = tmp_path_factory.mktemp("hosted")
     (folder / "agent").mkdir()
     shutil.copy(ROOT / "tests" / "fixtures" / "self_hosting_agent.py", folder / "agent" / "agent.py")
+    # The Compose file, and not the folder it is in: that one may hold a .env of
+    # the person who runs this, with a key in it.
+    (folder / "docker").mkdir()
+    setup_file = repository_compose_file().replace("context: ..", f"context: {ROOT}")
+    (folder / "docker" / "docker-compose.yml").write_text(setup_file)
     folder.chmod(0o755)
     (folder / "agent").chmod(0o755)
-    (folder / "env").write_text(f"LLM_API_KEY={KEY}\nOMNICOREAGENT_SERVE_PORT={port}\n")
+    (folder / "env").write_text(
+        f"LLM_API_KEY={KEY}\nOMNICOREAGENT_SERVE_PORT={port}\n"
+        "OMNICOREAGENT_SERVE_WATCHDOG_SECONDS=10\n"
+    )
     (folder / "test.yml").write_text(
         "services:\n"
+        "  https:\n"
+        "    ports: !override ['127.0.0.1::80', '127.0.0.1::443']\n"
         "  agent:\n"
         f"    environment: {{LLM_API_KEY: {KEY}, TEST_MODEL_URL: 'http://host.docker.internal:{model.server_port}/v1'}}\n"
         f"    volumes: ['{folder}/agent:/app/agent:ro']\n"
@@ -214,11 +235,13 @@ def test_it_answers_with_the_token_that_was_made_and_refuses_everybody_else(host
 
 
 def test_no_secret_is_in_a_log_or_in_what_docker_shows(hosted):
-    password = hosted.run("exec", "-T", "postgres", "cat", "/secrets/db_password").strip()
+    password = hosted.run("exec", "-T", "postgres", "cat", "/database-secret/password").strip()
     shown = hosted.run("logs")
     for container in hosted.run("ps", "-a", "-q").split():
         shown += subprocess.run(["docker", "inspect", container], capture_output=True, text=True).stdout
     assert len(password) == 64
+    with pytest.raises(AssertionError, match="exit|No such file|can't open"):
+        hosted.run("exec", "-T", "postgres", "cat", "/secrets/token")
     assert hosted.token not in shown and password not in shown
     assert KEY not in hosted.run("logs")
 
@@ -297,6 +320,79 @@ def test_the_agent_waits_for_a_database_that_starts_later(hosted):
     """As after a reboot, when Docker starts the containers in any order."""
     hosted.run("kill", "agent", "postgres")
     hosted.docker("start")
-    time.sleep(8)
-    hosted.run("up", "-d", "--wait")
+    time.sleep(12)
+    assert hosted.http("GET", "/ready")[0] == 0, "there is no database to start with yet"
+    hosted.run("up", "-d", "--wait", "postgres")
+    hosted.until(lambda: hosted.http("GET", "/ready")[0] == 200)
     assert hosted.ask("rebooted", "Hello.")[1]["status"] == "success"
+
+
+def test_a_server_that_hangs_comes_back_and_goes_on(hosted):
+    """Docker restarts a process that ends, and leaves one that stands still."""
+    hosted.ask_and_leave("beside", 'CALL charge {"order": "beside", "seconds": 4}')
+    hosted.until(lambda: "beside" in hosted.charges())
+    hosted.ask_and_leave("hangs", 'CALL hang {"seconds": 600}')
+
+    hosted.until(lambda: hosted.http("GET", "/health", timeout=3)[0] != 200)
+    hosted.until(lambda: hosted.http("GET", "/ready", timeout=3)[0] == 200)
+
+    assert "in hang" in hosted.run("logs", "agent")
+    assert hosted.ended("beside")["status"] == "completed"
+    assert hosted.charges().count("beside") == 1
+
+
+def test_the_proxy_answers_over_https_and_hides_the_request_counts(hosted):
+    hosted.run("--profile", "https", "up", "-d", "--wait")
+    address = hosted.run("--profile", "https", "port", "https", "443").strip()
+    trust = ssl.create_default_context()
+    trust.check_hostname, trust.verify_mode = False, ssl.CERT_NONE  # a certificate of its own
+
+    def status(path: str) -> int:
+        request = urllib.request.Request(f"https://localhost:{address.rsplit(':', 1)[1]}{path}")
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=trust)
+        )
+        try:
+            with opener.open(request, timeout=10) as answer:
+                return answer.status
+        except urllib.error.HTTPError as refused:
+            return refused.code
+        except OSError:
+            return 0
+
+    hosted.until(lambda: status("/ready") == 200)
+    assert status("/tools") == 401
+    assert status("/prometheus") == 404
+    hosted.run("--profile", "https", "rm", "-sf", "https")
+
+
+def test_a_backup_brings_everything_back_into_an_empty_setup(hosted, tmp_path):
+    """The commands of the guide, with an approval that waits and a schedule."""
+    hosted.ask("backed-up", 'CALL write_file {"path": "b.txt", "content": "backed up", "mode": "create"}')
+    waiting = hosted.ask("backed-up-refund", 'CALL refund {"order": "backup"}')[1]
+    task = {"query": "Sum up.", "schedule": {"type": "cron", "expression": "0 3 * * *"}}
+    assert hosted.http("POST", "/background/tasks", {"task_id": "backed-up", **task})[0] == 200
+    history = hosted.http("GET", "/sessions/backed-up/history")[1]["messages"]
+    dump, files = tmp_path / "database.dump", tmp_path / "files.tar.gz"
+
+    hosted.run("stop", "agent")
+    hosted.pipe("exec", "-T", "postgres", "pg_dump", "-U", "omnicoreagent", "-Fc", "omnicoreagent", to=dump)
+    hosted.pipe("run", "--rm", "-T", "--no-deps", "agent", "tar", "-C", "/data", "-cz", ".", to=files)
+    hosted.run("down", "-v")
+    hosted.run("up", "-d", "--wait", "postgres")
+    hosted.pipe(
+        "exec", "-T", "postgres", "pg_restore", "-U", "omnicoreagent", "-d", "omnicoreagent",
+        "--clean", "--if-exists", come_from=dump,
+    )  # fmt: skip
+    hosted.pipe("run", "--rm", "-T", "--no-deps", "agent", "tar", "-C", "/data", "-xz", come_from=files)
+    hosted.start()
+
+    assert history and hosted.http("GET", "/sessions/backed-up/history")[1]["messages"] == history
+    assert hosted.run("exec", "-T", "agent", "cat", "/data/workspace/files/b.txt") == "backed up"
+    assert hosted.http("GET", "/background/tasks/backed-up/status")[1]["schedule_state"]["next_due_at"]
+    run = f"/runs/{waiting['run_id']}"
+    approval = waiting["approvals"][0]["approval_id"]
+    decision = {"decision": "approve", "approver": "test"}
+    assert hosted.http("POST", f"{run}/approvals/{approval}", decision)[0] == 200
+    assert hosted.http("POST", f"{run}/resume")[1]["status"] == "success"
+    assert hosted.charges().count("refund-backup") == 1

@@ -5,6 +5,7 @@ It names no memory store, as most examples don't: the setup has to give it one.
 
 import asyncio
 import os
+import time
 from pathlib import Path
 
 from omnicoreagent import OmniCoreAgent, ToolRegistry
@@ -27,6 +28,13 @@ def refund(order: str) -> dict:
     with Path("/data/charges.txt").open("a") as charges:
         charges.write(f"refund-{order}\n")
     return {"refunded": order}
+
+
+@tools.register_tool("hang")
+async def hang(seconds: float) -> str:
+    """Block the whole server, as a tool that forgot an ``await`` does."""
+    time.sleep(seconds)
+    return "done"
 
 
 agent = OmniCoreAgent(

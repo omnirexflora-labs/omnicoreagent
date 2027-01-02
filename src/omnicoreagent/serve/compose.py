@@ -14,6 +14,12 @@ What the setup promises, and why it is built this way:
 - **No secret in the Compose file, the image, a log or ``docker inspect``**,
   the model key aside: the agent reads the token from a file and the database
   driver reads its password from one (``PGPASSFILE``).
+- **Each part sees only what it needs.** The token and the database password are
+  on two volumes: the database can't read the login.
+- **It comes back.** Docker restarts a process that ends, not one that hangs, so the
+  server ends itself when its loop stands still. When the machine has no memory
+  left, the kernel takes the agent, whose runs go on afterwards, and not the
+  database that holds them.
 - **Closed to the network until somebody opens it.** The API listens on this
   machine only, and the database has no port at all. Docker writes its own
   firewall rules, so a port published on every address is open even where ``ufw``
@@ -22,10 +28,13 @@ What the setup promises, and why it is built this way:
 
 from __future__ import annotations
 
+import json
 import re
 
 # The user id of the agent in the image. ``setup`` gives it the secrets.
 AGENT_UID = 10001
+
+COMPOSE_HEADER = "# Your agent, hosted:"
 
 _TEMPLATE = """\
 # Your agent, hosted: OmniServe, PostgreSQL, saved files and a login token.
@@ -61,6 +70,11 @@ __IMAGE__
     # server leaves behind.
     init: true
     cap_drop: [ALL]
+    # Out of memory, the kernel ends the agent and not the database: the agent
+    # starts again and goes on with its runs.
+    oom_score_adj: 500
+    # A tool that starts processes without end stops here, not at the machine's limit.
+    pids_limit: 2000
     # This machine only. To reach it from elsewhere use the https profile below,
     # not 0.0.0.0: the token would cross the network in clear text.
     ports:
@@ -79,13 +93,19 @@ __IMAGE__
       # token; OMNICOREAGENT_SERVE_AUTH_ENABLED=false turns the login off.
       OMNICOREAGENT_SERVE_AUTH_ENABLED: ${OMNICOREAGENT_SERVE_AUTH_ENABLED:-true}
       OMNICOREAGENT_SERVE_AUTH_TOKEN_FILE: /secrets/token
+      # Believe the address that the https part below passes on, and nobody else's.
+      OMNICOREAGENT_SERVE_TRUSTED_PROXIES: ${OMNICOREAGENT_SERVE_TRUSTED_PROXIES:-https}
+      # A server that hangs ends after two minutes, and Docker starts it again.
+      OMNICOREAGENT_SERVE_WATCHDOG_SECONDS: ${OMNICOREAGENT_SERVE_WATCHDOG_SECONDS:-120}
       # Conversations, runs, approvals and budgets, then background tasks. Set
-      # DATABASE_URL in .env to use a database of your own.
-      DATABASE_URL: ${DATABASE_URL:-postgresql://omnicoreagent@postgres:5432/omnicoreagent}
+      # OMNICOREAGENT_DATABASE_URL in .env to use a PostgreSQL of your own.
+      DATABASE_URL: ${OMNICOREAGENT_DATABASE_URL:-postgresql://omnicoreagent@postgres:5432/omnicoreagent}
       PGPASSFILE: /secrets/pgpass
       OMNICOREAGENT_MEMORY_STORE: ${OMNICOREAGENT_MEMORY_STORE:-sql}
       OMNICOREAGENT_BACKGROUND_TASK_STORE: ${OMNICOREAGENT_BACKGROUND_TASK_STORE:-sql}
-      OMNICOREAGENT_BACKGROUND_TASK_STORE_URL: ${OMNICOREAGENT_BACKGROUND_TASK_STORE_URL:-${DATABASE_URL:-postgresql://omnicoreagent@postgres:5432/omnicoreagent}}
+      OMNICOREAGENT_BACKGROUND_TASK_STORE_URL: ${OMNICOREAGENT_BACKGROUND_TASK_STORE_URL:-${OMNICOREAGENT_DATABASE_URL:-postgresql://omnicoreagent@postgres:5432/omnicoreagent}}
+      # Finished background runs are kept as long as the agent's own runs are.
+      OMNICOREAGENT_BACKGROUND_RUN_HISTORY_DAYS: ${OMNICOREAGENT_BACKGROUND_RUN_HISTORY_DAYS:-30}
       # The agent's files and its traces.
       OMNICOREAGENT_WORKSPACE_DIR: /data/workspace
     volumes:
@@ -94,11 +114,10 @@ __IMAGE__
 __MOUNT__
     # Ready for work, not only running. Docker reports it, and restarts nothing for it.
     healthcheck:
-      test: ["CMD", "python", "-m", "omnicoreagent._healthcheck", "/ready"]
-      interval: 15s
+      test: ["CMD", "python", "-P", "-m", "omnicoreagent._healthcheck", "/ready"]
+      interval: 10s
       timeout: 5s
       start_period: 90s
-      start_interval: 2s
     # Time for the runs in progress to finish. What is left goes on after the restart.
     stop_grace_period: 30s
     # A model on this machine is reached at http://host.docker.internal:<port>.
@@ -107,17 +126,17 @@ __MOUNT__
       setup: { condition: service_completed_successfully }
       postgres: { condition: service_healthy }
 
-  # No published port: only the agent can reach it.
+  # No published port: nothing outside this setup can reach it.
   postgres:
     <<: *common
     image: postgres:17-alpine
     environment:
       POSTGRES_USER: omnicoreagent
       POSTGRES_DB: omnicoreagent
-      POSTGRES_PASSWORD_FILE: /secrets/db_password
+      POSTGRES_PASSWORD_FILE: /database-secret/password
     volumes:
       - postgres:/var/lib/postgresql/data
-      - secrets:/secrets:ro
+      - database-secret:/database-secret:ro
     healthcheck:
       # Over TCP: while it sets itself up, the image runs a server that answers
       # on the socket only, and then stops it.
@@ -129,21 +148,20 @@ __MOUNT__
       setup: { condition: service_completed_successfully }
 
   # Makes the login token and the database password on the first start, and then
-  # leaves them alone. They live on the secrets volume.
+  # leaves them alone. Each is on the volume of the part that needs it.
   setup:
     image: postgres:17-alpine
     network_mode: none
-    volumes: ["secrets:/secrets"]
+    volumes: ["secrets:/secrets", "database-secret:/database-secret"]
     entrypoint: ["sh", "-euc"]
     command:
       - |
-        cd /secrets
         umask 077
-        make() { [ -s "$$1" ] || { od -An -N32 -tx1 /dev/urandom | tr -d ' \\n' > "$$1.new" && mv "$$1.new" "$$1"; }; }
-        make token
-        make db_password
-        printf '*:*:*:omnicoreagent:%s\\n' "$$(cat db_password)" > pgpass
-        chown __UID__ token pgpass
+        make() { [ -s "$$1" ] || { echo "$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \\n')" > "$$1.new" && mv "$$1.new" "$$1"; }; }
+        make /secrets/token
+        make /database-secret/password
+        echo "postgres:5432:*:omnicoreagent:$$(cat /database-secret/password)" > /secrets/pgpass
+        chown __UID__ /secrets/token /secrets/pgpass
 
   # HTTPS for a server with a domain name. Off until .env has these two lines:
   #   COMPOSE_PROFILES=https
@@ -153,14 +171,18 @@ __MOUNT__
     profiles: [https]
     image: caddy:2-alpine
     ports: ["80:80", "443:443", "443:443/udp"]
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
     configs: [{ source: caddyfile, target: /etc/caddy/Caddyfile }]
     volumes: ["caddy:/data"]
+    # As long as the agent gets: answers on their way out still pass through here.
+    stop_grace_period: 30s
     depends_on: [agent]
 
 configs:
   caddyfile:
     content: |
-      ${DOMAIN:-localhost} {
+      {$$DOMAIN} {
         # Request counts are for your own monitoring, not for the internet.
         respond /prometheus 404
         reverse_proxy agent:8000
@@ -170,12 +192,15 @@ volumes:
   data:
   postgres:
   secrets:
+  database-secret:
   caddy:
 """
 
 
 ENV_TEMPLATE = """\
 # The settings of your agent. Only the model key is needed. Keep this file out of git.
+
+# A value with a $ in it needs single quotes around it.
 
 # Your model provider's key.
 LLM_API_KEY=
@@ -213,10 +238,12 @@ def project_name(folder: str) -> str:
     """A Compose project name from a folder's name.
 
     Written into the file, because Compose otherwise takes the folder's name each
-    time: rename the folder, and the next start begins with empty volumes.
+    time: rename the folder, and the next start begins with empty volumes. And not
+    the folder's name alone: a project with a Compose file of its own has that name
+    already, and its database volume would have become the agent's.
     """
     name = re.sub(r"[^a-z0-9_-]+", "-", folder.lower()).strip("-_")
-    return name or "agent"
+    return f"{name or 'agent'}-hosted"
 
 
 def compose_file(
@@ -234,7 +261,7 @@ def compose_file(
     volume of the agent's.
     """
     return (
-        _TEMPLATE.replace("__NAME__", name)
+        _TEMPLATE.replace("__NAME__", quoted(name))
         .replace("__UP__", up)
         .replace("__BUILD__", _section(build, indent=6))
         .replace("__IMAGE__\n", f"    image: {image}\n" if image else "")
@@ -257,6 +284,12 @@ def repository_compose_file() -> str:
         up="docker compose up -d --wait --build",
         mount="./agent:/app/agent:ro",
     )
+
+
+def quoted(value: str) -> str:
+    """A value as it stands, in a Compose file: a folder can be called ``2026``,
+    hold a ``#``, or a ``$`` that Compose would take for a variable."""
+    return json.dumps(value, ensure_ascii=False).replace("$", "$$")
 
 
 def _section(values: dict[str, object], *, indent: int) -> str:

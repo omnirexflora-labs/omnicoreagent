@@ -8,6 +8,8 @@ Usage:
 """
 
 import os
+import re
+import shlex
 import sys
 import importlib.util
 from collections.abc import Sequence
@@ -18,7 +20,7 @@ from typing import Any, Optional
 
 import click
 
-from .compose import AGENT_UID, compose_file, env_file, project_name
+from .compose import AGENT_UID, COMPOSE_HEADER, compose_file, env_file, project_name, quoted
 
 
 def _package_version() -> str:
@@ -478,6 +480,8 @@ def _dockerignore_content(cwd: Path) -> str:
         "**/__pycache__",
         "**/*.pyc",
         "**/.omnicoreagent",
+        # A backup beside the code holds every conversation.
+        "/backup",
         *_CREDENTIAL_PATTERNS,
     ]
     workspace = _workspace_ignore_pattern(cwd)
@@ -489,8 +493,6 @@ def _dockerignore_content(cwd: Path) -> str:
 def _install_line(extras: str = "serve") -> str:
     """The release that generated the Dockerfile, pinned (the 0.5.0rc3 gate: it
     installed whatever was newest). A development build is not on the index."""
-    import re
-
     current = _package_version()
     advice = "# Add the extras your agent uses, e.g. [serve,postgres] for SQL memory.\n"
     if re.fullmatch(r"\d+\.\d+\.\d+((a|b|rc)\d+)?", current):
@@ -502,7 +504,24 @@ def _install_line(extras: str = "serve") -> str:
     )
 
 
-def _build_dockerfile_content(agent_path: str, extras: str = "serve") -> str:
+# Chosen when the file is written, and not by a pattern that may match nothing:
+# only newer builders accept that.
+_REQUIREMENTS = """\
+# The packages your own code needs.
+COPY requirements*.txt /tmp/requirements/
+RUN pip install --no-cache-dir -r /tmp/requirements/requirements.txt
+"""
+_NO_REQUIREMENTS = """\
+# The packages your own code needs: write them in requirements.txt, and take the
+# marks off these two lines.
+# COPY requirements*.txt /tmp/requirements/
+# RUN pip install --no-cache-dir -r /tmp/requirements/requirements.txt
+"""
+
+
+def _build_dockerfile_content(
+    agent_path: str, extras: str = "serve", requirements: bool = False
+) -> str:
     """Build the OmniServe Dockerfile content."""
     quoted_agent_path = _quote_docker_env_value(agent_path)
     return f"""FROM python:3.12-slim
@@ -521,11 +540,7 @@ RUN useradd --create-home --uid {AGENT_UID} --shell /usr/sbin/nologin appuser \\
 
 {_install_line(extras)}
 
-# The packages your own code needs. Without a requirements.txt this does nothing.
-COPY requirements.tx[t] /tmp/requirements/
-RUN if [ -f /tmp/requirements/requirements.txt ]; then \\
-        pip install --no-cache-dir -r /tmp/requirements/requirements.txt; fi
-
+{_REQUIREMENTS if requirements else _NO_REQUIREMENTS}
 COPY --chown=appuser:appuser . /app
 
 USER appuser
@@ -533,7 +548,7 @@ USER appuser
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \\
-    CMD ["python", "-m", "omnicoreagent._healthcheck", "/health"]
+    CMD ["python", "-P", "-m", "omnicoreagent._healthcheck", "/health"]
 
 # exec: without it the shell got Docker's stop signal and kept it, so every stop
 # was a kill, ten seconds later, of whatever the agent was doing.
@@ -608,13 +623,23 @@ def generate_dockerfile(file_path: str, output_dir: str, compose: bool):
 
     agent_path = _agent_path_for_dockerfile(file_path, Path.cwd())
     out_path = Path(output_dir).resolve()
+    if compose:
+        _refuse_beside_another_compose_file(out_path)
     out_path.mkdir(parents=True, exist_ok=True)
 
     dockerfile_content = _build_dockerfile_content(
-        agent_path, extras="serve,postgres" if compose else "serve"
+        agent_path,
+        extras="serve,postgres" if compose else "serve",
+        requirements=(Path.cwd() / "requirements.txt").is_file(),
     )
 
     dockerfile_path = out_path / "Dockerfile"
+    if dockerfile_path.exists() and dockerfile_path.read_text(encoding="utf-8") != dockerfile_content:
+        kept, number = out_path / "Dockerfile.old", 2
+        while kept.exists():
+            kept, number = out_path / f"Dockerfile.old{number}", number + 1
+        dockerfile_path.replace(kept)
+        console.print(f"[yellow]The Dockerfile that was here is now {kept.name}[/yellow]")
     dockerfile_path.write_text(dockerfile_content, encoding="utf-8")
 
     console.print(f"\n[bold green]✓ Generated {dockerfile_path}[/bold green]")
@@ -671,6 +696,21 @@ def generate_dockerfile(file_path: str, output_dir: str, compose: bool):
     )
 
 
+_COMPOSE_NAMES = ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml")
+
+
+def _refuse_beside_another_compose_file(out_path: Path) -> None:
+    """Two Compose files in one folder: Compose takes compose.yaml and leaves the
+    other without more than a warning."""
+    for name in _COMPOSE_NAMES:
+        path = out_path / name
+        if path.exists() and not path.read_text(encoding="utf-8").startswith(COMPOSE_HEADER):
+            raise click.ClickException(
+                f"{path} is there already. Have the agent's files in a folder of their own: "
+                "add --output-dir deploy"
+            )
+
+
 def _write_compose(console: Any, out_path: Path, project_root: Path, dockerfile: Path) -> None:
     """compose.yaml and .env beside the Dockerfile. Neither is ever replaced: they
     are for a person to edit, and .env may hold the key."""
@@ -680,8 +720,8 @@ def _write_compose(console: Any, out_path: Path, project_root: Path, dockerfile:
         "compose.yaml": compose_file(
             name=project_name(project_root.resolve().name),
             build={
-                "context": context,
-                "dockerfile": Path(os.path.relpath(dockerfile, project_root)).as_posix(),
+                "context": quoted(context),
+                "dockerfile": quoted(Path(os.path.relpath(dockerfile, project_root)).as_posix()),
             },
             up=up,
         ),
@@ -691,6 +731,11 @@ def _write_compose(console: Any, out_path: Path, project_root: Path, dockerfile:
         path = out_path / name
         if path.exists():
             console.print(f"[yellow]{path} is already there, and was left as it is[/yellow]")
+            if name == ".env" and re.search(r"^\s*(export\s+)?DATABASE_URL\s*=", path.read_text(encoding="utf-8"), re.M):
+                console.print(
+                    "[yellow]The DATABASE_URL in it is not used here: in the container, that name is "
+                    "the PostgreSQL beside the agent. For another one, set OMNICOREAGENT_DATABASE_URL[/yellow]"
+                )
             continue
         path.write_text(content, encoding="utf-8")
         if name == ".env":
@@ -703,7 +748,7 @@ def _write_compose(console: Any, out_path: Path, project_root: Path, dockerfile:
         "docker compose exec agent cat /secrets/token   (the login token that was made for you)",
     ]
     if out_path != project_root.resolve():
-        steps.insert(1, f"cd {out_path}")
+        steps.insert(1, f"cd {shlex.quote(str(out_path))}")
     console.print("\n[bold]Next Steps:[/bold]")
     for number, step in enumerate(steps, 1):
         # soft_wrap and no markup: a command broken over two lines can't be pasted.
