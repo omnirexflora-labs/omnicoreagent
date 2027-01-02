@@ -49,6 +49,19 @@ async def _orphan(tmp_path, run_id="run_orphan"):
     return agent
 
 
+async def _orphans(tmp_path, run_ids):
+    """One store with several runs whose processes died."""
+    router = None
+    for run_id in run_ids:
+        agent = await _crashing_agent(
+            RecordingModel(*TURNS), _tools(tmp_path / f"ledger-{run_id}"),
+        )
+        router = router or agent.memory_router
+        agent.memory_router = router
+        await _crash(agent, run_id=run_id, session_id=run_id)
+    return router
+
+
 async def _resumed_event(agent, run_id):
     traces = await agent.telemetry_store.list_traces(TraceFilter(run_id=run_id))
     events = [
@@ -193,3 +206,54 @@ async def test_a_run_that_keeps_killing_its_process_is_given_up_on(tmp_path):
     run = await survivor.get_run("run_orphan")
     assert run["status"] == "failed"
     assert "recovered 3 times" in run["error"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_kills_its_process_does_not_take_the_others_with_it(tmp_path):
+    """Recovered together, the runs beside it shared its crashes and were given
+    up on with it (found with a run that ate the server's memory, 2027-01-02)."""
+    ids = ["run_culprit", "run_beside", "run_beside_too"]
+    router = await _orphans(tmp_path, ids)
+    survivor = await _survivor(
+        router, RecordingModel(*["finished"] * 3), _tools(tmp_path / "l")
+    )
+
+    async def claim():
+        await asyncio.sleep(1.2)
+        return await survivor.claim_orphaned_runs(max_recoveries=3)
+
+    shared = await claim()
+    assert len(shared) == 3, "nothing says yet that one of them is to blame"
+    for taken in shared:  # the culprit kills the process under all three
+        await survivor.release_claim(taken)
+
+    tried = []
+    while taken := await claim():
+        assert len(taken) == 1, "from now on, one at a time"
+        assert await survivor.claim_orphaned_runs() == [], "the others wait for it"
+        tried.append(taken[0]["run_id"])
+        if taken[0]["run_id"] == "run_culprit":
+            await survivor.release_claim(taken[0])
+        else:
+            await survivor.resume_claimed(taken[0])
+
+    assert sorted(set(tried)) == sorted(ids)
+    status = {run_id: (await survivor.get_run(run_id))["status"] for run_id in ids}
+    assert status == {"run_culprit": "failed", "run_beside": "completed", "run_beside_too": "completed"}
+
+
+@pytest.mark.asyncio
+async def test_a_long_run_does_not_keep_the_others_waiting_for_its_whole_life(tmp_path, monkeypatch):
+    from omnicoreagent.core.runtime import omnicore_agent
+
+    router = await _orphans(tmp_path, ("run_long", "run_next"))
+    survivor = await _survivor(router, RecordingModel("x"), _tools(tmp_path / "l"))
+    await asyncio.sleep(1.2)
+    for taken in await survivor.claim_orphaned_runs():
+        await survivor.release_claim(taken)
+    await asyncio.sleep(1.2)
+    assert len(await survivor.claim_orphaned_runs()) == 1
+
+    monkeypatch.setattr(omnicore_agent, "ORPHAN_TRIAL_SECONDS", 0.0)
+
+    assert len(await survivor.claim_orphaned_runs()) == 1
