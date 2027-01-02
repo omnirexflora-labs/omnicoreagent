@@ -87,6 +87,9 @@ works as it did. What changes for an app that upgrades is in
   it as `cancelled`.
 - **A run that keeps ending its process no longer takes others with it.** The runs beside it used up their recoveries together
   with it, and all of them failed. From its second recovery on, a run is tried by itself.
+- **A database that starts again in the middle of a run no longer fails the run.** The SQL store tries for 10 seconds to connect again.
+  When it stays away longer, a run that a server was working on goes on by itself once it is back.
+- **Several processes can open one new SQLite file together.** Now and then one of them failed with `database is locked`.
 - **An open event stream no longer holds up a stop.** The server waited for streams that had no end of their own, until it was killed.
 - **An error from the database no longer repeats what was being saved.** With a full disk, for example, the answer `500` and the log had
   the message itself in them.

@@ -73,6 +73,8 @@ A fresh reader and a second pass found these, each reproduced first and then fix
 | The rate limit counted everybody behind Caddy as one | Caddy is a trusted proxy, by name |
 | A project's own `DATABASE_URL`, or Compose file, was taken over | `OMNICOREAGENT_DATABASE_URL`; the command stops beside another Compose file |
 | The image took the newest versions on the day it was built | It is built from `uv.lock` |
+| A run that needed PostgreSQL while it was starting again ended `failed` (2 of 3,615 under load with kills) | The store tries to connect for 10 seconds; after that the run is left for the sweep |
+| Two processes that opened one new SQLite file together could fail with `database is locked` | The switch to the write-ahead log is asked for again |
 | With a full disk, the answer `500` repeated the message that could not be saved | Values are left out of database errors |
 | A backup beside the code was built into the image | The guide puts it in the home folder, and `/backup` is ignored |
 

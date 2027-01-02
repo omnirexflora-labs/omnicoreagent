@@ -103,7 +103,7 @@ Everything else that the API does is on [OmniServe](/docs/how-to-guides/omniserv
 | Your code blocks the server, so that it answers nobody | After two minutes the server writes to its log where it stood still, and starts again. Its runs go on |
 | The machine runs out of memory | Linux ends the agent before the database. The agent starts again and goes on with its runs. One that ends it again and again is given up on after three recoveries, and the others finish |
 | The disk is full | Requests get an error, and runs in progress go on once there is space |
-| The database is down | Requests get an error. Runs in progress go on when it is back |
+| The database is down | Runs and conversations wait for it, for 10 seconds. After that, requests get an error, and runs in progress go on when it is back |
 | The machine restarts | Everything starts by itself, if Docker does (`sudo systemctl enable docker`) |
 
 ## Put it on a server
