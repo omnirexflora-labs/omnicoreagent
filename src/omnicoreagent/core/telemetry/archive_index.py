@@ -324,7 +324,7 @@ class SqlTelemetryIndex(TelemetryIndex):
             create_engine,
         )
 
-        kwargs: dict[str, Any] = {"future": True}
+        kwargs: dict[str, Any] = {"future": True, "hide_parameters": True}
         if self.url.startswith("sqlite"):
             kwargs["connect_args"] = {"check_same_thread": False, "timeout": 30}
         engine = create_engine(self.url, **kwargs)

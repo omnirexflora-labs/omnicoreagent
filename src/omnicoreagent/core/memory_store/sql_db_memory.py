@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from omnicoreagent.core.memory_store.base import AbstractMemoryStore, HistoryUnreadableError
 from sqlalchemy import (
     Double,
+    Index,
     Integer,
     String,
     select,
@@ -185,6 +186,10 @@ class SQLConnectionManager:
                         "pool_pre_ping": False,
                         # Reuse the warmest connection, so a quiet pool shrinks.
                         "pool_use_lifo": True,
+                        # A failed statement's values are people's messages:
+                        # they do not belong in an error a caller or a log gets
+                        # (seen with a full disk, 2027-01-02).
+                        "hide_parameters": True,
                         **kwargs,
                     }
 
@@ -408,6 +413,16 @@ class StorageMessage(Base):
     )
 
 
+# Every model step reads one session's messages in order. Without an index that
+# read the whole table: at 300,000 messages, 200 reads at once took a median of
+# 2.9 s (the self-hosting measurements, 2027-01-02).
+_MESSAGES_BY_SESSION = Index(
+    "ix_messages_session_timestamp",
+    StorageMessage.__table__.c.session_id,
+    StorageMessage.__table__.c.timestamp,
+)
+
+
 class StorageRunState(Base):
     """One durable run record; ``data`` holds the record as JSON."""
 
@@ -548,6 +563,7 @@ class DatabaseMessageStore(AbstractMemoryStore):
 
             if "messages" in existing_tables:
                 self._migrate_add_columns(db_engine, inspector)
+                self._add_session_index(db_engine, inspector)
             # Creates only the tables that are missing (such as run_states),
             # tolerating another process creating them at the same moment
             # (the rc7 gate, C7-1: two replicas on an empty database).
@@ -574,6 +590,20 @@ class DatabaseMessageStore(AbstractMemoryStore):
                 create_tables(db_engine, Base.metadata)
 
             logger.debug("DatabaseMessageStore connection initialized")
+
+    def _add_session_index(self, db_engine, inspector) -> None:
+        """Give a table made by an older version its index. The store works
+        without it, only slower, so a database that refuses is not an error
+        (nor is another process that got there first)."""
+        name = _MESSAGES_BY_SESSION.name
+        if name in {index["name"] for index in inspector.get_indexes("messages")}:
+            return
+        try:
+            _MESSAGES_BY_SESSION.create(db_engine)
+            logger.info("Added an index on the messages table, so that long histories load fast")
+        except Exception as exc:  # noqa: BLE001 - see above.
+            if name not in {i["name"] for i in inspect(db_engine).get_indexes("messages")}:
+                logger.warning(f"Could not index the messages table; long histories load slowly: {exc}")
 
     def _migrate_add_columns(self, db_engine, inspector):
         """

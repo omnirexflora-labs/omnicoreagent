@@ -249,7 +249,7 @@ class SqlTaskStore(AbstractTaskStore):
 
         from omnicoreagent.background.store.sql_schema import build_tables
 
-        kwargs: dict[str, Any] = {"future": True, **self.engine_kwargs}
+        kwargs: dict[str, Any] = {"future": True, "hide_parameters": True, **self.engine_kwargs}
         if self.is_sqlite:
             from sqlalchemy.pool import StaticPool
 
