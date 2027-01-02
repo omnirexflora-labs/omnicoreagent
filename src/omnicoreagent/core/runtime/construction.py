@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -7,8 +8,22 @@ from omnicoreagent.core.runtime.imports import runtime, runtime_logger
 from omnicoreagent.core.runtime.config import normalize_guardrail_mode
 
 
+MEMORY_STORE_VARIABLE = "OMNICOREAGENT_MEMORY_STORE"
+
+
+def default_memory_store_type() -> str:
+    """The store an agent gets when its code names none.
+
+    The environment can choose it, so that whoever hosts an agent decides where
+    its runs are kept. Most examples in the docs pass no ``memory_router``: put
+    in a container beside a database, such an agent kept its sessions and runs
+    in the process, and a restart lost them (the self-hosting work, 2027-01-02).
+    """
+    return (os.environ.get(MEMORY_STORE_VARIABLE) or "").strip().lower() or "in_memory"
+
+
 def default_memory_router() -> Any:
-    return runtime("MemoryRouter")(memory_store_type="in_memory")
+    return runtime("MemoryRouter")(memory_store_type=default_memory_store_type())
 
 
 def default_telemetry_store(

@@ -19,6 +19,7 @@ Environment Variables (OVERRIDE code values):
     OMNICOREAGENT_SERVE_CORS_CREDENTIALS: Allow credentials in CORS, explicit origins only (default: false)
     OMNICOREAGENT_SERVE_AUTH_ENABLED: Enable Bearer token auth (default: false)
     OMNICOREAGENT_SERVE_AUTH_TOKEN: Bearer token for auth
+    OMNICOREAGENT_SERVE_AUTH_TOKEN_FILE: File that holds the token, read when OMNICOREAGENT_SERVE_AUTH_TOKEN is not set
     OMNICOREAGENT_SERVE_REQUEST_LOGGING: Log requests (default: true)
     OMNICOREAGENT_SERVE_LOG_LEVEL: Logging level (default: INFO)
     OMNICOREAGENT_SERVE_REQUEST_TIMEOUT: Request timeout in seconds (default: 300)
@@ -44,6 +45,7 @@ Priority: Environment variables ALWAYS override code values.
 """
 
 import os
+from pathlib import Path
 from typing import Any, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -97,6 +99,22 @@ def _get_env_list(prefix: str, key: str) -> Optional[list[str]]:
     if val is None:
         return None
     return [item.strip() for item in val.split(",") if item.strip()]
+
+
+def _read_token_file(path: str) -> str:
+    """The token from a file, as Docker and Kubernetes hand over secrets: a value
+    in the environment can be read by anyone who may inspect the container.
+
+    An empty or unreadable file is an error, never a server without a token."""
+    name = "OMNICOREAGENT_SERVE_AUTH_TOKEN_FILE"
+    try:
+        token = Path(path).read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError) as exc:
+        reason = getattr(exc, "strerror", None) or type(exc).__name__
+        raise ValueError(f"{name}: can't read {path}: {reason}") from None
+    if not token:
+        raise ValueError(f"{name}: {path} is empty")
+    return token
 
 
 def normalize_api_prefix(value: str | None) -> str:
@@ -318,6 +336,8 @@ class OmniServeConfig(BaseModel):
             self.auth_enabled = val
         if (val := _get_env(serve_prefix, "AUTH_TOKEN")) is not None:
             self.auth_token = val
+        elif (val := _get_env(serve_prefix, "AUTH_TOKEN_FILE")) is not None:
+            self.auth_token = _read_token_file(val)
 
         # Logging
         if (val := _get_env_bool(serve_prefix, "REQUEST_LOGGING")) is not None:

@@ -255,6 +255,7 @@ overrides the same value passed to `OmniServeConfig` in code.
     | `OMNICOREAGENT_SERVE_CORS_CREDENTIALS` | `false` | Allow CORS credentials; only with explicit origins, never with `*`. |
     | `OMNICOREAGENT_SERVE_AUTH_ENABLED` | `false` | Bearer token auth; needs `OMNICOREAGENT_SERVE_AUTH_TOKEN`. |
     | `OMNICOREAGENT_SERVE_AUTH_TOKEN` | unset | The bearer token. |
+    | `OMNICOREAGENT_SERVE_AUTH_TOKEN_FILE` | unset | A file that holds the token; read when the token itself is not set. |
     | `OMNICOREAGENT_SERVE_REQUEST_LOGGING` | `true` | Log requests. |
     | `OMNICOREAGENT_SERVE_LOG_LEVEL` | `INFO` | `CRITICAL`, `ERROR`, `WARNING`, `INFO`, `DEBUG` or `TRACE`. |
     | `OMNICOREAGENT_SERVE_REQUEST_TIMEOUT` | `300` | Seconds; `0` turns the timeout off. |
