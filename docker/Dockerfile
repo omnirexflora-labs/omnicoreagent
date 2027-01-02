@@ -1,83 +1,40 @@
-# OmniServe Docker Image
+# OmniServe, from this repository: the server, and the drivers for SQL stores.
 #
-# Multi-stage build for smaller production image
-#
-# Build:  docker build -t omnicoreagent-serve:latest -f docker/Dockerfile .
-# Run:    docker run -p 8000:8000 -e LLM_API_KEY=xxx omnicoreagent-serve:latest
+# docker/docker-compose.yml builds it and runs it with everything it needs. Alone:
+#   docker build -t omnicoreagent-serve -f docker/Dockerfile .
+#   docker run -p 127.0.0.1:8000:8000 -e LLM_API_KEY omnicoreagent-serve
 
 FROM python:3.12-slim AS builder
-
-# Install build dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
-    curl \
-    && rm -rf /var/lib/apt/lists/*
-
-# Install uv for fast package management
 RUN pip install --no-cache-dir uv
-
-# Create app directory
-WORKDIR /app
-
-# Copy project files
-COPY pyproject.toml .
-COPY README.md .
-COPY LICENSE .
+WORKDIR /build
+COPY pyproject.toml README.md LICENSE ./
 COPY src/ src/
-
-# Install dependencies
+COPY cookbook/ cookbook/
 # The package version comes from git tags (uv-dynamic-versioning); there is
 # no git history in an image, so the version is given here instead.
 ARG PACKAGE_VERSION=0.0.0+docker
 ENV UV_DYNAMIC_VERSIONING_BYPASS=$PACKAGE_VERSION
-RUN uv pip install --system --no-cache ".[serve]"
+# postgres is for every SQL store, SQLite too. Add redis, mongodb or s3 for those.
+ARG EXTRAS=serve,postgres
+RUN uv venv /opt/venv && uv pip install --python /opt/venv --no-cache ".[$EXTRAS]"
 
-# ======================================================================
-# Production image
-# ======================================================================
 FROM python:3.12-slim
+LABEL description="OmniServe: an API server for an OmniCoreAgent agent"
 
-# Add labels
-LABEL maintainer="OmniRexFlora Labs <hello@omnirexflora.com>"
-LABEL description="OmniServe - Production-ready API server for AI agents"
-
-# Create non-root user for security
-RUN useradd --create-home appuser
-
-# Install runtime dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
-    && rm -rf /var/lib/apt/lists/*
-
-# Copy installed packages from builder
-COPY --from=builder /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
-COPY --from=builder /usr/local/bin/omniserve /usr/local/bin/omniserve
-
-# Create app directory
 WORKDIR /app
+# /data is for everything that must outlive the container: mount a volume there.
+RUN useradd --create-home --uid 10001 --shell /usr/sbin/nologin appuser \
+    && mkdir /data && chown appuser:appuser /data /app
+COPY --from=builder /opt/venv /opt/venv
+ENV PATH=/opt/venv/bin:$PATH \
+    PYTHONUNBUFFERED=1 \
+    OMNICOREAGENT_WORKSPACE_DIR=/data/workspace
 
-# Copy source code (for agent files)
-COPY src/ src/
-
-# Change ownership to non-root user
-RUN chown -R appuser:appuser /app
-
-# Switch to non-root user
+COPY --chown=appuser:appuser docker/agent/ /app/agent/
 USER appuser
-
-# Expose port
 EXPOSE 8000
 
-# Health check
-HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD curl -f http://localhost:8000/health || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 \
+    CMD ["python", "-m", "omnicoreagent._healthcheck", "/health"]
 
-# Default environment variables
-ENV OMNICOREAGENT_SERVE_HOST=0.0.0.0
-ENV OMNICOREAGENT_SERVE_PORT=8000
-ENV OMNICOREAGENT_SERVE_ENABLE_DOCS=true
-ENV OMNICOREAGENT_SERVE_CORS_ENABLED=true
-ENV OMNICOREAGENT_SERVE_REQUEST_LOGGING=true
-
-# Default command: quickstart with OpenAI
-CMD ["omniserve", "quickstart", "--provider", "openai", "--model", "gpt-4o-mini"]
+CMD ["omniserve", "run", "--agent", "/app/agent/agent.py"]

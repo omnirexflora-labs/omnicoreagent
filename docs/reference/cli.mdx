@@ -82,15 +82,20 @@ Generate a Dockerfile for deploying your agent.
 Works both locally and on cloud platforms (Cloud Run, AWS Fargate, Railway).
 - Copies the project into the image, except what the .dockerignore it writes
   leaves out (.env files, keys, virtual environments, the workspace)
+- Installs your requirements.txt, when there is one
 - Uses environment variables for configuration
 
+With --compose, `docker compose up -d --wait` then starts the agent with a
+database, its files on a volume and a login token.
+
 Example:
-    omniserve generate-dockerfile --file my_agent.py
+    omniserve generate-dockerfile --file my_agent.py --compose
 
 | Option | Takes | Default | What it does |
 |---|---|---|---|
 | `--file, -f` | path |  | Path to your agent Python file |
 | `--output-dir, -o` | text | `.` | Output directory for generated files |
+| `--compose` | flag |  | Also write compose.yaml and .env: the agent with PostgreSQL, saved files and a login token |
 
 ## `omniserve quickstart`
 
