@@ -24,6 +24,7 @@ from omnicoreagent.core.telemetry.models import (
     TraceStatus,
     utc_now,
 )
+from omnicoreagent.core.telemetry.redaction import TelemetryConfig
 from omnicoreagent.core.telemetry.store import InMemoryTelemetryStore, JsonlTelemetryStore
 from test_budget_enforcement import PricedModel, _agent
 
@@ -392,3 +393,15 @@ async def test_a_peeked_trace_is_the_stored_one_and_a_read_one_is_a_copy(tmp_pat
     assert peeked is await store.peek_trace("t")
     assert read is not peeked and read.model_dump() == peeked.model_dump()
 
+
+
+def test_a_changed_telemetry_setting_changes_the_policy_fingerprint():
+    """It is worked out once and kept, as every recorded payload names it."""
+    config = TelemetryConfig()
+    first = config.fingerprint()
+    assert config.fingerprint() == first == TelemetryConfig().fingerprint()
+
+    config.redact_keys.append("badge_number")
+    second = config.fingerprint()
+    config.strict = True
+    assert len({first, second, config.fingerprint()}) == 3
