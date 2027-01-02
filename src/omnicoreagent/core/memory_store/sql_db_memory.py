@@ -102,6 +102,18 @@ _POOL_ONLY_ARGUMENTS = frozenset(
 SQLITE_BUSY_TIMEOUT_MS = 30_000
 
 
+# How long an operation waits for a database that takes no connection: one that
+# is starting again is back in a few seconds.
+RECONNECT_SECONDS = 10.0
+
+
+def _note_that_no_connection_was_made(context: Any) -> None:
+    """On an engine's errors: with no connection, nothing was sent, so the
+    operation may be tried again whatever it is."""
+    if context.connection is None and context.sqlalchemy_exception is not None:
+        context.sqlalchemy_exception.no_connection_was_made = True
+
+
 def _sqlite_is_in_memory(db_url: str) -> bool:
     url = make_url(db_url)
     return url.database in (None, "", ":memory:") or "mode=memory" in str(url.query.get("uri", "")) or (
@@ -205,6 +217,8 @@ class SQLConnectionManager:
                     self._engine = create_engine(db_url, **connection_kwargs)
                     if backend == "sqlite":
                         event.listen(self._engine, "connect", _sqlite_connected)
+                    else:
+                        event.listen(self._engine, "handle_error", _note_that_no_connection_was_made)
                     self._session_factory = sessionmaker(bind=self._engine)
                     # Reads are single statements. Run in a transaction, each
                     # cost a BEGIN before it and a ROLLBACK after it, two round
@@ -218,6 +232,8 @@ class SQLConnectionManager:
                     )
                     if backend == "sqlite":
                         event.listen(self._read_engine, "connect", _sqlite_connected)
+                    else:
+                        event.listen(self._read_engine, "handle_error", _note_that_no_connection_was_made)
                     self._read_session_factory = sessionmaker(bind=self._read_engine)
 
                     logger.debug(f"[SQLManager] Created SQL connection pool: {address_for_people(db_url)}")
@@ -679,14 +695,32 @@ class DatabaseMessageStore(AbstractMemoryStore):
         fresh one. Only a dropped connection is retried, and not once a COMMIT
         has begun (``_commit``). The operation opens its own session, so it
         must be safe to run again from the start.
+
+        A database that takes no connection at all is tried again for
+        ``RECONNECT_SECONDS``: one restarted in the middle of a run failed the
+        run (the self-hosting load test, 2027-01-02).
         """
-        for attempt in (1, 2):
+        give_up = time.monotonic() + RECONNECT_SECONDS
+        pause = 0.1
+        retried = False
+        while True:
             self._retry_state.committing = False
             try:
                 return operation()
             except Exception as exc:
-                if attempt == 2 or self._retry_state.committing:
+                if (
+                    getattr(exc, "no_connection_was_made", False)
+                    and not self._retry_state.committing
+                    and time.monotonic() + pause < give_up
+                ):
+                    if pause == 0.1:
+                        logger.warning(f"[SQLManager] No connection to the database, trying again: {exc}")
+                    time.sleep(pause)
+                    pause = min(pause * 2, 1.0)
+                    continue
+                if retried or self._retry_state.committing:
                     raise
+                retried = True
                 if isinstance(exc, DBAPIError):
                     # SQLAlchemy has already discarded the connection, and the
                     # pooled ones older than it.

@@ -206,3 +206,86 @@ async def test_clear_memory_does_not_block_the_event_loop(store, monkeypatch):
     assert seen["thread"] != loop_thread
     assert await store.get_messages("s1", "a") == []
     await asyncio.sleep(0)
+
+
+# --- a database that takes no connection --------------------------------------
+
+
+def _refused():
+    """What a PostgreSQL that is starting again answers, from the real driver."""
+    pytest.importorskip("psycopg")
+    from sqlalchemy import create_engine
+    from sqlalchemy.exc import OperationalError
+
+    engine = create_engine("postgresql+psycopg://a@127.0.0.1:1/a")
+    event.listen(engine, "handle_error", sql_db_memory._note_that_no_connection_was_made)
+    with pytest.raises(OperationalError) as refused:
+        engine.connect()
+    return refused.value
+
+
+def test_an_operation_waits_for_a_database_that_starts_again(store):
+    refusals = [_refused() for _ in range(4)]
+
+    def operation():
+        if refusals:
+            raise refusals.pop()
+        return "done"
+
+    assert store._with_retry(operation) == "done"
+
+
+def test_an_operation_does_not_wait_for_ever(store, monkeypatch):
+    monkeypatch.setattr(sql_db_memory, "RECONNECT_SECONDS", 0.5)
+    refused = _refused()
+    tries = []
+
+    def operation():
+        tries.append(1)
+        raise refused
+
+    with pytest.raises(type(refused)):
+        store._with_retry(operation)
+    assert 2 < len(tries) < 6
+
+
+def test_a_refusal_after_the_commit_began_is_not_tried_again(store):
+    tries = []
+
+    def operation():
+        tries.append(1)
+        store._retry_state.committing = True
+        raise _refused()
+
+    with pytest.raises(Exception):
+        store._with_retry(operation)
+    assert len(tries) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "surface, lost, left",
+    [("serve", True, "running"), ("serve", False, "failed"), (None, True, "failed")],
+)
+async def test_a_served_run_that_lost_its_database_is_left_for_the_sweep(surface, lost, left):
+    """Whether it ended as failed depended on the moment the database came back."""
+    from omnicoreagent import OmniCoreAgent
+    from omnicoreagent.core.memory_store.base import HistoryUnreadableError
+
+    class Tracker:
+        run_id = "r"
+        enabled = True
+        record = {"status": "running", "surface": surface}
+
+        async def finish(self, status, **_):
+            self.record = {**self.record, "status": status}
+
+    agent = OmniCoreAgent(name="a", system_instruction="x", model_config={"provider": "openai", "model": "m"})
+    tracker = Tracker()
+    cause = _refused() if lost else ValueError("bad row")
+    error = HistoryUnreadableError("s", cause)
+    error.__cause__ = cause
+
+    await agent._finish_run_record(tracker, "failed", error)
+
+    assert tracker.record["status"] == left

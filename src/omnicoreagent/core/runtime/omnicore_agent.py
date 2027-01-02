@@ -1618,7 +1618,19 @@ class OmniCoreAgent:
         let_go: bool = False,
     ) -> None:
         """Record how a run ended; it must not replace the original error."""
+        # Here and not above: it loads the stores, and importing an agent loads none.
+        from omnicoreagent.core.memory_store.utils import store_out_of_reach
+
         if run_tracker is None or run_tracker.record["status"] != "running":
+            return
+        if status == "failed" and run_tracker.record.get("surface") == "serve" and store_out_of_reach(exc):
+            # Nothing is wrong with the run: its database went away. It stays
+            # ``running``, as when its process dies, and the server's sweep goes
+            # on with it. It used to depend on whether the database was back in
+            # time to write down that the run had failed.
+            runtime_logger().warning(
+                f"Run {run_tracker.run_id} lost its store ({type(exc).__name__}); the sweep goes on with it"
+            )
             return
         try:
             budgets_spent = None
