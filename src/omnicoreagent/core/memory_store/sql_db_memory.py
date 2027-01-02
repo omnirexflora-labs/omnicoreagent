@@ -46,7 +46,7 @@ from omnicoreagent.core.budgets import (
 )
 from omnicoreagent.core.credentials import address_for_people
 from omnicoreagent.core.logging import logger
-from omnicoreagent.core.sql_schema import create_tables
+from omnicoreagent.core.sql_schema import create_tables, use_write_ahead_log
 from omnicoreagent.core.memory_store.utils import utc_now_str
 from omnicoreagent.core.summarizer.summarizer_engine import (
     apply_summarization_logic,
@@ -114,7 +114,7 @@ def _sqlite_connected(dbapi_connection, _record) -> None:
     a writer waits for the lock instead of failing at once."""
     cursor = dbapi_connection.cursor()
     try:
-        cursor.execute("PRAGMA journal_mode=WAL")
+        use_write_ahead_log(cursor)
         cursor.execute("PRAGMA synchronous=NORMAL")
         cursor.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS}")
     finally:

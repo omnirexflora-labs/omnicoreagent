@@ -30,7 +30,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from omnicoreagent.core.sql_schema import create_tables
+from omnicoreagent.core.sql_schema import create_tables, use_write_ahead_log
 from omnicoreagent.core.telemetry.segments import SEGMENT_NAME_LENGTH
 
 # What a row holds: what the trace is, where its body is, the stream cursors
@@ -192,8 +192,9 @@ class SqliteTelemetryIndex(TelemetryIndex):
                 self.directory / "index.sqlite",
                 check_same_thread=False,
                 isolation_level=None,
+                timeout=30,
             )
-            connection.execute("PRAGMA journal_mode=WAL")
+            use_write_ahead_log(connection)
             connection.executescript(_SCHEMA)
             self._connection = connection
         return self._connection

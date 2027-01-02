@@ -77,7 +77,7 @@ from omnicoreagent.background.store.base import (
     lessons_conflict,
     lessons_to_save,
 )
-from omnicoreagent.core.sql_schema import create_tables
+from omnicoreagent.core.sql_schema import create_tables, use_write_ahead_log
 
 T = TypeVar("T")
 
@@ -273,7 +273,7 @@ class SqlTaskStore(AbstractTaskStore):
             @event.listens_for(engine, "connect")
             def _sqlite_setup(connection, _record):  # pragma: no cover - driver hook
                 cursor = connection.cursor()
-                cursor.execute("PRAGMA journal_mode=WAL")
+                use_write_ahead_log(cursor)
                 cursor.execute(f"PRAGMA busy_timeout={int(self.busy_timeout_seconds * 1000)}")
                 cursor.close()
 
